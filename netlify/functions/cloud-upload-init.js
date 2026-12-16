@@ -10,8 +10,8 @@ exports.handler=async(event)=>{
  const headers=state.newCookie?{'Set-Cookie':state.newCookie}:{};
  try{
   const body=JSON.parse(event.body||'{}');
-  const folderId=process.env.RIVIS_DRIVE_FOLDER_ID||'';
-  if(!h.validFileId(folderId))return h.json(500,{error:'RIVIS Drive folder is not configured'},headers);
+  const folderId=state.session.drive_folder_id||(state.session.user_id?'':process.env.RIVIS_DRIVE_FOLDER_ID||'');
+  if(!h.validFileId(folderId))return h.json(409,{error:'Private RIVIS Drive folder is not ready. Reconnect Google.'},headers);
   if(!h.validFileId(body.ideaId))return h.json(400,{error:'Invalid ideaId'},headers);
   const assetId=body.assetId&&/^[A-Za-z0-9_-]{1,128}$/.test(body.assetId)?body.assetId:'as_'+crypto.randomBytes(9).toString('hex');
   const mime=String(body.mimeType||'');
