@@ -254,7 +254,7 @@ const key=term.toLocaleLowerCase('en-US');const equivalent=key.split(/\s+/).map(
 const words=normalized.split(' ').filter(w=>w.length>=4&&!/^(?:with|from|into|that|this|illustration|design|vector|graphic|image|stock)$/.test(w));
 const score=(49-Math.min(index,49))+(anchored(title,normalized)?115:0)+(anchored(subject,normalized)?105:0)+(anchored(concept,
 normalized)?90:0)+(words.some(w=>anchored(title,w))?24:0)+(/^(?:vector|illustration|design|graphic|image|stock|clipart|artwork|template)$/.test(key)?-28:0);
-entries.push({term,score,index});});return entries.sort((a,b)=>b.score-a.score||a.index-b.index).slice(0,40).map(x=>x.term);}
+entries.push({term,score,index});});return entries.sort((a,b)=>{const aw=a.term.trim().split(/\s+/).length,bw=b.term.trim().split(/\s+/).length;return aw-bw||b.score-a.score||a.index-b.index;}).slice(0,40).map(x=>x.term);}
 function normalizeAdobeReleases(value){const source=Array.isArray(value)?value:String(value||'').split(',');
 return source.map(item=>adobeCsvText(item,255)).filter(Boolean).join(', ');}
 function resolveAdobeCategoryCode(idea,meta={}){const direct=Number.parseInt(meta.adobeCategoryCode??meta.categoryCode,
@@ -275,9 +275,9 @@ if(has(/\b(social issue|poverty|inequality|politics|activism|awareness)\b/))retu
 if(has(/\b(hobby|leisure|craft|knitting|recreation)\b/))return 9;if(categoryId==='business'||has(/\b(business|finance|corporate|banking|marketing|startup)\b/))return 3;
 if(categoryId==='travel')return 21;if(categoryId==='health'||categoryId==='edu')return 16;if(categoryId==='tech')return 19;if(categoryId==='people')return 12;
 if(categoryId==='nature')return 5;if(categoryId==='food')return 7;return 8;}
+function normalizeStockAssetTitle(value,maxLength=70){return adobeCsvText(value,maxLength).replace(/\s+(?:flat\s+)?vector(?:\s+illustration)?$/i,'').replace(/\s+(?:vector\s+)?illustration$/i,'').replace(/\s+(?:graphic|design)$/i,'').trim();}
 function normalizeAdobeStockMetadata(idea,meta={}){const adobeCategoryCode=resolveAdobeCategoryCode(idea,
-meta);return{...meta,stockTitle:adobeCsvText(meta.stockTitle||idea?.conceptName||idea?.mainSubject||'Stock asset',70).replace(/[,;<>]/g,
-'').trim(),keywords:normalizeAdobeKeywords(meta.keywords,idea,meta),adobeCategory:ADOBE_STOCK_CATEGORIES[adobeCategoryCode]||'',
+meta);return{...meta,stockTitle:normalizeStockAssetTitle(String(meta.stockTitle||idea?.conceptName||idea?.mainSubject||'Stock asset').replace(/[,;<>]/g,' '),70),keywords:normalizeAdobeKeywords(meta.keywords,idea,meta),adobeCategory:ADOBE_STOCK_CATEGORIES[adobeCategoryCode]||'',
 adobeCategoryCode,releases:normalizeAdobeReleases(meta.releases??meta.releaseNames)};}
 function getMetadataAssetFilename(idea,exportedFilename=''){
   const base=getCardBaseFilename(idea);
