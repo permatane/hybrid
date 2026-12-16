@@ -10,7 +10,7 @@ exports.handler=async(event)=>{
  try{
   const fileId=String(event.queryStringParameters?.fileId||'');
   if(!h.validFileId(fileId))return h.json(400,{error:'Invalid Drive file ID'},headers);
-  const token=state.session.access_token,folderId=state.session.user?.drive_folder_id||'';
+  const token=state.session.access_token,folderId=state.session.user?.drive_folder_id||process.env.RIVIS_DRIVE_FOLDER_ID||'';
   const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?fields=id,mimeType,size,name,parents&supportsAllDrives=true',{headers:{Authorization:'Bearer '+token}});
   const meta=await metaRes.json().catch(()=>({}));
   if(!metaRes.ok)return h.json(502,{error:'Drive metadata request failed ('+metaRes.status+')'},headers);
