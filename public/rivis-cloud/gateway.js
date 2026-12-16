@@ -10,7 +10,8 @@
   const channel = /^[A-Za-z0-9_-]{16,128}$/.test(previousChannel) ? previousChannel : '';
   let targetOrigin = '';
   let config = null;
-  let signedIn = false;\n  let currentUser = null;
+  let signedIn = false;
+  let currentUser = null;
   let verifiedSelection = false;
   let storageInfo = null;
   let cloudMigrationReadyAt = 0;
@@ -67,7 +68,10 @@
     $('storageState').dataset.state = config?.storageConfigured ? 'success' : 'error';
     $('folderState').textContent = storageInfo?.folder?.name || (config?.storageConfigured ? 'Folder RIVIS sudah ditetapkan di Netlify' : 'Folder belum ditetapkan');
     
-    $('logoutBtn').disabled = !signedIn;\n    $('accountCard').hidden = !signedIn;\n    $('adminCard').hidden = !signedIn || currentUser?.role !== 'admin';\n    if (signedIn && currentUser) $('accountIdentity').textContent = currentUser.name + ' · ' + currentUser.email + ' · ' + currentUser.role.toUpperCase();
+    $('logoutBtn').disabled = !signedIn;
+    $('accountCard').hidden = !signedIn;
+    $('adminCard').hidden = !signedIn || currentUser?.role !== 'admin';
+    if (signedIn && currentUser) $('accountIdentity').textContent = currentUser.name + ' · ' + currentUser.email + ' · ' + currentUser.role.toUpperCase();
   }
   async function request(path, options={}, timeoutMs=45000) {
     const controller=new AbortController();
@@ -375,12 +379,15 @@
     if (auth === 'failed') { const reasons={not_invited:'Gmail ini belum mendapat undangan RIVIS dari admin.',account_disabled:'Akun RIVIS dinonaktifkan oleh admin.',account_registry_unavailable:'Database akun RIVIS belum dikonfigurasi.',email_unverified:'Google belum memverifikasi alamat email ini.',identity_unavailable:'Identitas Google tidak dapat diverifikasi.'}; message(reasons[params.get('reason')]||'Login belum berhasil. Periksa OAuth dan konfigurasi Gateway.'); }
     if (auth === 'connected') message('Login Google berhasil. RIVIS Cloud sedang memeriksa penyimpanan.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
-    $('logoutBtn').addEventListener('click', disconnect);\n    $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const button=$('inviteForm').querySelector('button');button.disabled=true;try{const email=$('inviteEmail').value.trim();const role=$('inviteRole').value;await request('admin-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'invite',email,role})});$('adminMessage').textContent='Undangan untuk '+email+' berhasil dibuat. Pengguna dapat login menggunakan Gmail tersebut.';$('inviteEmail').value='';await loadAdminUsers();}catch(error){$('adminMessage').textContent=error.message;}finally{button.disabled=false;}});
+    $('logoutBtn').addEventListener('click', disconnect);
+    $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const button=$('inviteForm').querySelector('button');button.disabled=true;try{const email=$('inviteEmail').value.trim();const role=$('inviteRole').value;await request('admin-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'invite',email,role})});$('adminMessage').textContent='Undangan untuk '+email+' berhasil dibuat. Pengguna dapat login menggunakan Gmail tersebut.';$('inviteEmail').value='';await loadAdminUsers();}catch(error){$('adminMessage').textContent=error.message;}finally{button.disabled=false;}});
     try {
       const [cfg, session] = await Promise.all([request('gateway-config'), request('session')]);
       config = cfg;
-      signedIn = !!session.connected;\n      currentUser = session.user || null;
-      if (signedIn && currentUser?.role === 'admin') { try { await loadAdminUsers(); } catch(error) { $('adminMessage').textContent=error.message; } }\n      if (!config.storageConfigured) { if (!signedIn) throw new Error('Login dengan Gmail undangan admin untuk memulai.'); }
+      signedIn = !!session.connected;
+      currentUser = session.user || null;
+      if (signedIn && currentUser?.role === 'admin') { try { await loadAdminUsers(); } catch(error) { $('adminMessage').textContent=error.message; } }
+      if (!config.storageConfigured) { if (!signedIn) throw new Error('Login dengan Gmail undangan admin untuk memulai.'); }
       if (signedIn) await testConnection();
       else status('Belum terhubung · Klik Connect Google untuk mulai.', 'warning');
     } catch (error) { status('Gateway belum siap · ' + error.message, 'error'); }
