@@ -473,7 +473,7 @@ exports.handler=async(event)=>{
  const state=await h.activeSession(event);if(state.error)return h.json(401,{error:state.error});
  const headers=state.newCookie?{'Set-Cookie':state.newCookie}:{},folderId=state.session.user?.drive_folder_id||process.env.RIVIS_DRIVE_FOLDER_ID||'';
  if(!h.validFileId(folderId))return h.json(500,{error:'Personal RIVIS Drive folder is not initialized'},headers);
- const ctx={event,token:state.session.access_token,folderId,allowLegacyMigration:state.session.user?.role==='admin'||!state.session.user};
+ const ctx={event,token:state.session.access_token,folderId,allowLegacyMigration:state.session.user?.email===String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase()||!state.session.user};
  try{
   if(event.httpMethod==='GET'){
    const action=event.queryStringParameters?.action||'list';
