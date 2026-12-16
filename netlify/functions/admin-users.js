@@ -16,8 +16,8 @@ exports.handler=async(event)=>{
   const action=String(body.action||''),email=emailValue(body.email),now=new Date().toISOString();
   if(action==='invite'){
    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return h.json(400,{error:'Invalid email'});
+   const existing=await db.prepare('SELECT id FROM rivis_users WHERE email=?').bind(email).first();if(existing)return h.json(409,{error:'Email is already registered as a RIVIS user'});
    const role=body.role==='admin'?'admin':'user';
-   if(email===auth.session.email&&role!=='admin')return h.json(400,{error:'Cannot downgrade your own active admin account'});
    await db.prepare("INSERT INTO rivis_invitations(email,role,status,invited_by,created_at) VALUES(?,?,'pending',?,?) ON CONFLICT(email) DO UPDATE SET role=excluded.role,status='pending',invited_by=excluded.invited_by,created_at=excluded.created_at,accepted_at=NULL").bind(email,role,auth.session.email,now).run();
    return h.json(200,{ok:true,invited:email,role});
   }
@@ -26,8 +26,9 @@ exports.handler=async(event)=>{
   }
   if(action==='user-update'){
    const target=await db.prepare('SELECT id,email,role,status FROM rivis_users WHERE email=?').bind(email).first();if(!target)return h.json(404,{error:'User not found'});
-   if(target.email===auth.session.email&&body.status==='disabled')return h.json(400,{error:'Cannot disable your own admin session'});
    const role=body.role==='admin'?'admin':'user',status=body.status==='disabled'?'disabled':'active';
+   if(target.email===auth.session.email&&(status==='disabled'||role!=='admin'))return h.json(400,{error:'Cannot disable or downgrade your own admin account'});
+   if(target.role==='admin'&&(role!=='admin'||status!=='active')){const count=await db.prepare("SELECT COUNT(*) AS total FROM rivis_users WHERE role='admin' AND status='active'").first();if(Number(count?.total||0)<=1)return h.json(409,{error:'At least one active administrator must remain'});}
    await db.prepare('UPDATE rivis_users SET role=?,status=?,updated_at=? WHERE id=?').bind(role,status,now,target.id).run();return h.json(200,{ok:true,email,role,status});
   }
   return h.json(400,{error:'Unknown admin action'});
