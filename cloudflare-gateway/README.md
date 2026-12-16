@@ -50,7 +50,7 @@ OAuth scopes now include OpenID/email/profile plus `drive.file`. The email is re
 6. Cloud Gallery catalog JSON, idea JSON, images, references, thumbnails and downloads are scoped to that user's folder.
 7. Admin can promote an active user or revoke access. Disabled/revoked accounts are rejected by the Gateway on every request.
 
-### 5. RIVIS application access gate\n\nWhen multi-user mode is enabled, the GitHub support runtime checks the public Gateway configuration and places an access screen over the RIVIS UI. A user must sign in through the invited Gmail and verify their personal Drive before the screen unlocks. The screen is rechecked after a page refresh. The Canvas UI gate is a client-side access barrier, not a cryptographic protection for source code; the Gateway and Cloud Gallery endpoints enforce invitation and account status on the server.\n\n### 6. Storage isolation and compatibility
+### 5. RIVIS application access gate\n\nWhen multi-user mode is enabled, the GitHub support runtime checks the public Gateway configuration and places an access screen over the RIVIS UI. A user must sign in through the invited Gmail and verify their personal Drive before the screen unlocks. The screen is rechecked after a page refresh. The Canvas UI gate is a client-side access barrier, not a cryptographic protection for source code or a substitute for hosting the app behind an identity-aware proxy. The Gateway and Cloud Gallery endpoints enforce invitation and account status on the server.\n\n### 6. Storage isolation and compatibility
 
 - The bootstrap admin can retain the existing configured Drive folder; invited users never use that folder.
 - Each user has a separate D1 account record and Drive folder ID.
