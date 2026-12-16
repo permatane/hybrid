@@ -106,7 +106,8 @@ test('OAuth start uses stable redirect URI, offline flow, and state cookie',asyn
   assert.equal(login.origin,'https://accounts.google.com');
   assert.equal(login.searchParams.get('redirect_uri'),'https://vectorichqc2026.netlify.app/rivis-cloud/callback');
   assert.equal(login.searchParams.get('access_type'),'offline');
-  assert.equal(login.searchParams.get('scope'),h.DRIVE_SCOPE);
+  const scopes=login.searchParams.get('scope').split(' ');
+   assert.ok(scopes.includes('openid')&&scopes.includes('email')&&scopes.includes('profile')&&scopes.includes(h.DRIVE_SCOPE));
   const cookie=getCookie(response,h.COOKIE_STATE);
   assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Lax/);
   assert.equal(login.searchParams.get('state'),parseValue(cookie));
@@ -115,22 +116,31 @@ test('OAuth callback rejects invalid state without token exchange',async()=>{
   setEnv();const res=await callback({httpMethod:'GET',headers:{cookie:h.COOKIE_STATE+'=bad'},queryStringParameters:{state:'wrong',code:'some_code'}});
   assert.equal(res.statusCode,302);assert.match(res.headers.Location,/auth=failed/);
 });
-test('OAuth callback exchanges code then puts access + refresh token in encrypted cookie',async()=>{
-  setEnv();const originalFetch=global.fetch;
+test('OAuth callback verifies Google identity and accepts only a bootstrapped admin account',async()=>{
+  setEnv();const originalFetch=global.fetch,originalDb=process.env.RIVIS_DB,originalAdmins=process.env.RIVIS_ADMIN_EMAILS;
+  const user={id:'user-admin-1',email:'admin@example.com',display_name:'RIVIS Admin',role:'admin',status:'active'};
+  process.env.RIVIS_ADMIN_EMAILS='admin@example.com';
+  process.env.RIVIS_DB={prepare(sql){return{bind(...args){return{first:async()=>sql.includes('SELECT id,email,display_name,role,status FROM rivis_users')?user:null,run:async()=>({success:true})};}};}};
   global.fetch=async(url,opts)=>{
-    assert.equal(url,'https://oauth2.googleapis.com/token');
-    const params=new URLSearchParams(opts.body);assert.equal(params.get('grant_type'),'authorization_code');
-    return {ok:true,json:async()=>({access_token:'token_test',refresh_token:'refresh_test',expires_in:3600})};
+    if(String(url)==='https://oauth2.googleapis.com/token'){
+      const params=new URLSearchParams(opts.body);assert.equal(params.get('grant_type'),'authorization_code');
+      return {ok:true,json:async()=>({access_token:'token_test',refresh_token:'refresh_test',expires_in:3600})};
+    }
+    assert.equal(String(url),'https://www.googleapis.com/oauth2/v2/userinfo?alt=json');
+    assert.equal(opts.headers.Authorization,'Bearer token_test');
+    return {ok:true,json:async()=>({id:'google-sub-1',email:'admin@example.com',verified_email:true,name:'RIVIS Admin'})};
   };
-  try {
+  try{
     const state='x'.repeat(40);
     const res=await callback({httpMethod:'GET',headers:{cookie:h.COOKIE_STATE+'='+state},queryStringParameters:{state,code:'test_code'}});
     assert.equal(res.statusCode,302);
+    assert.match(res.headers.Location,/auth=connected/);
     const session=getCookie(res,h.COOKIE_SESSION);assert.ok(session);
     assert.ok(!session.includes('token_test'));
     const decrypted=h.unseal(parseValue(session));
     assert.equal(decrypted.access_token,'token_test');assert.equal(decrypted.refresh_token,'refresh_test');
-  } finally{global.fetch=originalFetch;}
+    assert.equal(decrypted.email,'admin@example.com');assert.equal(decrypted.role,'admin');
+  }finally{global.fetch=originalFetch;process.env.RIVIS_DB=originalDb;process.env.RIVIS_ADMIN_EMAILS=originalAdmins;process.env={...oldEnv};}
 });
 test('Cloud test rejects file ID containing URL before any fetch',async()=>{
   const result=await cloudTest({httpMethod:'GET',queryStringParameters:{folderId:'https://evil.example',sheetId:'defghijk'}});
