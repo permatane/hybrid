@@ -98,21 +98,7 @@ async function sessionCookie(session){return cookie(COOKIE_SESSION,await seal(se
          .replace('newCookie:sessionCookie(updated)','newCookie:await sessionCookie(updated)');
 }
 
-function cloudflareCatalog(){
- let c=legacySource(path.join(source,'cloud-data.js'));
- const changes=[
-  ["let catalogFileIdCache=''","let catalogFileIdCache=globalThis.__rivisCatalogIdCache?.get(process.env.RIVIS_DRIVE_FOLDER_ID)||''"],
-  ["catalogFileIdCache='';}}","catalogFileIdCache='';globalThis.__rivisCatalogIdCache?.delete(process.env.RIVIS_DRIVE_FOLDER_ID);}}"],
-  ["catalogFileIdCache=file.id;return {fileId:file.id","catalogFileIdCache=file.id;(globalThis.__rivisCatalogIdCache ||= new Map()).set(process.env.RIVIS_DRIVE_FOLDER_ID,file.id);return {fileId:file.id"],
-  ["catalogFileIdCache=saved.fileId;return saved.fileId;","catalogFileIdCache=saved.fileId;(globalThis.__rivisCatalogIdCache ||= new Map()).set(process.env.RIVIS_DRIVE_FOLDER_ID,saved.fileId);return saved.fileId;"],
-  ["catalogFileIdCache=saved.fileId;return saved;","catalogFileIdCache=saved.fileId;(globalThis.__rivisCatalogIdCache ||= new Map()).set(process.env.RIVIS_DRIVE_FOLDER_ID,saved.fileId);return saved;"]
- ];
- for(const [from,to] of changes){
-  if(c.split(from).length!==2)throw Error('Cloudflare catalog cache marker changed: '+from);
-  c=c.replace(from,to);
- }
- return c;
-}
+function cloudflareCatalog(){ return legacySource(path.join(source,'cloud-data.js')); }
 
 const generated=[
  "import crypto from 'node:crypto';",
