@@ -10,7 +10,7 @@
   const channel = /^[A-Za-z0-9_-]{16,128}$/.test(previousChannel) ? previousChannel : '';
   let targetOrigin = '';
   let config = null;
-  let signedIn = false;
+  let signedIn = false;\n  let currentUser = null;
   let verifiedSelection = false;
   let storageInfo = null;
   let cloudMigrationReadyAt = 0;
@@ -67,7 +67,7 @@
     $('storageState').dataset.state = config?.storageConfigured ? 'success' : 'error';
     $('folderState').textContent = storageInfo?.folder?.name || (config?.storageConfigured ? 'Folder RIVIS sudah ditetapkan di Netlify' : 'Folder belum ditetapkan');
     
-    $('logoutBtn').disabled = !signedIn;
+    $('logoutBtn').disabled = !signedIn;\n    $('accountCard').hidden = !signedIn;\n    $('adminCard').hidden = !signedIn || currentUser?.role !== 'admin';\n    if (signedIn && currentUser) $('accountIdentity').textContent = currentUser.name + ' · ' + currentUser.email + ' · ' + currentUser.role.toUpperCase();
   }
   async function request(path, options={}, timeoutMs=45000) {
     const controller=new AbortController();
@@ -84,6 +84,42 @@
       if(!response.ok)throw new Error(body.error||body.raw||('HTTP '+response.status+' di '+path));
       return body;
     }finally{clearTimeout(timer);}
+  }
+  async function loadAdminUsers(){
+    const result=await request('admin-users');
+    const users=$('adminUsers'),invites=$('adminInvites');
+    users.replaceChildren();invites.replaceChildren();
+    for(const user of result.users||[]){
+      const row=document.createElement('div');row.className='admin-row';
+      const info=document.createElement('div');info.className='admin-user-info';
+      const email=document.createElement('strong');email.textContent=user.email;
+      const meta=document.createElement('span');meta.textContent=(user.display_name||'')+' · '+user.status;
+      info.append(email,meta);
+      const role=document.createElement('select');role.setAttribute('aria-label','Peran '+user.email);
+      for(const v of ['user','admin']){const option=document.createElement('option');option.value=v;option.textContent=v==='admin'?'Admin':'Pengguna';role.append(option);}
+      role.value=user.role;
+      const state=document.createElement('select');state.setAttribute('aria-label','Status '+user.email);
+      for(const v of ['active','disabled']){const option=document.createElement('option');option.value=v;option.textContent=v==='active'?'Aktif':'Nonaktif';state.append(option);}
+      state.value=user.status;
+      const save=document.createElement('button');save.className='button';save.textContent='Simpan';
+      save.addEventListener('click',async()=>{save.disabled=true;try{await request('admin-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'user-update',email:user.email,role:role.value,status:state.value})});$('adminMessage').textContent='Perubahan akun '+user.email+' tersimpan.';await loadAdminUsers();}catch(e){$('adminMessage').textContent=e.message;}finally{save.disabled=false;}});
+      row.append(info,role,state,save);users.append(row);
+    }
+    if(!(result.users||[]).length)users.textContent='Belum ada pengguna.';
+    for(const invite of result.invitations||[]){
+      const row=document.createElement('div');row.className='admin-row';
+      const info=document.createElement('div');info.className='admin-user-info';
+      const email=document.createElement('strong');email.textContent=invite.email;
+      const meta=document.createElement('span');meta.textContent=invite.role+' · '+invite.status;
+      info.append(email,meta);row.append(info);
+      if(invite.status==='pending'){
+        const revoke=document.createElement('button');revoke.className='button';revoke.textContent='Cabut';
+        revoke.addEventListener('click',async()=>{revoke.disabled=true;try{await request('admin-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'revoke-invite',email:invite.email})});await loadAdminUsers();}catch(e){$('adminMessage').textContent=e.message;}finally{revoke.disabled=false;}});
+        row.append(revoke);
+      }
+      invites.append(row);
+    }
+    if(!(result.invitations||[]).length)invites.textContent='Belum ada undangan.';
   }
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   function progress(requestId,stage,completed,total,messageText){
@@ -336,15 +372,15 @@
     $('gatewayOrigin').textContent = location.origin;
     $('oauthRedirect').textContent = location.origin + '/rivis-cloud/callback';
     const auth = params.get('auth');
-    if (auth === 'failed') message('Login belum berhasil. Periksa Google OAuth consent screen, Redirect URI, dan Test Users.');
+    if (auth === 'failed') { const reasons={not_invited:'Gmail ini belum mendapat undangan RIVIS dari admin.',account_disabled:'Akun RIVIS dinonaktifkan oleh admin.',account_registry_unavailable:'Database akun RIVIS belum dikonfigurasi.',email_unverified:'Google belum memverifikasi alamat email ini.',identity_unavailable:'Identitas Google tidak dapat diverifikasi.'}; message(reasons[params.get('reason')]||'Login belum berhasil. Periksa OAuth dan konfigurasi Gateway.'); }
     if (auth === 'connected') message('Login Google berhasil. RIVIS Cloud sedang memeriksa penyimpanan.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
-    $('logoutBtn').addEventListener('click', disconnect);
+    $('logoutBtn').addEventListener('click', disconnect);\n    $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const button=$('inviteForm').querySelector('button');button.disabled=true;try{const email=$('inviteEmail').value.trim();const role=$('inviteRole').value;await request('admin-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'invite',email,role})});$('adminMessage').textContent='Undangan untuk '+email+' berhasil dibuat. Pengguna dapat login menggunakan Gmail tersebut.';$('inviteEmail').value='';await loadAdminUsers();}catch(error){$('adminMessage').textContent=error.message;}finally{button.disabled=false;}});
     try {
       const [cfg, session] = await Promise.all([request('gateway-config'), request('session')]);
       config = cfg;
-      signedIn = !!session.connected;
-      if (!config.storageConfigured) throw new Error('Atur RIVIS_DRIVE_FOLDER_ID di Netlify Environment Variables.');
+      signedIn = !!session.connected;\n      currentUser = session.user || null;
+      if (signedIn && currentUser?.role === 'admin') { try { await loadAdminUsers(); } catch(error) { $('adminMessage').textContent=error.message; } }\n      if (!config.storageConfigured) { if (!signedIn) throw new Error('Login dengan Gmail undangan admin untuk memulai.'); }
       if (signedIn) await testConnection();
       else status('Belum terhubung · Klik Connect Google untuk mulai.', 'warning');
     } catch (error) { status('Gateway belum siap · ' + error.message, 'error'); }
