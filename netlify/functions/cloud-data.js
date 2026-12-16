@@ -276,6 +276,7 @@ async function initializeCatalog(ctx){
  const catalog=emptyCatalog(),fileId=await createCatalog(ctx,catalog);return {fileId,document:catalog,etag:''};
 }
 async function migrateLegacyBatch(ctx,limit=8){
+ if(!ctx.allowLegacyMigration)throw new Error('Legacy migration is available to the administrator account only.');
  const current=await initializeCatalog(ctx),catalog=current.document;if(catalog.migration?.status==='complete')return {done:true,migrated:0,total:Number(catalog.migration.total||0),offset:Number(catalog.migration.offset||0)};
  if(!h.validFileId(SPREADSHEET_ID()))throw new Error('Legacy migration requires RIVIS_SPREADSHEET_ID. Keep the old Spreadsheet ID configured until migration is complete.');
  const docs=await readLegacySnapshot(ctx),total=docs.length,offset=Math.max(0,Math.min(total,Number(catalog.migration?.offset)||0)),batch=docs.slice(offset,Math.min(total,offset+Math.max(1,Math.min(8,Number(limit)||8))));
@@ -326,7 +327,7 @@ async function compactCatalogIfNeeded(ctx,current){
  }
  return latest;
 }
-async function ensureJsonCatalog(ctx){const existing=await getCatalog(ctx);if(existing)return compactCatalogIfNeeded(ctx,existing);if(h.validFileId(SPREADSHEET_ID()))return null;return initializeCatalog(ctx);}
+async function ensureJsonCatalog(ctx){const existing=await getCatalog(ctx);if(existing)return compactCatalogIfNeeded(ctx,existing);if(ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID()))return null;return initializeCatalog(ctx);}
 async function updateCatalogEntry(ctx,summary,initialCurrent=null){
  let current=initialCurrent;
  for(let attempt=0;attempt<7;attempt++){
@@ -468,7 +469,7 @@ exports.handler=async(event)=>{
  const state=await h.activeSession(event);if(state.error)return h.json(401,{error:state.error});
  const headers=state.newCookie?{'Set-Cookie':state.newCookie}:{},folderId=state.session.user?.drive_folder_id||process.env.RIVIS_DRIVE_FOLDER_ID||'';
  if(!h.validFileId(folderId))return h.json(500,{error:'Personal RIVIS Drive folder is not initialized'},headers);
- const ctx={event,token:state.session.access_token,folderId};
+ const ctx={event,token:state.session.access_token,folderId,allowLegacyMigration:state.session.user?.role==='admin'||!state.session.user};
  try{
   if(event.httpMethod==='GET'){
    const action=event.queryStringParameters?.action||'list';
