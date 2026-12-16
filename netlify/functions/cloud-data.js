@@ -466,8 +466,8 @@ exports.handler=async(event)=>{
  if(event.httpMethod==='POST'&&(event.headers?.origin||event.headers?.Origin||'')!==h.baseUrl())return h.json(403,{error:'Invalid request origin'});
  if(!['GET','POST'].includes(event.httpMethod))return h.json(405,{error:'Method not allowed'});
  const state=await h.activeSession(event);if(state.error)return h.json(401,{error:state.error});
- const headers=state.newCookie?{'Set-Cookie':state.newCookie}:{},folderId=process.env.RIVIS_DRIVE_FOLDER_ID||'';
- if(!h.validFileId(folderId))return h.json(500,{error:'RIVIS_DRIVE_FOLDER_ID is not configured'},headers);
+ const headers=state.newCookie?{'Set-Cookie':state.newCookie}:{},folderId=state.session.user?.drive_folder_id||process.env.RIVIS_DRIVE_FOLDER_ID||'';
+ if(!h.validFileId(folderId))return h.json(500,{error:'Personal RIVIS Drive folder is not initialized'},headers);
  const ctx={event,token:state.session.access_token,folderId};
  try{
   if(event.httpMethod==='GET'){
