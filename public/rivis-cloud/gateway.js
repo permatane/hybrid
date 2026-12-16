@@ -12,7 +12,8 @@
   let config = null;
   let signedIn = false;
   let verifiedSelection = false;
-  let storageInfo = null;\n  let currentUser = null;
+  let storageInfo = null;
+  let currentUser = null;
   let cloudMigrationReadyAt = 0;
   // Keep large image bytes in RIVIS; request only the chunk currently being uploaded.
   const chunkPending = new Map();
@@ -50,7 +51,29 @@
   }
 
 
-  function escapeHtml(value){return String(value??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));}\n  async function loadAdminUsers(){if(currentUser?.role!=='admin')return;const box=$('adminUsers');try{const data=await request('admin-users');const users=data.users||[];box.innerHTML=users.length?users.map(user=>`<div class=\"admin-user\"><div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · ${escapeHtml(user.status)}</small></div><div class=\"admin-actions\"><button class=\"button\" data-action=\"role\" data-email=\"${escapeHtml(user.email)}\" data-role=\"${user.role==='admin'?'user':'admin'}\">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>${user.role!=='admin'?`<button class=\"button\" data-action=\"revoke\" data-email=\"${escapeHtml(user.email)}\">Cabut akses</button>`:''}</div></div>`).join(''):'Belum ada akun pengguna.';}catch(error){box.textContent=error.message;}}\n  async function adminAction(action,email,extra={}){await request('admin-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,email,...extra})});await loadAdminUsers();}\n  function status(message, state='info') {
+  function escapeHtml(value){
+    return String(value??'').replace(/[&<>"']/g,char=>({
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    }[char]));
+  }
+  async function loadAdminUsers(){
+    if(currentUser?.role!=='admin')return;
+    const box=$('adminUsers');
+    try{
+      const data=await request('admin-users'),users=data.users||[];
+      box.innerHTML=users.length?users.map(user=>`<div class="admin-user">
+        <div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · ${escapeHtml(user.status)}</small></div>
+        <div class="admin-actions">
+          <button class="button" data-action="role" data-email="${escapeHtml(user.email)}" data-role="${user.role==='admin'?'user':'admin'}">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>
+          ${user.role!=='admin'?`<button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut akses</button>`:''}
+        </div></div>`).join(''):'Belum ada akun pengguna.';
+    }catch(error){box.textContent=error.message;}
+  }
+  async function adminAction(action,email,extra={}){
+    await request('admin-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,email,...extra})});
+    await loadAdminUsers();
+  }
+  function status(message, state='info') {
     const box = $('connectionStatus');
     if (!box) return;
     box.dataset.state = state;
@@ -67,7 +90,8 @@
     $('storageState').dataset.state = config?.storageConfigured ? 'success' : 'error';
     $('folderState').textContent = storageInfo?.folder?.name || (config?.storageConfigured ? 'Folder RIVIS sudah ditetapkan di Netlify' : 'Folder belum ditetapkan');
     
-    $('logoutBtn').disabled = !signedIn;\n    $('adminCard').hidden = currentUser?.role !== 'admin';
+    $('logoutBtn').disabled = !signedIn;
+    $('adminCard').hidden = currentUser?.role !== 'admin';
   }
   async function request(path, options={}, timeoutMs=45000) {
     const controller=new AbortController();
@@ -339,11 +363,14 @@
     if (auth === 'failed') message('Login belum berhasil. Periksa Google OAuth consent screen, Redirect URI, dan Test Users.');
     if (auth === 'connected') message('Login Google berhasil. RIVIS Cloud sedang memeriksa penyimpanan.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
-    $('logoutBtn').addEventListener('click', disconnect);\n    $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('invite',email);$('inviteEmail').value='';status('Undangan disimpan untuk '+email,'success');}catch(error){status(error.message,'error');}});\n    $('adminUsers').addEventListener('click',async event=>{const button=event.target.closest('button[data-action]');if(!button)return;try{await adminAction(button.dataset.action,button.dataset.email,{role:button.dataset.role});status('Pengaturan akun diperbarui.','success');}catch(error){status(error.message,'error');}});
+    $('logoutBtn').addEventListener('click', disconnect);
+    $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('invite',email);$('inviteEmail').value='';status('Undangan disimpan untuk '+email,'success');}catch(error){status(error.message,'error');}});
+    $('adminUsers').addEventListener('click',async event=>{const button=event.target.closest('button[data-action]');if(!button)return;try{await adminAction(button.dataset.action,button.dataset.email,{role:button.dataset.role});status('Pengaturan akun diperbarui.','success');}catch(error){status(error.message,'error');}});
     try {
       const [cfg, session] = await Promise.all([request('gateway-config'), request('session')]);
       config = cfg;
-      signedIn = !!session.connected;\n      currentUser = session.user || null;
+      signedIn = !!session.connected;
+      currentUser = session.user || null;
       if (!config.storageConfigured) throw new Error('Multi-user Gateway belum dikonfigurasi. Periksa D1 binding RIVIS_DB.');
       if (signedIn) { await testConnection(); if(currentUser?.role==='admin')await loadAdminUsers(); }
       else status('Belum terhubung · Klik Connect Google untuk mulai.', 'warning');
