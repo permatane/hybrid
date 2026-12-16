@@ -5,5 +5,5 @@ exports.handler=async(event)=>{
  const result=await h.activeSession(event);
  if(result.error)return h.json(200,{connected:false,reason:result.error});
  const headers=result.newCookie?{'Set-Cookie':result.newCookie}:{};
- return h.json(200,{connected:true,expires_at:result.session.expires_at,user:result.session.user||{email:result.session.email||'',role:'user'}},headers);
+ return h.json(200,{connected:true,expires_at:result.session.expires_at,user:{email:result.session.user?.email||result.session.email||'',name:result.session.user?.name||'',role:result.session.user?.role||'user'}},headers);
 };
