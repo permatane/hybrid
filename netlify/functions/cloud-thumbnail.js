@@ -12,7 +12,7 @@ exports.handler=async(event)=>{
   const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?fields=id,mimeType,thumbnailLink,size,parents&supportsAllDrives=true',{headers:{Authorization:'Bearer '+state.session.access_token}});
   const meta=await metaRes.json().catch(()=>({}));
   if(!metaRes.ok)return h.json(502,{error:'Could not read Drive thumbnail metadata ('+metaRes.status+')'},headers);
-  const folderId=state.session.user?.drive_folder_id||'';if(!h.validFileId(folderId)||!Array.isArray(meta.parents)||!meta.parents.includes(folderId))return h.json(404,{error:'Asset not found in this user personal Drive'},headers);
+  const folderId=state.session.user?.drive_folder_id||process.env.RIVIS_DRIVE_FOLDER_ID||'';if(!h.validFileId(folderId)||!Array.isArray(meta.parents)||!meta.parents.includes(folderId))return h.json(404,{error:'Asset not found in this user personal Drive'},headers);
   if(!String(meta.mimeType||'').startsWith('image/'))return h.json(415,{error:'Cloud asset is not an image'},headers);
   if(!meta.thumbnailLink&&meta.mimeType==='image/svg+xml'){
    if(Number(meta.size)>1024*1024)return h.json(413,{error:'SVG preview exceeds the 1 MB preview limit'},headers);
