@@ -13,6 +13,6 @@ exports.handler=async(event)=>{
   if(!response.ok)return h.json(502,{error:'Personal Google Drive access verification failed ('+response.status+'): '+(folder.error?.message||'access denied')},headers);
   if(folder.mimeType!=='application/vnd.google-apps.folder')return h.json(400,{error:'Personal RIVIS folder is invalid.'},headers);
   if(folder.capabilities?.canAddChildren===false)return h.json(403,{error:'Connected Google account cannot write to its personal RIVIS folder.'},headers);
-  return h.json(200,{ok:true,storageMode:'drive-json',folder:{name:folder.name,type:folder.mimeType},account:{email:state.session.user?.email||state.session.email,role:state.session.user?.role||'user'}},headers);
+  return h.json(200,{ok:true,storageMode:'drive-json',folder:{name:folder.name,type:folder.mimeType},account:{email:state.session.user?.email||state.session.email,role:state.session.user?.role||'user'},legacyMigrationAvailable:(state.session.user?.role==='admin'||!state.session.user)&&h.validFileId(process.env.RIVIS_SPREADSHEET_ID||'')},headers);
  }catch(error){return h.json(502,{error:'Cannot reach personal Google Drive: '+(error.message||'network error')},headers);}
 };
