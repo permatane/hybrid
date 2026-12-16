@@ -7,8 +7,8 @@ exports.handler=async(event)=>{
  const state=await h.activeSession(event);if(state.error)return h.json(401,{error:state.error});
  const headers=state.newCookie?{'Set-Cookie':state.newCookie}:{};
  try{
-  const body=JSON.parse(event.body||'{}'),folderId=process.env.RIVIS_DRIVE_FOLDER_ID||'';
-  if(!h.validFileId(folderId))return h.json(500,{error:'RIVIS Drive folder is not configured'},headers);
+  const body=JSON.parse(event.body||'{}'),folderId=state.session.user?.drive_folder_id||process.env.RIVIS_DRIVE_FOLDER_ID||'';
+  if(!h.validFileId(folderId))return h.json(500,{error:'Personal RIVIS Drive folder is not initialized'},headers);
   if(!h.validFileId(body.ideaId)||!h.validFileId(body.driveFileId)||!h.validFileId(body.assetId))return h.json(400,{error:'Invalid idea, asset, or Drive file ID'},headers);
   const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(body.driveFileId)+'?fields=id,name,mimeType,size,parents,webViewLink&supportsAllDrives=true';
   const response=await googleFetch(url,{headers:{Authorization:'Bearer '+state.session.access_token}}),file=await response.json().catch(()=>({}));
