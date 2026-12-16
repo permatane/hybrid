@@ -47,6 +47,7 @@ exports.handler=async(event)=>{
   }
   if(action==='role'){
    const role=body.role==='admin'?'admin':'user';
+   if(role==='user'&&email===String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase())return h.json(409,{error:'The bootstrap administrator must remain an administrator.'});
    const target=await db.prepare('SELECT role,status FROM rivis_users WHERE email=?').bind(email).first();
    if(!target)return h.json(404,{error:'User not found'});
    if(target.role==='admin'&&role==='user'){
