@@ -33,6 +33,7 @@ exports.handler=async(event)=>{
   }
   if(user.status!=='active')return fail('account_disabled');
   const session={access_token:tokens.access_token,refresh_token:tokens.refresh_token||'',expires_at:Date.now()+(Number(tokens.expires_in)||3600)*1000,user_id:user.id,email:user.email,name:user.display_name||profile.name||'',role:user.role,google_sub:String(profile.id||'')};
-  const savedSession=await h.sessionCookie(session);\n  return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),savedSession]);
+  const savedSession=await h.sessionCookie(session);
+  return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),savedSession]);
  }catch(e){console.error('RIVIS multi-user OAuth callback:',e?.message||e);return fail('callback_error');}
 };
