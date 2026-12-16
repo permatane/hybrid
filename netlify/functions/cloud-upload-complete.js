@@ -13,7 +13,7 @@ exports.handler=async(event)=>{
   const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(body.driveFileId)+'?fields=id,name,mimeType,size,parents,webViewLink&supportsAllDrives=true';
   const response=await googleFetch(url,{headers:{Authorization:'Bearer '+state.session.access_token}}),file=await response.json().catch(()=>({}));
   if(!response.ok)return h.json(502,{error:'Drive asset verification failed ('+response.status+'): '+(file.error?.message||'Unknown error')},headers);
-  if(!Array.isArray(file.parents)||!file.parents.includes(folderId))return h.json(403,{error:'Uploaded file is not inside this user's private RIVIS Drive folder'},headers);
+  if(!Array.isArray(file.parents)||!file.parents.includes(folderId))return h.json(403,{error:'Uploaded file is not inside the signed-in private RIVIS Drive folder for this account'},headers);
   const mime=String(file.mimeType||body.mimeType||''),assetType=String(body.assetType||'reference'),rasterMime=['image/png','image/jpeg','image/webp','image/gif'].includes(mime),svgReference=mime==='image/svg+xml'&&assetType==='reference';
   if(!rasterMime&&!svgReference)return h.json(415,{error:'Only PNG, JPEG, WEBP, or GIF images are accepted; SVG is supported for reference assets only'},headers);
   const size=Number(file.size||body.size||0);if(body.size!==undefined&&Number(body.size)!==size)return h.json(409,{error:'Drive upload size does not match the initialized asset size',expectedSize:Number(body.size),actualSize:size,driveFileId:file.id},headers);
