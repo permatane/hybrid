@@ -360,8 +360,8 @@
     $('gatewayOrigin').textContent = location.origin;
     $('oauthRedirect').textContent = location.origin + '/rivis-cloud/callback';
     const auth = params.get('auth');
-    if (auth === 'failed') message('Login belum berhasil. Periksa Google OAuth consent screen, Redirect URI, dan Test Users.');
-    if (auth === 'connected') message('Login Google berhasil. RIVIS Cloud sedang memeriksa penyimpanan.');
+    if (auth === 'failed') message('Login belum berhasil. Periksa konfigurasi Google OAuth dan coba lagi.');\n    if (auth === 'not_invited') message('Akses ditolak. Gmail ini belum diundang oleh administrator RIVIS.');\n    if (auth === 'account_disabled') message('Akun RIVIS ini sedang dinonaktifkan. Hubungi administrator.');
+    if (auth === 'connected') message('Login Google berhasil. RIVIS sedang menyiapkan Google Drive pribadi Anda.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
     $('logoutBtn').addEventListener('click', disconnect);
     $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('invite',email);$('inviteEmail').value='';status('Undangan disimpan untuk '+email,'success');}catch(error){status(error.message,'error');}});
