@@ -50,7 +50,7 @@ OAuth scopes now include OpenID/email/profile plus `drive.file`. The email is re
 6. Cloud Gallery catalog JSON, idea JSON, images, references, thumbnails and downloads are scoped to that user's folder.
 7. Admin can promote an active user or revoke access. Disabled/revoked accounts are rejected by the Gateway on every request.
 
-### 5. Storage isolation and compatibility
+### 5. RIVIS application access gate\n\nWhen multi-user mode is enabled, the GitHub support runtime checks the public Gateway configuration and places an access screen over the RIVIS UI. A user must sign in through the invited Gmail and verify their personal Drive before the screen unlocks. The screen is rechecked after a page refresh. The Canvas UI gate is a client-side access barrier, not a cryptographic protection for source code; the Gateway and Cloud Gallery endpoints enforce invitation and account status on the server.\n\n### 6. Storage isolation and compatibility
 
 - The bootstrap admin can retain the existing configured Drive folder; invited users never use that folder.
 - Each user has a separate D1 account record and Drive folder ID.
@@ -59,7 +59,7 @@ OAuth scopes now include OpenID/email/profile plus `drive.file`. The email is re
 - Existing Netlify deployment remains on its legacy single-user configuration unless multi-user mode is explicitly enabled there. The supported multi-user deployment target is Cloudflare Pages with D1 bound as `RIVIS_DB`.
 - Existing RIVIS image generation, prompts, metadata, local Library, and Canvas bridge are unchanged.
 
-### 6. Build and validation
+### 7. Build and validation
 
 - Project root: `cloudflare-gateway`
 - Build command: `npm run build`
