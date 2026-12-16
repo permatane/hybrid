@@ -174,7 +174,7 @@ async function loadIdea(event,ideaId,mode='library'){
 }
 
 const CATALOG_NAME='RIVIS_CLOUD_CATALOG.json';
-let catalogFileIdCache='',legacySnapshotCache=null,legacySnapshotAt=0;
+let catalogFileIdCache=new Map(),legacySnapshotCache=null,legacySnapshotAt=0;
 function driveError(label,response,data){return new Error(label+' ('+response.status+'): '+String(data?.error?.message||data?.message||'Google Drive API error').slice(0,900));}
 async function driveFetch(ctx,url,options={},timeout=22000){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
 async function driveFindJson(ctx,name){
@@ -207,12 +207,16 @@ async function driveWriteJson(ctx,{fileId=null,name,document,etag=''}){
  if(!res.ok)throw driveError('Drive JSON create failed',res,data);return {fileId:data.id,etag:res.headers?.get?.('etag')||''};
 }
 async function getCatalog(ctx){
- if(catalogFileIdCache){try{return {fileId:catalogFileIdCache,...await driveReadJson(ctx,catalogFileIdCache)};}catch(_){catalogFileIdCache='';}}
- const file=await driveFindJson(ctx,CATALOG_NAME);if(!file)return null;catalogFileIdCache=file.id;return {fileId:file.id,...await driveReadJson(ctx,file.id)};
+ const cached=catalogFileIdCache.get(ctx.folderId);
+ if(cached){try{return {fileId:cached,...await driveReadJson(ctx,cached)};}catch(_){catalogFileIdCache.delete(ctx.folderId);}}
+ const file=await driveFindJson(ctx,CATALOG_NAME);
+ if(!file)return null;
+ catalogFileIdCache.set(ctx.folderId,file.id);
+ return {fileId:file.id,...await driveReadJson(ctx,file.id)};
 }
 function emptyCatalog(){return {schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:'complete',offset:0,total:0,source:'new'},ideas:[]};}
-async function createCatalog(ctx,catalog){const saved=await driveWriteJson(ctx,{name:CATALOG_NAME,document:catalog});catalogFileIdCache=saved.fileId;return saved.fileId;}
-async function saveCatalog(ctx,catalog,fileId,etag=''){catalog.revision=Number(catalog.revision||0)+1;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag});catalogFileIdCache=saved.fileId;return saved;}
+async function createCatalog(ctx,catalog){const saved=await driveWriteJson(ctx,{name:CATALOG_NAME,document:catalog});catalogFileIdCache.set(ctx.folderId,saved.fileId);return saved.fileId;}
+async function saveCatalog(ctx,catalog,fileId,etag=''){catalog.revision=Number(catalog.revision||0)+1;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag});catalogFileIdCache.set(ctx.folderId,saved.fileId);return saved;}
 function assetFromRow(r){return {assetId:r[0],ideaId:r[1],sceneId:r[2]||'',assetType:r[3]||'reference',driveFileId:r[4]||'',fileName:r[5]||'',mimeType:r[6]||'',format:r[7]||'',width:r[8]||'',height:r[9]||'',megapixels:r[10]||'',fileSizeBytes:r[11]||'',version:r[12]||1,isActive:r[13]??'true',createdAt:r[14]||'',sourceAssetId:r[15]||''};}
 function promptFromRow(r){return {...jsonObject(r[11]),promptId:r[0],ideaId:r[1],promptType:r[2],version:r[3],simplePrompt:r[4],visualPrompt:r[5],finalPrompt:r[6],referenceAssetId:r[7],activeVersion:r[8],createdAt:r[9],updatedAt:r[10]};}
 function groupFromRow(r){return {groupId:r[0],ideaId:r[1],groupType:r[2],groupTitle:r[3],seriesBible:r[4],continuityLock:r[5],visualStyle:r[6],colorPalette:r[7],characterDescription:r[8],location:r[9],sceneCount:r[10],createdAt:r[11],updatedAt:r[12]};}
@@ -276,6 +280,7 @@ async function initializeCatalog(ctx){
  const catalog=emptyCatalog(),fileId=await createCatalog(ctx,catalog);return {fileId,document:catalog,etag:''};
 }
 async function migrateLegacyBatch(ctx,limit=8){
+ if(!ctx.allowLegacyMigration)throw new Error('Legacy migration is available to the administrator account only.');
  const current=await initializeCatalog(ctx),catalog=current.document;if(catalog.migration?.status==='complete')return {done:true,migrated:0,total:Number(catalog.migration.total||0),offset:Number(catalog.migration.offset||0)};
  if(!h.validFileId(SPREADSHEET_ID()))throw new Error('Legacy migration requires RIVIS_SPREADSHEET_ID. Keep the old Spreadsheet ID configured until migration is complete.');
  const docs=await readLegacySnapshot(ctx),total=docs.length,offset=Math.max(0,Math.min(total,Number(catalog.migration?.offset)||0)),batch=docs.slice(offset,Math.min(total,offset+Math.max(1,Math.min(8,Number(limit)||8))));
@@ -326,7 +331,7 @@ async function compactCatalogIfNeeded(ctx,current){
  }
  return latest;
 }
-async function ensureJsonCatalog(ctx){const existing=await getCatalog(ctx);if(existing)return compactCatalogIfNeeded(ctx,existing);if(h.validFileId(SPREADSHEET_ID()))return null;return initializeCatalog(ctx);}
+async function ensureJsonCatalog(ctx){const existing=await getCatalog(ctx);if(existing)return compactCatalogIfNeeded(ctx,existing);if(ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID()))return null;return initializeCatalog(ctx);}
 async function updateCatalogEntry(ctx,summary,initialCurrent=null){
  let current=initialCurrent;
  for(let attempt=0;attempt<7;attempt++){
@@ -466,9 +471,9 @@ exports.handler=async(event)=>{
  if(event.httpMethod==='POST'&&(event.headers?.origin||event.headers?.Origin||'')!==h.baseUrl())return h.json(403,{error:'Invalid request origin'});
  if(!['GET','POST'].includes(event.httpMethod))return h.json(405,{error:'Method not allowed'});
  const state=await h.activeSession(event);if(state.error)return h.json(401,{error:state.error});
- const headers=state.newCookie?{'Set-Cookie':state.newCookie}:{},folderId=process.env.RIVIS_DRIVE_FOLDER_ID||'';
- if(!h.validFileId(folderId))return h.json(500,{error:'RIVIS_DRIVE_FOLDER_ID is not configured'},headers);
- const ctx={event,token:state.session.access_token,folderId};
+ const headers=state.newCookie?{'Set-Cookie':state.newCookie}:{},folderId=state.session.user?.drive_folder_id||process.env.RIVIS_DRIVE_FOLDER_ID||'';
+ if(!h.validFileId(folderId))return h.json(500,{error:'Personal RIVIS Drive folder is not initialized'},headers);
+ const ctx={event,token:state.session.access_token,folderId,allowLegacyMigration:state.session.user?.email===String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase()||!state.session.user};
  try{
   if(event.httpMethod==='GET'){
    const action=event.queryStringParameters?.action||'list';

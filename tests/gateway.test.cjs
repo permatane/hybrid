@@ -152,7 +152,7 @@ test('Cloud test rejects a Drive folder without write permission',async()=>{
 
 test('Gateway config never exposes OAuth secret and reports automatic storage readiness',async()=>{
   setEnv();const res=await gatewayConfig({httpMethod:'GET'});
-  assert.equal(res.statusCode,200);assert.ok(!res.body.includes('client_secret_test'));assert.equal(JSON.parse(res.body).storageConfigured,true);assert.equal(JSON.parse(res.body).gatewayVersion,'1.3.8');
+  assert.equal(res.statusCode,200);assert.ok(!res.body.includes('client_secret_test'));assert.equal(JSON.parse(res.body).storageConfigured,true);assert.equal(JSON.parse(res.body).gatewayVersion,'1.5.0');
 });
 
 
@@ -226,7 +226,7 @@ test('Cloud download streams large assets as authenticated byte ranges',async()=
   const originalFetch=global.fetch;let mediaCalls=0;
   global.fetch=async(url,opts={})=>{
     assert.equal(opts.headers.Authorization,'Bearer token_test');
-    if(String(url).includes('fields=id,mimeType,size,name'))return {ok:true,status:200,json:async()=>({id:'file12345',mimeType:'image/png',size:'1500000',name:'large.png'})};
+    if(String(url).includes('fields=id,mimeType,size,name'))return {ok:true,status:200,json:async()=>({id:'file12345',mimeType:'image/png',size:'1500000',name:'large.png',parents:['folder12345']})};
     mediaCalls++;assert.match(String(url),/alt=media/);assert.equal(opts.headers.Range,'bytes=0-1048575');
     const bytes=Buffer.from([137,80,78,71,1,2,3]);
     return {ok:true,status:206,headers:{get:name=>name==='content-range'?'bytes 0-6/1500000':name==='content-type'?'image/png':null},arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)};
@@ -369,7 +369,7 @@ test('Cloud thumbnail endpoint returns a compact private Drive preview',async()=
   const originalFetch=global.fetch;
   global.fetch=async(url,opts={})=>{
     assert.equal(opts.headers.Authorization,'Bearer token_test');
-    if(String(url).includes('fields=id,mimeType,thumbnailLink'))return {ok:true,status:200,json:async()=>({id:'file12345',mimeType:'image/png',thumbnailLink:'https://lh3.googleusercontent.com/thumb'})};
+    if(String(url).includes('fields=id,mimeType,thumbnailLink'))return {ok:true,status:200,json:async()=>({id:'file12345',mimeType:'image/png',thumbnailLink:'https://lh3.googleusercontent.com/thumb',parents:['folder12345']})};
     const bytes=Buffer.from([255,216,255,217]);
     return {ok:true,status:200,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)};
   };
@@ -387,7 +387,7 @@ test('Cloud thumbnail falls back to a bounded original SVG preview when Drive ha
   const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
   global.fetch=async(url,opts={})=>{
     assert.equal(opts.headers.Authorization,'Bearer token_test');
-    if(String(url).includes('fields=id,mimeType,thumbnailLink'))return{ok:true,status:200,json:async()=>({id:'file_svg123',mimeType:'image/svg+xml',size:String(svg.length)})};
+    if(String(url).includes('fields=id,mimeType,thumbnailLink'))return{ok:true,status:200,json:async()=>({id:'file_svg123',mimeType:'image/svg+xml',size:String(svg.length),parents:['folder12345']})};
     mediaCalled=true;return{ok:true,status:200,arrayBuffer:async()=>svg.buffer.slice(svg.byteOffset,svg.byteOffset+svg.byteLength)};
   };
   try{
@@ -1337,4 +1337,22 @@ test('Reference watermarks are ignored during reference analysis and excluded fr
  assert.match(request,/Do not attempt to reveal or reconstruct content obscured beneath the overlay/);
  assert.ok(request.includes("parts[0].text+='\\nORIGINAL REFERENCE IMAGE GUIDANCE: '+instructions+'\\n'+referenceWatermarkGuard;"));
  assert.match(ai,/No watermarks, stock-site marks, copyright notices, signatures, logos, text, trademarked or protected designs/);
+});
+
+test('Admin account API denies ordinary users before touching the D1 directory',async()=>{
+ setEnv();
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000,email:'member@gmail.com',role:'user'});
+ const adminUsers=require('../netlify/functions/admin-users.js').handler;
+ const res=await adminUsers({httpMethod:'GET',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session)}});
+ assert.equal(res.statusCode,403);
+ assert.equal(JSON.parse(res.body).error,'admin_required');
+ process.env={...oldEnv};
+});
+test('Cloud JSON migration is blocked for a non-admin account',async()=>{
+ setEnv();
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000,email:'member@gmail.com',user:{email:'member@gmail.com',role:'user',drive_folder_id:'userfolder123'}});
+ const res=await cloudData({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},body:JSON.stringify({action:'migrate',limit:1})});
+ assert.equal(res.statusCode,502);
+ assert.match(JSON.parse(res.body).error,/administrator account only/i);
+ process.env={...oldEnv};
 });

@@ -4,7 +4,22 @@ const ORIGIN_DEFAULT = 'https://vectorichqc2026.netlify.app';
 const COOKIE_SESSION = '__Host-rivis_session';
 const COOKIE_STATE = '__Host-rivis_oauth_state';
 const COOKIE_MAX_AGE = 30 * 24 * 3600;
-const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file';
+const ADMIN_EMAIL = () => String(process.env.RIVIS_ADMIN_EMAIL || '').trim().toLowerCase();
+function database(){const db=process.env.RIVIS_DB;if(!db||typeof db.prepare!=='function')throw new Error('RIVIS_DB D1 binding is required for invitation-only multi-user mode');return db;}
+function normalizeEmail(value){return String(value||'').trim().toLowerCase().slice(0,254);}
+async function googleIdentity(accessToken){const response=await fetch('https://www.googleapis.com/oauth2/v2/userinfo',{headers:{Authorization:'Bearer '+accessToken},cache:'no-store'});const data=await response.json().catch(()=>({}));if(!response.ok||!data.email||data.verified_email===false)throw new Error('Google account email could not be verified');return {email:normalizeEmail(data.email),name:String(data.name||'').slice(0,160)};}
+async function driveFolder(accessToken,email){const response=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType',{method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},body:JSON.stringify({name:'RIVIS Cloud Library',mimeType:'application/vnd.google-apps.folder'})});const data=await response.json().catch(()=>({}));if(!response.ok||!validFileId(data.id))throw new Error('Could not create personal RIVIS folder in Google Drive: '+(data.error?.message||response.status));return data.id;}
+async function authorizeAccount(identity,accessToken){const db=database(),email=normalizeEmail(identity.email),admin=ADMIN_EMAIL();if(!email)throw new Error('Verified Google email is missing');let row;
+ if(admin&&email===admin){await db.prepare("INSERT INTO rivis_users(email,name,role,status,drive_folder_id,created_at,updated_at) VALUES(?,?,'admin','active',?,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,role='admin',status='active',updated_at=excluded.updated_at").bind(email,identity.name||'',validFileId(process.env.RIVIS_DRIVE_FOLDER_ID||'')?process.env.RIVIS_DRIVE_FOLDER_ID:null,new Date().toISOString(),new Date().toISOString()).run();row=await db.prepare('SELECT email,name,role,status,drive_folder_id FROM rivis_users WHERE email=?').bind(email).first();}
+ else {const invitation=await db.prepare("SELECT email,status FROM rivis_invitations WHERE email=?").bind(email).first();if(!invitation||!['invited','active'].includes(String(invitation.status)))return {error:'not_invited'};const previous=await db.prepare('SELECT status FROM rivis_users WHERE email=?').bind(email).first();if(previous?.status==='disabled'&&invitation.status!=='invited')return {error:'account_disabled'};await db.prepare("INSERT INTO rivis_users(email,name,role,status,drive_folder_id,created_at,updated_at) VALUES(?,?,'user','active',NULL,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,status='active',updated_at=excluded.updated_at").bind(email,identity.name||'',new Date().toISOString(),new Date().toISOString()).run();await db.prepare("UPDATE rivis_invitations SET status='active',accepted_at=COALESCE(accepted_at,?),updated_at=? WHERE email=?").bind(new Date().toISOString(),new Date().toISOString(),email).run();row=await db.prepare('SELECT email,name,role,status,drive_folder_id FROM rivis_users WHERE email=?').bind(email).first();}
+ if(!row||row.status!=='active')return {error:'account_disabled'};
+ let folderId=row.drive_folder_id;if(!validFileId(folderId)){folderId=await driveFolder(accessToken,email);await db.prepare('UPDATE rivis_users SET drive_folder_id=?,updated_at=? WHERE email=?').bind(folderId,new Date().toISOString(),email).run();}
+ return {user:{email:row.email,name:row.name||identity.name||'',role:row.role,status:row.status,drive_folder_id:folderId}};
+}
+async function accountForSession(session){if(!session?.email)return {error:'account_required'};const row=await database().prepare('SELECT email,name,role,status,drive_folder_id FROM rivis_users WHERE email=?').bind(normalizeEmail(session.email)).first();if(!row||row.status!=='active')return {error:'account_disabled'};if(!validFileId(row.drive_folder_id))return {error:'drive_not_initialized'};return {user:{email:row.email,name:row.name||'',role:row.role,status:row.status,drive_folder_id:row.drive_folder_id}};}
+async function adminOnly(event){const state=await activeSession(event);if(state.error)return {error:state.error};if(state.session.user?.role!=='admin')return {error:'admin_required'};return state;}
+
 
 function baseUrl() {
   const value = (process.env.RIVIS_BASE_URL || ORIGIN_DEFAULT).replace(/\/$/, '');
@@ -73,6 +88,7 @@ async function googleToken(params) {
 async function activeSession(event) {
   const s=readSession(event);
   if (!s) return {error:'not_connected'};
+  if(process.env.RIVIS_MULTI_USER_ENABLED==='true'||process.env.RIVIS_DB){try{const account=await accountForSession(s);if(account.error)return account;s.user=account.user;}catch(e){return {error:e.message.includes('RIVIS_DB')?'multi_user_not_configured':'account_verification_failed'};}}
   if (s.expires_at && s.expires_at > Date.now()+60_000 && s.access_token) return {session:s};
   if (!s.refresh_token) return {error:'needs_reconnect'};
   try {
@@ -86,4 +102,4 @@ function validFileId(id) {return typeof id==='string' && /^[A-Za-z0-9_-]{8,128}$
 function normalizeError(error) {
   return error?.message?.includes('not configured') || error?.message?.includes('Missing GOOGLE') ? 'Server configuration incomplete' : 'Request failed';
 }
-module.exports={baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
+module.exports={baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};

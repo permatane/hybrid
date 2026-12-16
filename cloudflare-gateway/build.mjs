@@ -10,7 +10,7 @@ const source=path.join(root,'netlify','functions');
 const publicDir=path.join(root,'public','rivis-cloud');
 const dist=path.join(here,'dist');
 const functions=path.join(here,'functions');
-const names=['auth-start','auth-callback','session','logout','gateway-config','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download'];
+const names=['auth-start','auth-callback','session','logout','gateway-config','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users'];
 const read=file=>fs.readFileSync(file,'utf8');
 function legacySource(file){
  const c=read(file).replace(/(?:const|let|var)\s+crypto\s*=\s*require\(['"]node:crypto['"]\)\s*;?/g,'').replace(/(?:const|let|var)\s+h\s*=\s*require\(['"]\.\/_shared\.cjs['"]\)\s*;?/g,'');
@@ -27,12 +27,12 @@ for(const name of ['index.html','gateway.css','gateway.js']){
   c=c.replace(marker,"const API = '/api/';");
  }
  if(name==='index.html'){
-  c=c.replace(/gateway\.js\?v=[^"']+/g,'gateway.js?v=cf-1.4.7');
+  c=c.replace(/gateway\.js\?v=[^"']+/g,'gateway.js?v=cf-1.5.0');
   c=c.replace('href="/.netlify/functions/auth-start"','href="/api/auth-start"');
   c=c.replace(/Login aman melalui Netlify/g,'Login aman melalui Cloudflare');
   c=c.replace(/di Netlify/g,'di Cloudflare');
-  c=c.replace(/Gateway 1\.3\.10/g,'Gateway 1.4.7');
-  c=c.replace(/v1\.3\.10/g,'v1.4.7');
+  c=c.replace(/Gateway 1\.3\.10/g,'Gateway 1.5.0');
+  c=c.replace(/v1\.3\.10/g,'v1.5.0');
   if(!c.includes('href="/api/auth-start"'))throw Error('Login URL was not patched');
  }
  if(name==='gateway.js'){
@@ -98,21 +98,7 @@ async function sessionCookie(session){return cookie(COOKIE_SESSION,await seal(se
          .replace('newCookie:sessionCookie(updated)','newCookie:await sessionCookie(updated)');
 }
 
-function cloudflareCatalog(){
- let c=legacySource(path.join(source,'cloud-data.js'));
- const changes=[
-  ["let catalogFileIdCache=''","let catalogFileIdCache=globalThis.__rivisCatalogIdCache?.get(process.env.RIVIS_DRIVE_FOLDER_ID)||''"],
-  ["catalogFileIdCache='';}}","catalogFileIdCache='';globalThis.__rivisCatalogIdCache?.delete(process.env.RIVIS_DRIVE_FOLDER_ID);}}"],
-  ["catalogFileIdCache=file.id;return {fileId:file.id","catalogFileIdCache=file.id;(globalThis.__rivisCatalogIdCache ||= new Map()).set(process.env.RIVIS_DRIVE_FOLDER_ID,file.id);return {fileId:file.id"],
-  ["catalogFileIdCache=saved.fileId;return saved.fileId;","catalogFileIdCache=saved.fileId;(globalThis.__rivisCatalogIdCache ||= new Map()).set(process.env.RIVIS_DRIVE_FOLDER_ID,saved.fileId);return saved.fileId;"],
-  ["catalogFileIdCache=saved.fileId;return saved;","catalogFileIdCache=saved.fileId;(globalThis.__rivisCatalogIdCache ||= new Map()).set(process.env.RIVIS_DRIVE_FOLDER_ID,saved.fileId);return saved;"]
- ];
- for(const [from,to] of changes){
-  if(c.split(from).length!==2)throw Error('Cloudflare catalog cache marker changed: '+from);
-  c=c.replace(from,to);
- }
- return c;
-}
+function cloudflareCatalog(){ return legacySource(path.join(source,'cloud-data.js')); }
 
 const generated=[
  "import crypto from 'node:crypto';",
