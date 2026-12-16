@@ -20,6 +20,7 @@ exports.handler=async(event)=>{
   if(!EMAIL.test(email))return h.json(400,{error:'A valid Gmail address is required.'});
   if(action==='invite'){
    if(email===String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase())return h.json(409,{error:'The bootstrap administrator is already authorized.'});
+   const existing=await db.prepare('SELECT status FROM rivis_users WHERE email=?').bind(email).first();if(existing?.status==='active')return h.json(409,{error:'This account is already active.'});
    await db.prepare("INSERT INTO rivis_invitations(email,status,invited_by,created_at,updated_at,accepted_at) VALUES(?,'invited',?,?,?,NULL) ON CONFLICT(email) DO UPDATE SET status='invited',invited_by=excluded.invited_by,updated_at=excluded.updated_at,accepted_at=NULL").bind(email,actor,now(),now()).run();
    await db.prepare("UPDATE rivis_users SET status='disabled',updated_at=? WHERE email=? AND role!='admin'").bind(now(),email).run();
    return h.json(200,{ok:true,action,email,status:'invited'});
