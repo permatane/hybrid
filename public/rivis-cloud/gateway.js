@@ -66,7 +66,7 @@
     $('logoutBtn').hidden = !signedIn;
     $('storageState').textContent = config?.storageConfigured ? 'Siap · otomatis' : 'Belum dikonfigurasi';
     $('storageState').dataset.state = config?.storageConfigured ? 'success' : 'error';
-    $('folderState').textContent = storageInfo?.folder?.name || (config?.storageConfigured ? 'Folder RIVIS sudah ditetapkan di Netlify' : 'Folder belum ditetapkan');
+    $('folderState').textContent = storageInfo?.folder?.name || (config?.storageConfigured ? 'Folder RIVIS pribadi pengguna' : 'Folder belum ditetapkan');
     
     $('logoutBtn').disabled = !signedIn;
     $('accountCard').hidden = !signedIn;
