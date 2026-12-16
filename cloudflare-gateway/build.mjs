@@ -68,7 +68,7 @@ function cloudflareShared(){
  let c=legacySource(path.join(source,'_shared.cjs'));
  c=c.replace("const secret = process.env.RIVIS_SESSION_SECRET;",
   "const secret = String(process.env.RIVIS_SESSION_SECRET || '').trim().replace(/^['\\\"]|['\\\"]$/g, '').replace(/\\s+/g, '');");
- const start=c.indexOf('function seal(obj) {');
+ const start=c.indexOf('function seal(obj){');
  const stop=c.indexOf('function json(statusCode',start);
  if(start<0||stop<0)throw Error('Shared session functions changed');
  const replacement=String.raw`
