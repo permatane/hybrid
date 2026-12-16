@@ -152,7 +152,7 @@ test('Cloud test rejects a Drive folder without write permission',async()=>{
 
 test('Gateway config never exposes OAuth secret and reports automatic storage readiness',async()=>{
   setEnv();const res=await gatewayConfig({httpMethod:'GET'});
-  assert.equal(res.statusCode,200);assert.ok(!res.body.includes('client_secret_test'));assert.equal(JSON.parse(res.body).storageConfigured,true);assert.equal(JSON.parse(res.body).gatewayVersion,'1.5.1');
+  assert.equal(res.statusCode,200);assert.ok(!res.body.includes('client_secret_test'));assert.equal(JSON.parse(res.body).storageConfigured,true);assert.equal(JSON.parse(res.body).gatewayVersion,'1.5.1');assert.equal(res.headers['Access-Control-Allow-Origin'],'*');assert.equal(JSON.parse(res.body).multiUserEnabled,false);
 });
 
 
@@ -1355,4 +1355,12 @@ test('Cloud JSON migration is blocked for a non-admin account',async()=>{
  assert.equal(res.statusCode,502);
  assert.match(JSON.parse(res.body).error,/administrator account only/i);
  process.env={...oldEnv};
+});
+
+test('RIVIS UI access gate is enabled only by invitation-only Gateway mode',()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ assert.match(support,/checkRivisMultiUserMode/);
+ assert.match(support,/config\.multiUserEnabled===true/);
+ assert.match(support,/gatewayVerified\)\{accessGate\.hidden=true/);
+ assert.match(support,/Hanya Gmail yang diundang administrator/);
 });
