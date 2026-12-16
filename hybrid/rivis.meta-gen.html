@@ -333,8 +333,9 @@ Write professional, searchable, descriptive microstock metadata without clickbai
 Title: concise, accurate, specific English, preferably 35–70 characters, <=70 characters, with NO COMMAS or unusual symbols (Adobe Stock CSV requirements). Describe the primary subject and visual style / context, no brand names unless essential and explicitly visible.
 Description: 80–190 characters in English, factual, depict subject, composition, and suitable conceptual or commercial usage without claiming facts that are not visible.
 Search keyword strategy: think like a real buyer searching for this exact depicted asset. Generate 30–40 DISTINCT, strongly relevant English keyword entries per asset, ideally 35–38, with a total maximum of 40. Provide at least 30 when 30 truthful, independently useful search terms can be identified from the visual. Never reach a numeric target by fabricating objects, activities, materials, concepts, locations or styles. For unusually simple images with fewer truthful terms, return fewer rather than use spam.
-KEYWORD COVERAGE: (a) precise main subject and common genuine alternate buyer search names; (b) visible parts, colors, patterns, composition, pose, setting and action; (c) actual art style, vector/illustration type and viewpoint; (d) accurately supported concepts and use cases. Prefer a useful blend of concise single words and natural 2–3 word buyer phrases. Avoid minor variations that repeat the same query intent.
-IMPORTANT KEYWORD PRIORITY: Put the TEN most specific and commercially useful terms in positions 1–10 in descending order of relevance. Lead with the literal main subject, its accurate common synonyms, visible actions and distinctive visible features. Include the most important title subject terms among these first ten when accurate. Keep general style and broader design-use context after the subject-focused keywords. Do not sort alphabetically. Search ranking priority is critical for Adobe Stock.
+KEYWORD COVERAGE: (a) precise main subject and common genuine alternate buyer search names; (b) visible parts, colors, patterns, composition, pose, setting and action; (c) actual art style, vector/illustration type and viewpoint; (d) accurately supported concepts and use cases.
+SINGLE-WORD-FIRST ORDER: Put all relevant single-word keywords before multi-word phrases. Within the single-word group, rank by relevance: main subject first, then accurate synonyms, visible actions, distinctive features, colors and useful concepts. After single words, add relevant 2–3 word buyer search phrases in descending relevance. Do not add weak or irrelevant one-word tags just to fill the first group.
+IMPORTANT KEYWORD PRIORITY: The first 10 keywords must remain the most specific and commercially useful overall, while respecting the single-word-first rule. Include the main subject terms among these first ten when accurate. Do not sort alphabetically. Search ranking priority is critical for Adobe Stock.
 Avoid near-duplicate keyword stuffing (same repeated root in many phrases), speculative events or locations, invented emotions, irrelevant seasonal trends, unverified demographics, and subjective sales claims. Do not add 'trending', 'viral', 'best seller', 'high quality', brand names, or unrelated topics. Do not artificially force a quota by inventing terms. Use lowercase keyword text.
 Avoid trademarks, protected character names, logos, misleading brand associations, or demographic claims not verifiable from the image. Prioritize search accuracy over quantity.
 Also select the best single ADOBE STOCK category ID from this exact list: 1 Animals; 2 Buildings and Architecture; 3 Business; 4 Drinks; 5 The Environment; 6 States of Mind; 7 Food; 8 Graphic Resources; 9 Hobbies and Leisure; 10 Industry; 11 Landscapes; 12 Lifestyle; 13 People; 14 Plants and Flowers; 15 Culture and Religion; 16 Science; 17 Social Issues; 18 Sports; 19 Technology; 20 Transport; 21 Travel. Add the optional field "adobeCategory" as a NUMBER between 1 and 21. Do not infer protected attributes. Categorize the main subject rather than the file extension or vector style.
@@ -495,18 +496,17 @@ function scoreMetadata(m){
 // into the first ten when the AI placed them later. Manual keyword edits are never rewritten.
 function seoKeywordOrder(tags,title){
  const clean=uniqueTags(tags.map(t=>String(t||'').toLowerCase().replace(/\s+/g,' ').trim()).filter(Boolean));
- const titleTokens=wordSet(title);if(clean.length<2||!titleTokens.size)return clean;
+ if(clean.length<2)return clean;
+ const titleTokens=wordSet(title);
  const enriched=clean.map((tag,index)=>{
   const kwTokens=wordSet(tag);let match=0;for(const w of kwTokens)if(titleTokens.has(w))match++;
   const specific=(kwTokens.size&&match/kwTokens.size>=.5)?2:0;
-  // Original order gets substantial weight: move only clearly relevant title terms.
   const priority=Math.max(0,25-index)+match*4+specific;
-  return {tag,index,priority};
+  const wordCount=String(tag).trim().split(/\s+/).filter(Boolean).length;
+  return {tag,index,priority,wordCount};
  });
- // Consider later keywords too if they match the title strongly; leave most of the model's top 10 intact.
- const head=enriched.slice(0,Math.min(SEO_MAX_KEYWORDS,enriched.length)).sort((a,b)=>b.priority-a.priority||a.index-b.index);
- const chosen=head.slice(0,10),used=new Set(chosen.map(x=>x.index));
- return [...chosen.map(x=>x.tag),...enriched.filter(x=>!used.has(x.index)).map(x=>x.tag)];
+ // Preserve relevance inside each group, but place every useful single-word term before phrases.
+ return enriched.sort((a,b)=>a.wordCount-b.wordCount||b.priority-a.priority||a.index-b.index).map(x=>x.tag);
 }
 function normalizeMetadata(raw){
   const clean=s=>String(s==null?'':s).replace(/\s+/g,' ').trim();
