@@ -390,7 +390,7 @@ STOCK QUALITY: professional production-grade clarity, thumbnail-readable focal p
 }
 function buildManualCardImagePrompt(idea){const primary=String(idea?.finalGenerationPrompt||'').trim();if(!primary)throw new Error('Image Prompt tidak boleh kosong.');
 const risks=scanIpRisk(primary);if(risks.length)throw new Error('IP Risk Guard: '+risks.join(', '));const kind=isRasterIdea(idea)?(ideaOutputMode(idea)==='3d'?'a detailed original 3D commercial image':'a detailed original photorealistic raster image'):'an original clean vector-style illustration';
-return`Create ${kind} following the edited prompt below as the PRIMARY visual direction. Do not reapply outdated JSON Blueprint choices for lighting, color, shot, or composition.\nUSER-EDITED PROMPT: ${primary}\nKeep physically plausible detail, coherent geometry and clean visual quality. No watermarks, third-party logos, or copied protected designs.${isRasterIdea(idea)&&rasterSnapshot(idea).cutoutReady?'\n'+rivisCutoutPrompt(idea):''}`;
+const solidBackground=!isRasterIdea(idea)&&(idea.solidBackgroundChecked??(byId('solidBackgroundCheckbox')?.checked??state.solidBackgroundChecked))===true;return`Create ${kind} following the edited prompt below as the PRIMARY visual direction. Do not reapply outdated JSON Blueprint choices for lighting, color, shot, or composition.\nUSER-EDITED PROMPT: ${primary}\nKeep physically plausible detail, coherent geometry and clean visual quality. No watermarks, third-party logos, or copied protected designs.${solidBackground?'\nUse one perfectly uniform, flat, solid white background (#FFFFFF) edge-to-edge, with no scenery, gradient, texture, floor, shadow, reflection, glow, vignette or simulated transparency. Keep the subject clearly separated with clean outer contours so the background is easy to remove; preserve white parts belonging to the subject.':''}${isRasterIdea(idea)&&rasterSnapshot(idea).cutoutReady?'\n'+rivisCutoutPrompt(idea):''}`;
 }
 function buildStockImagePrompt(idea,negativePrompt=''){if(idea?.promptManualOverride===true)return buildManualCardImagePrompt(idea);
 return isRasterIdea(idea)?buildRasterPhotoPrompt({...idea,requestedNegative:idea.requestedNegative??negativePrompt}):buildStockVectorPrompt(idea,
@@ -406,7 +406,7 @@ composition:hybridText(idea.suggestedComposition||'Balanced composition',160),pa
 180),paletteHex:Array.isArray(idea.requestedPaletteHex)?idea.requestedPaletteHex.filter(x=>/^#[0-9a-f]{6}$/i.test(String(x))).slice(0,
 8):[],shot:mode==='vector'?'auto':r.shot,lighting:mode==='vector'?'auto':r.lighting,people:mode==='vector'?'auto':r.people,colorDirection:mode==='vector'?'auto':r.color,
 authenticity:mode==='vector'?'auto':r.authenticity,aspectRatio:hybridText(idea.aspectRatio||'1:1',20),svgFriendly:mode==='vector'&&idea.svgFriendly!==false,
-gradientEnabled:mode==='vector'&&idea.gradientEnabled===true},constraints:{noText:idea.noTextChecked!==false,negative:hybridText(idea.requestedNegative||'',
+gradientEnabled:mode==='vector'&&idea.gradientEnabled===true},constraints:{noText:idea.noTextChecked!==false,solidBackground:mode==='vector'&&idea.solidBackgroundChecked===true,negative:hybridText(idea.requestedNegative||'',
 400),originalOnly:true}};}
 function ensureConceptBlueprint(idea){if(!idea)return null;if(!idea.promptBlueprint||idea.promptBlueprint.schemaVersion!==HYBRID_BLUEPRINT_SCHEMA||!idea.promptBlueprint.concept||!idea.promptBlueprint.visual||!idea.promptBlueprint.commercial){idea.promptBlueprint=createConceptBlueprint(idea);
 }return idea.promptBlueprint;}
@@ -521,7 +521,7 @@ parts.push(mode==='3d'?'Maintain plausible physical materials, coherent geometry
 }if(mode==='vector')parts.push(editorialStyleGuidance(idea,v.style));if(ideaStyleFingerprintBrief(idea))parts.push(ideaStyleFingerprintBrief(idea));
 if(s.detailFocus)parts.push('Key visible detail: '+hybridText(s.detailFocus,260).replace(/[.!?\s]+$/,'')+'.');if(m.buyer||m.use)parts.push('Commercial application: '+[m.buyer?'for '+m.buyer:'',
 m.use?'usable for '+m.use:''].filter(Boolean).join(', ')+'.');if(mode!=='vector'&&m.copySpace&&m.copySpace!=='auto'){parts.push(m.copySpace==='none'?'Prioritize a full, subject-led composition without reserved advertising copy space.':'Reserve uncluttered copy space on the '+m.copySpace+' with safe margins.');
-}parts.push(k.noText?'No text, lettering, numbers or typography.':'Include lettering only when the brief explicitly requires it.');
+}parts.push(k.noText?'No text, lettering, numbers or typography.':'Include lettering only when the brief explicitly requires it.');if(mode==='vector'&&k.solidBackground)parts.push('SOLID / NO-BACKGROUND PREPARATION: Place the complete illustration on one perfectly uniform, flat, solid-color background extending edge-to-edge. Use a single plain white background (#FFFFFF), with absolutely no background gradients, texture, pattern, scenery, floor, cast shadow, reflection, glow, vignette or transparency checkerboard. Keep the subject clearly separated from the background with clean outer contours and no contact shadow. The background must be visually simple and easy to remove with a color-range or magic-wand selection; do not remove or cut holes in the subject itself.');
 parts.push('No trademarks, copied characters, recognizable third-party designs, signatures or watermarks.');if(k.negative)parts.push('Avoid: '+k.negative.replace(/[.!?\s]+$/,
 '')+'.');return parts.join(' ').replace(/\s+/g,' ').trim().slice(0,4200);}
 function activateHybridForIdea(idea){if(!idea)return;
@@ -587,7 +587,7 @@ autoDirection,style:autoDirection?'Choose a suitable style':mediumStyle(value('a
 purpose:autoDirection?'Choose a specific buyer use':value('commercialPurposeSelect'),composition:autoDirection?'Choose a suitable composition':value('compositionSelect'),
 palette:state.paletteMode==='auto'?'__auto__':(byId('colorPaletteSelect')?.value==='Custom Palette'?(state.manualPaletteHex.length>=3?state.selectedPalette:'__auto__'):(state.selectedPalette||value('colorPaletteSelect','__auto__'))),assetType:value('assetTypeSelect',getDefaultAssetTypeForMode(outputMode)),
 size:value('ideaStudioSizeSelect','1:1'),customWidth:value('ideaCustomWidthInput'),customHeight:value('ideaCustomHeightInput'),
-noText:checked('noTextCheckbox',true),svgFriendly:outputMode==='vector'&&!isRasterMedium(value('assetTypeSelect'))&&checked('svgFriendlyCheckbox',
+noText:checked('noTextCheckbox',true),solidBackground:outputMode==='vector'&&checked('solidBackgroundCheckbox',false),svgFriendly:outputMode==='vector'&&!isRasterMedium(value('assetTypeSelect'))&&checked('svgFriendlyCheckbox',
 true),gradientEnabled:checked('gradientColorCheckbox',false),negative:value('negativePromptInput'),referenceActive:Boolean(state.refImageUrl),
 referenceMode:value('refModeSelect'),referenceInstruction:value('refModInstructionInput'),referenceFingerprint:referenceFingerprintBrief(value('refModeSelect'))};}
 function validateAutoPromptOptions(options){if(!options.category)throw new Error('Lengkapi kategori terlebih dahulu.');
@@ -919,7 +919,7 @@ idx)=>{const scoreData=calculateOpportunityScore(item);const shortCode=Math.rand
 return{...item,referenceMode:state.refMode||'STYLE REFERENCE',creativeDirection:state.autoSelectBest?(item.creativeDirection||state.selectedStyle):state.selectedStyle,
 suggestedColorPalette:state.paletteMode==='manual'?state.selectedPalette:(item.suggestedColorPalette||'AI-selected harmonious limited palette'),
 requestedPaletteHex:state.paletteMode==='manual'&&state.manualPaletteHex?[...state.manualPaletteHex]:(state.referenceFingerprint?.paletteHex&&state.paletteMode==='auto'?[...state.referenceFingerprint.paletteHex]:[]),referenceStyleFingerprint:state.refImageUrl&&state.referenceFingerprint?{...state.referenceFingerprint}:null,outputMode:chosenOutputMode,
-rasterSettings:{...rasterSettings},gradientEnabled:state.gradientEnabled,svgFriendly:state.svgFriendly,noTextChecked,requestedNegative:negativePromptVal,
+rasterSettings:{...rasterSettings},gradientEnabled:state.gradientEnabled,svgFriendly:state.svgFriendly,noTextChecked,solidBackgroundChecked:chosenOutputMode==='vector'&&byId('solidBackgroundCheckbox')?.checked===true,requestedNegative:negativePromptVal,
 finalGenerationPrompt:state.productionType==='series'?(normalizedSeriesScenes[0]?.finalGenerationPrompt||cleanImagePrompt(item.finalGenerationPrompt||item.mainSubject||simplePrompt)):cleanImagePrompt(applyCommercialBrief(
   (state.paletteMode==='manual'?`${String(item.finalGenerationPrompt||item.mainSubject||simplePrompt)}\nCOLOR PALETTE PRIORITY: ${state.selectedPalette}. Match selected HEX values for ${state.gradientEnabled?'controlled gradient stops and supporting shapes':'key flat shapes'}; this overrides conflicting colors.`:String(item.finalGenerationPrompt||item.mainSubject||simplePrompt))
   +'\nREQUIRED VISUAL STYLE: '+(state.autoSelectBest?(item.creativeDirection||state.selectedStyle):state.selectedStyle)+'. '+styleFidelityClause(chosenOutputMode,state.autoSelectBest?(item.creativeDirection||state.selectedStyle):state.selectedStyle,state.svgFriendly,state.gradientEnabled)
@@ -1040,7 +1040,7 @@ function buildStockVectorPrompt(idea,
 negativePromptVal=''){const subjectPrompt=cleanImagePrompt(idea?.finalGenerationPrompt||idea?.conceptName||'').replace(/[.!?]+$/,
 '');const ipRisk=scanIpRisk([subjectPrompt,idea?.conceptName,idea?.requestedTargetBuyer,idea?.targetBuyer].join(' '));if(ipRisk.length)throw new Error('IP Risk Guard: '+ipRisk.join(', ')+'. Revisi prompt sebelum generate gambar.');
 const svgFriendly=idea.svgFriendly??(byId('svgFriendlyCheckbox')?.checked!==false);const gradientControl=byId('gradientColorCheckbox');
-const gradientEnabled=idea.gradientEnabled??(gradientControl?gradientControl.checked:Boolean(state.gradientEnabled));const noText=(idea.noTextChecked??state.noTextChecked)!==false?' Absolutely no text, letters, numbers, typography, labels, signatures, or watermark.':' Only include text if explicitly essential to the concept; spelling must be correct and minimal.';
+const gradientEnabled=idea.gradientEnabled??(gradientControl?gradientControl.checked:Boolean(state.gradientEnabled));const noText=(idea.noTextChecked??state.noTextChecked)!==false?' Absolutely no text, letters, numbers, typography, labels, signatures, or watermark.':' Only include text if explicitly essential to the concept; spelling must be correct and minimal.';const solidBackground=(idea.solidBackgroundChecked??(byId('solidBackgroundCheckbox')?.checked??state.solidBackgroundChecked))===true;const backgroundRule=solidBackground?' SOLID / NO-BACKGROUND PREPARATION: Use one perfectly uniform, flat, solid white background (#FFFFFF) filling the entire canvas edge-to-edge. No scenery, floor, gradient, texture, pattern, cast shadow, reflection, glow, vignette or simulated transparency. Keep a clean, high-contrast outer silhouette and clear separation between subject and background so the white background can be removed easily with a color-range or magic-wand tool. Do not erase white details that belong to the subject.':'';
 const style=mediumStyle(idea.suggestedAssetType||state.selectedAssetType,idea.creativeDirection||state.selectedStyle||'Premium Commercial');
 const palette=matchPaletteHex(idea?.suggestedColorPalette||state.selectedPalette||'harmonious limited palette');const composition=idea?.suggestedComposition||state.selectedComposition||'balanced composition';
 const assetType=idea?.suggestedAssetType||state.selectedAssetType||'Vector Illustration';const purpose=idea?.commercialUseCase||state.selectedPurpose||'Stock Illustration';
@@ -1056,7 +1056,7 @@ ${cleanImagePrompt(commercialBrief)}
 ${compositionRule(idea)}
 ${pathRules}
 ${editorialStyleGuidance(idea,style)} ${ideaStyleFingerprintBrief(idea)} ${referenceGuard}
-${assetGuidance(assetType)} ${paletteBrief(palette,assetType)}
+${assetGuidance(assetType)} ${paletteBrief(palette,assetType)}${backgroundRule}
 STOCK QUALITY CONTROL: differentiate the subject, action or practical use, not merely the palette or camera angle; keep the design specific, visually distinctive, useful to a buyer, readable at thumbnail size, with a clear focal point. Original design only; no logos, trademarks, copyrighted characters, fake text, watermark, signature. ${noText}${negative}`;
 }
 function qualityFirstPrompt(idea){if(!qualityFirstEnabled())return'';
