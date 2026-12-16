@@ -120,7 +120,7 @@ test('OAuth callback verifies Google identity and accepts only a bootstrapped ad
   setEnv();const originalFetch=global.fetch,originalDb=process.env.RIVIS_DB,originalAdmins=process.env.RIVIS_ADMIN_EMAILS;
   const user={id:'user-admin-1',email:'admin@example.com',display_name:'RIVIS Admin',role:'admin',status:'active',drive_folder_id:'folder12345',legacy_migration_enabled:0};
   process.env.RIVIS_ADMIN_EMAILS='admin@example.com';
-  process.env.RIVIS_DB={prepare(sql){return{bind(...args){return{first:async()=>sql.includes('SELECT id,email,display_name,role,status FROM rivis_users')?user:null,run:async()=>({success:true})};}};}};
+  process.env.RIVIS_DB={prepare(sql){return{bind(...args){return{first:async()=>sql.includes('SELECT id,email,display_name,role,status,drive_folder_id')?user:null,run:async()=>({success:true})};}};}};
   global.fetch=async(url,opts)=>{
     if(String(url)==='https://oauth2.googleapis.com/token'){
       const params=new URLSearchParams(opts.body);assert.equal(params.get('grant_type'),'authorization_code');
