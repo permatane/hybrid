@@ -15,13 +15,29 @@ This project is staged alongside Netlify without switching existing users.
 
 The build generates Pages Functions from the current Netlify functions. All business logic stays sourced from `../netlify/functions`, and HTML/CSS/JS from `../public/rivis-cloud`. The generated browser gateway uses `/api/`, while Netlify retains `/.netlify/functions/`. These are independent deployments.
 
+## Multi-user identity, invitations, and roles
+
+RIVIS 1.5.0 uses Cloudflare D1 as the account registry. Before deploying the multi-user build:
+
+1. Create a D1 database named `rivis-accounts` in the same Cloudflare account.
+2. In Cloudflare Pages > Settings > Bindings, add a D1 database binding named exactly `RIVIS_DB` and select `rivis-accounts`.
+3. Apply `cloudflare-gateway/migrations/0001_multi_user.sql` to that database (Cloudflare dashboard > D1 > Console, or Wrangler).
+4. Add secret/variable `RIVIS_ADMIN_EMAILS` containing the initial administrator Gmail address(es), comma-separated. These addresses are bootstrapped as administrators at first successful Google login.
+5. Deploy the Cloudflare Pages project. Do not point the production Canvas gateway to this build until the D1 binding and migration are complete.
+
+The OAuth callback now verifies the Google email using Google's userinfo endpoint. Only bootstrapped admins or invited addresses can complete login. Invitations are created by an active admin using `POST /api/admin-users` with `{"action":"invite","email":"person@gmail.com","role":"user"}`. The admin endpoint supports listing users/invitations, revoking pending invitations, and changing user role/status. The session endpoint returns the signed-in user's profile and role.
+
+The legacy Netlify deployment remains unchanged and does not provide the multi-user invitation registry. Multi-user login is supported by the Cloudflare Pages deployment with the D1 binding.
+
 ## Environment variables (Cloudflare Pages > Settings > Variables and Secrets)
 
 Required:
 - `GOOGLE_CLIENT_ID` — Google OAuth public client ID
 - `GOOGLE_CLIENT_SECRET` — secret, NEVER commit
 - `RIVIS_SESSION_SECRET` — 32 random bytes encoded as base64, secret, NEVER commit
-- `RIVIS_DRIVE_FOLDER_ID` — existing Google Drive folder ID
+- `RIVIS_ADMIN_EMAILS` — initial admin Gmail address(es), comma-separated (required for bootstrap)
+- D1 binding `RIVIS_DB` — account/invitation registry (required)
+- `RIVIS_DRIVE_FOLDER_ID` — legacy single-folder setting; per-user Drive isolation is the next migration stage
 
 Set `RIVIS_BASE_URL` to the exact Cloudflare project URL, e.g. `https://rivis-cloud.pages.dev`.
 Additional optional legacy storage env vars (if enabled in Netlify) should be copied from Netlify settings, not from source files.
