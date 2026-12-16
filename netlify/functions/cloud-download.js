@@ -14,7 +14,9 @@ exports.handler=async(event)=>{
   const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?fields=id,mimeType,size,name,parents&supportsAllDrives=true',{headers:{Authorization:'Bearer '+token}});
   const meta=await metaRes.json().catch(()=>({}));
   if(!metaRes.ok)return h.json(502,{error:'Drive metadata request failed ('+metaRes.status+')'},headers);
-  const folderId=state.session.drive_folder_id||(state.session.user_id?'':process.env.RIVIS_DRIVE_FOLDER_ID||'');\n  if(!h.validFileId(folderId)||!Array.isArray(meta.parents)||!meta.parents.includes(folderId))return h.json(403,{error:'Drive asset does not belong to this RIVIS account'},headers);\n  const mimeType=String(meta.mimeType||'application/octet-stream'),totalBytes=Number(meta.size||0);
+  const folderId=state.session.drive_folder_id||(state.session.user_id?'':process.env.RIVIS_DRIVE_FOLDER_ID||'');
+  if(!h.validFileId(folderId)||!Array.isArray(meta.parents)||!meta.parents.includes(folderId))return h.json(403,{error:'Drive asset does not belong to this RIVIS account'},headers);
+  const mimeType=String(meta.mimeType||'application/octet-stream'),totalBytes=Number(meta.size||0);
   if(!mimeType.startsWith('image/'))return h.json(415,{error:'Cloud asset is not an image'},headers);
   if(!Number.isSafeInteger(totalBytes)||totalBytes<1||totalBytes>100*1024*1024)return h.json(413,{error:'Image asset must be between 1 byte and 100 MB'},headers);
   const startRaw=event.queryStringParameters?.start;
