@@ -10,7 +10,7 @@ const source=path.join(root,'netlify','functions');
 const publicDir=path.join(root,'public','rivis-cloud');
 const dist=path.join(here,'dist');
 const functions=path.join(here,'functions');
-const names=['auth-start','auth-callback','session','logout','gateway-config','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download'];
+const names=['auth-start','auth-callback','session','admin-users','logout','gateway-config','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download'];
 const read=file=>fs.readFileSync(file,'utf8');
 function legacySource(file){
  const c=read(file).replace(/(?:const|let|var)\s+crypto\s*=\s*require\(['"]node:crypto['"]\)\s*;?/g,'').replace(/(?:const|let|var)\s+h\s*=\s*require\(['"]\.\/_shared\.cjs['"]\)\s*;?/g,'');
@@ -129,7 +129,7 @@ for(const name of names){
   ' const process={env}; const h=makeShared(env); const exports={};',
   name==='cloud-data' ? cloudflareCatalog()
    : name==='gateway-config'
-   ? legacySource(path.join(source,name+'.js')).replace("gatewayVersion:'1.3.8'", "gatewayVersion:'1.4.7'")
+   ? legacySource(path.join(source,name+'.js')).replace("gatewayVersion:'1.5.0'", "gatewayVersion:'1.4.7'")
    : name==='auth-callback'
     ? legacySource(path.join(source,name+'.js'))
        .replace("const invalid=()=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed',[h.cookie(h.COOKIE_STATE,'',0)]);",
