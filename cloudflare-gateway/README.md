@@ -1,49 +1,69 @@
 # RIVIS Cloud Gateway — Cloudflare Pages
 
-This project is staged alongside Netlify without switching existing users.
+This project reuses the maintained Netlify business logic while isolating each user's Google Drive storage.
 
-## Deploy via GitHub integration
+## Multi-user deployment (required for invitation-only access)
 
-- GitHub repository: `permatane/hybrid`
-- Project root directory: `cloudflare-gateway`
-- Framework preset: None
-- Build command: `npm run build`
-- Build output directory: `dist`
-- Production branch: `main`
-- Compatibility date: `2026-11-20`
-- Compatibility flag: `nodejs_compat` (from wrangler.toml)
+RIVIS Multi-User uses Cloudflare D1 for the account directory and Google Drive OAuth for per-user storage. Do not enable public registration.
 
-The build generates Pages Functions from the current Netlify functions. All business logic stays sourced from `../netlify/functions`, and HTML/CSS/JS from `../public/rivis-cloud`. The generated browser gateway uses `/api/`, while Netlify retains `/.netlify/functions/`. These are independent deployments.
+### 1. Create and bind D1
 
-## Environment variables (Cloudflare Pages > Settings > Variables and Secrets)
+1. In Cloudflare Dashboard, open **Storage & databases → D1 SQL Database**.
+2. Create a database named `rivis-multi-user`.
+3. Open the database and run the SQL from `cloudflare-gateway/migrations/0001_multi_user.sql`.
+4. Open **Workers & Pages → rivis-cloud → Settings → Bindings**.
+5. Add a **D1 database** binding with variable name `RIVIS_DB` and select `rivis-multi-user`.
+6. Redeploy the Pages project after saving the binding.
+
+The D1 binding is mandatory. Without it, invitation-only login fails closed.
+
+### 2. Configure Cloudflare Variables and Secrets
 
 Required:
-- `GOOGLE_CLIENT_ID` — Google OAuth public client ID
-- `GOOGLE_CLIENT_SECRET` — secret, NEVER commit
-- `RIVIS_SESSION_SECRET` — 32 random bytes encoded as base64, secret, NEVER commit
-- `RIVIS_DRIVE_FOLDER_ID` — existing Google Drive folder ID
+- `GOOGLE_CLIENT_ID` — OAuth Web Client ID.
+- `GOOGLE_CLIENT_SECRET` — OAuth Web Client Secret (Secret).
+- `RIVIS_SESSION_SECRET` — 32 random bytes encoded as Base64 (Secret).
+- `RIVIS_ADMIN_EMAIL` — the one bootstrap administrator Gmail address.
+- `RIVIS_MULTI_USER_ENABLED` — set to `true`.
 
-Set `RIVIS_BASE_URL` to the exact Cloudflare project URL, e.g. `https://rivis-cloud.pages.dev`.
-Additional optional legacy storage env vars (if enabled in Netlify) should be copied from Netlify settings, not from source files.
+Optional:
+- `RIVIS_DRIVE_FOLDER_ID` — keep the existing RIVIS Drive folder here if it belongs to the bootstrap admin. The admin retains access to the existing Cloud Gallery data. Other users get a new personal folder in their own Drive.
+- `RIVIS_SPREADSHEET_ID` — only needed if the administrator still needs the legacy Sheets-to-Drive JSON migration.
 
-## Google OAuth
+Do not place OAuth secrets or session secrets in GitHub source files.
 
-Add the authorized redirect URI:
-`https://<actual-cloudflare-project>.pages.dev/rivis-cloud/callback`
+### 3. Google OAuth configuration
 
-Ensure OAuth consent screen and authorized origins match your Google project. Users need to reconnect once on the new domain.
+Add the exact Cloudflare Pages origin to Authorized JavaScript Origins and this Redirect URI to Authorized Redirect URIs:
 
-## Pre-cutover checks
+`https://<your-cloudflare-project>.pages.dev/rivis-cloud/callback`
 
-1. Load `/rivis-cloud/`, verify `/api/gateway-config`.
-2. Complete Google sign-in, verify `/api/session` has `connected: true`.
-3. Verify JSON library list, save and load one test card.
-4. Verify metadata-only update, thumbnail, 4K chunked upload, download ZIP and deletion.
-5. Check errors and CPU consumption in Cloudflare logs.
+OAuth scopes now include OpenID/email/profile plus `drive.file`. The email is read from Google's verified user-info endpoint. Only the configured bootstrap admin or an email already invited by that admin can complete login.
 
-**Do not switch the Canvas Gateway URL before all checks pass.**
-Existing Netlify project stays intact as fallback.
+### 4. Admin and user workflow
 
-## Key limitations
+1. Set `RIVIS_ADMIN_EMAIL` to the administrator Gmail.
+2. Open the Gateway and sign in using that Gmail. On first sign-in, the admin account is bootstrapped in D1.
+3. The administrator opens **Administrasi Pengguna**, enters a Gmail address, and selects **Undang pengguna**.
+4. The invited user signs in with exactly that Gmail address.
+5. RIVIS creates a folder named **RIVIS Cloud Library** in that user's own Google Drive and stores the folder ID in D1.
+6. Cloud Gallery catalog JSON, idea JSON, images, references, thumbnails and downloads are scoped to that user's folder.
+7. Admin can promote an active user or revoke access. Disabled/revoked accounts are rejected by the Gateway on every request.
 
-Cloudflare Workers Free has limited CPU per request. This compatibility adapter minimizes code divergence but requires runtime testing, especially for large JSON catalog updates and concurrent uploads. The build does not create a Cloudflare account or register Google OAuth on your behalf.
+### 5. Storage isolation and compatibility
+
+- The bootstrap admin can retain the existing configured Drive folder; invited users never use that folder.
+- Each user has a separate D1 account record and Drive folder ID.
+- Catalog cache keys are partitioned by personal Drive folder.
+- Download and thumbnail endpoints verify that a file belongs to the current user's Drive folder.
+- Existing Netlify deployment remains on its legacy single-user configuration unless multi-user mode is explicitly enabled there. The supported multi-user deployment target is Cloudflare Pages with D1 bound as `RIVIS_DB`.
+- Existing RIVIS image generation, prompts, metadata, local Library, and Canvas bridge are unchanged.
+
+### 6. Build and validation
+
+- Project root: `cloudflare-gateway`
+- Build command: `npm run build`
+- Output directory: `dist`
+- The build generates API routes from `netlify/functions`, including `admin-users`.
+
+Before switching the Canvas Gateway URL, test admin login, invitation acceptance, uninvited Gmail rejection, user A/B folder separation, save/load, upload/download, thumbnail, archive/delete, and revocation. Do not cut over until all checks pass.
