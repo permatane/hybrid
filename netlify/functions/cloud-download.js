@@ -10,10 +10,10 @@ exports.handler=async(event)=>{
  try{
   const fileId=String(event.queryStringParameters?.fileId||'');
   if(!h.validFileId(fileId))return h.json(400,{error:'Invalid Drive file ID'},headers);
-  const token=state.session.access_token;
-  const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?fields=id,mimeType,size,name&supportsAllDrives=true',{headers:{Authorization:'Bearer '+token}});
+  const token=state.session.access_token,folderId=state.session.user?.drive_folder_id||'';
+  const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?fields=id,mimeType,size,name,parents&supportsAllDrives=true',{headers:{Authorization:'Bearer '+token}});
   const meta=await metaRes.json().catch(()=>({}));
-  if(!metaRes.ok)return h.json(502,{error:'Drive metadata request failed ('+metaRes.status+')'},headers);
+  if(!metaRes.ok)return h.json(502,{error:'Drive metadata request failed ('+metaRes.status+')'},headers);\n  if(!h.validFileId(folderId)||!Array.isArray(meta.parents)||!meta.parents.includes(folderId))return h.json(404,{error:'Asset not found in this user personal Drive'},headers);
   const mimeType=String(meta.mimeType||'application/octet-stream'),totalBytes=Number(meta.size||0);
   if(!mimeType.startsWith('image/'))return h.json(415,{error:'Cloud asset is not an image'},headers);
   if(!Number.isSafeInteger(totalBytes)||totalBytes<1||totalBytes>100*1024*1024)return h.json(413,{error:'Image asset must be between 1 byte and 100 MB'},headers);
