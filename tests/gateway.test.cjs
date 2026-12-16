@@ -118,7 +118,7 @@ test('OAuth callback rejects invalid state without token exchange',async()=>{
 });
 test('OAuth callback verifies Google identity and accepts only a bootstrapped admin account',async()=>{
   setEnv();const originalFetch=global.fetch,originalDb=process.env.RIVIS_DB,originalAdmins=process.env.RIVIS_ADMIN_EMAILS;
-  const user={id:'user-admin-1',email:'admin@example.com',display_name:'RIVIS Admin',role:'admin',status:'active'};
+  const user={id:'user-admin-1',email:'admin@example.com',display_name:'RIVIS Admin',role:'admin',status:'active',drive_folder_id:'folder12345',legacy_migration_enabled:0};
   process.env.RIVIS_ADMIN_EMAILS='admin@example.com';
   process.env.RIVIS_DB={prepare(sql){return{bind(...args){return{first:async()=>sql.includes('SELECT id,email,display_name,role,status FROM rivis_users')?user:null,run:async()=>({success:true})};}};}};
   global.fetch=async(url,opts)=>{
