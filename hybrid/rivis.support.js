@@ -1580,6 +1580,78 @@ document.addEventListener('click',(e)=>{const img=e.target?.closest?.('img[data-
 if(img)openIdeaLightbox(img.dataset.lightboxId);});
 document.addEventListener('keydown',(e)=>{if(e.key==='Escape'&&!byId('imageLightboxModal')?.classList.contains('hidden'))closeImageLightbox();
 });
+
+/* RIVIS 3.4.166 — persistent Idea Studio draft.
+   Stores only small form state and the Simple Prompt; Library data remains in its own IndexedDB store. */
+const IDEA_STUDIO_DRAFT_KEY='rvis_idea_studio_draft_v1';
+let ideaStudioDraftRestoring=false,ideaStudioDraftTimer=0;
+function captureIdeaStudioDraft(){
+ const root=byId('tabSectionIdeaStudio');if(!root)return null;
+ const controls={};
+ root.querySelectorAll('input[id],select[id],textarea[id]').forEach(el=>{
+  if(el.type==='file'||el.type==='password'||el.id==='apiKeyInput')return;
+  if(el.type==='checkbox'||el.type==='radio')controls[el.id]={type:el.type,checked:Boolean(el.checked),value:String(el.value||'').slice(0,4000)};
+  else controls[el.id]={type:el.tagName.toLowerCase(),value:String(el.value??'').slice(0,5000)};
+ });
+ return{schema:1,savedAt:Date.now(),simplePrompt:String(byId('simplePromptInput')?.value||'').slice(0,5000),controls,
+ state:{productionType:state.productionType,outputMode:state.outputMode,ideaStudioSizeId:state.ideaStudioSizeId,
+  imageResolution:state.imageResolution,seriesLength:state.seriesLength,seriesCreationMode:state.seriesCreationMode,
+  seriesManualScenes:Array.isArray(state.seriesManualScenes)?state.seriesManualScenes.slice(0,12):[],
+  noTextChecked:state.noTextChecked,svgFriendly:state.svgFriendly,gradientEnabled:state.gradientEnabled,
+  autoSelectBest:state.autoSelectBest,customCategory:state.customCategory,customSubcategory:state.customSubcategory}};
+}
+function saveIdeaStudioDraft(){
+ if(ideaStudioDraftRestoring)return false;
+ try{const draft=captureIdeaStudioDraft();if(!draft)return false;
+  const json=JSON.stringify(draft);if(json.length>180000){console.warn('Idea Studio draft too large; skipping autosave.');return false;}
+  return safeStorageSet(IDEA_STUDIO_DRAFT_KEY,json);
+ }catch(error){console.warn('Idea Studio autosave failed:',error);return false;}
+}
+function scheduleIdeaStudioDraftSave(){
+ if(ideaStudioDraftRestoring)return;
+ clearTimeout(ideaStudioDraftTimer);
+ ideaStudioDraftTimer=setTimeout(saveIdeaStudioDraft,180);
+}
+function restoreIdeaStudioDraft(){
+ let draft;try{draft=JSON.parse(safeStorageGet(IDEA_STUDIO_DRAFT_KEY,'null'));}catch(_){return false;}
+ if(!draft||draft.schema!==1||!draft.controls||typeof draft.controls!=='object')return false;
+ ideaStudioDraftRestoring=true;
+ try{
+  const root=byId('tabSectionIdeaStudio');if(!root)return false;
+  const entries=Object.entries(draft.controls);
+  const mode=entries.find(([id])=>id==='outputModeSelect');
+  const ordered=mode?[mode,...entries.filter(x=>x!==mode)]:entries;
+  for(const[id,saved]of ordered){
+   const el=byId(id);if(!el||!root.contains(el)||!saved)continue;
+   if(el.type==='file'||el.type==='password')continue;
+   if(saved.type==='checkbox'||saved.type==='radio')el.checked=Boolean(saved.checked);
+   else if(typeof saved.value==='string')el.value=saved.value;
+   try{el.dispatchEvent(new Event('change',{bubbles:true}));}catch(_){}
+   if(el.id==='simplePromptInput')try{el.dispatchEvent(new Event('input',{bubbles:true}));}catch(_){}
+  }
+  if(draft.state&&typeof draft.state==='object'){
+   const d=draft.state;
+   if(['single','collection','series'].includes(d.productionType))setProductionType(d.productionType);
+   if(Number.isInteger(d.seriesLength)&&d.seriesLength>=2&&d.seriesLength<=12)state.seriesLength=d.seriesLength;
+   if(Array.isArray(d.seriesManualScenes))state.seriesManualScenes=d.seriesManualScenes.slice(0,12).map(x=>String(x||'').slice(0,1600));
+   if(typeof d.customCategory==='string')state.customCategory=d.customCategory;
+   if(typeof d.customSubcategory==='string')state.customSubcategory=d.customSubcategory;
+  }
+  const prompt=byId('simplePromptInput');if(prompt&&typeof draft.simplePrompt==='string'){prompt.value=draft.simplePrompt;prompt.dispatchEvent(new Event('input',{bubbles:true}));}
+  updateRatioHint?.();updateSeriesEstimate?.();
+  return true;
+ }catch(error){console.warn('Idea Studio draft restore failed:',error);return false;}
+ finally{ideaStudioDraftRestoring=false;}
+}
+function installIdeaStudioDraftPersistence(){
+ const root=byId('tabSectionIdeaStudio');if(!root||root.dataset.draftPersistence==='1')return;
+ root.dataset.draftPersistence='1';
+ root.addEventListener('input',event=>{if(event.target?.matches?.('input,textarea'))scheduleIdeaStudioDraftSave();},true);
+ root.addEventListener('change',event=>{if(event.target?.matches?.('input,select,textarea'))scheduleIdeaStudioDraftSave();},true);
+ window.addEventListener('pagehide',saveIdeaStudioDraft);
+ window.addEventListener('beforeunload',saveIdeaStudioDraft);
+}
+
 window.addEventListener('DOMContentLoaded',()=>{initLightboxZoom();populateDropdowns();state.imageResolution='1K';const resolutionSelect=byId('imageResolutionSelect');if(resolutionSelect)resolutionSelect.value=state.imageResolution;
 const gradientCheckbox=byId('gradientColorCheckbox');if(gradientCheckbox)gradientCheckbox.checked=state.gradientEnabled;const savedMode=safeStorageGet(STORAGE_KEYS.OUTPUT_MODE,
 'vector');if(byId('outputModeSelect'))handleOutputModeChange(savedMode);try{const rp=JSON.parse(safeStorageGet(STORAGE_KEYS.RASTER_PREFS,
@@ -1590,7 +1662,7 @@ if(apiInput&&state.apiKey){apiInput.value=state.apiKey;saveApiKey(state.apiKey);
  const discoverAutoCheckbox=byId('discoverAutoGenerateCheckbox');
  if(discoverAutoCheckbox)discoverAutoCheckbox.checked=safeStorageGet(DISCOVER_AUTO_GENERATE_KEY,'false')==='true';
  initializePersistentLibrary();try{const sp=JSON.parse(safeStorageGet('rvis_series_automation_v1','{}'));state.seriesContinuityLock=sp.continuity!==false;state.seriesAnchorReference=sp.anchor!==false;const c=byId('seriesContinuityLockCheckbox'),a=byId('seriesAnchorReferenceCheckbox');if(c)c.checked=state.seriesContinuityLock;if(a)a.checked=state.seriesAnchorReference;}catch(_){}try{const savedMode=safeStorageGet('rvis_series_creation_mode_v1','auto');const raw=JSON.parse(safeStorageGet('rvis_series_manual_directions_v1','[]'));state.seriesManualScenes=Array.isArray(raw)?raw.slice(0,12).map(v=>String(v||'').slice(0,1600)):[];setSeriesCreationMode(savedMode);}catch(_){setSeriesCreationMode('auto');}updateSeriesEstimate();updateAutoPromptMode();
-syncImageTestOfflineButton();});
+syncImageTestOfflineButton();installIdeaStudioDraftPersistence();restoreIdeaStudioDraft();});
 const activeCardUpdates=new Set();
 const cardPromptRevisions=new Map();
 const activeCardJobs=new Map();
