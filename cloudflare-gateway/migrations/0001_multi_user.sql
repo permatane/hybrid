@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS rivis_users (
  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
  display_name TEXT NOT NULL DEFAULT '',
  google_sub TEXT NOT NULL DEFAULT '',
+ drive_folder_id TEXT NOT NULL DEFAULT '',
+ legacy_migration_enabled INTEGER NOT NULL DEFAULT 0,
  role TEXT NOT NULL CHECK(role IN ('admin','user')),
  status TEXT NOT NULL CHECK(status IN ('active','disabled')),
  created_at TEXT NOT NULL,
