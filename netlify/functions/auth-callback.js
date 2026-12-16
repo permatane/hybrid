@@ -3,7 +3,7 @@ const crypto=require('node:crypto');
 const h=require('./_shared.cjs');
 exports.handler=async(event)=>{
  if(!h.onlyGet(event))return h.json(405,{error:'Method not allowed'});
- const fail=reason=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0)]);
+ const fail=reason=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]);
  try{
   if(event.queryStringParameters?.error)return fail('failed');
   const state=event.queryStringParameters?.state,saved=h.parseCookie(event,h.COOKIE_STATE),code=event.queryStringParameters?.code;
