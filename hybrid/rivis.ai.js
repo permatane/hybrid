@@ -871,6 +871,7 @@ ${effectiveSubcat?'- Subcategory: '+effectiveSubcat:'- Use the full selected cat
 - Quality exclusions: no malformed anatomy, fused objects, accidental tangencies, inconsistent perspective/light, random artifacts, fake text, signatures, watermarks, or unnecessary micro-details.
 - Market usefulness: specify a clear buyer/use case, visual differentiation, focal point, and intentional negative space where useful. Do not claim demand or sales are guaranteed.
 - ORIGINALITY ENHANCER: each concept must vary at least one substantive lever (main subject, depicted action, solved problem, or practical use) and identify the concrete change in visualDifferentiation.
+- CONCEPT NAMING: write a natural, specific, buyer-friendly name led by the actual subject or distinctive action. Do not automatically append generic asset labels such as "vector", "flat vector", "vector illustration", "illustration", "graphic", or "design" at the end. Mention the medium/style only when it adds meaningful search information, and vary title structures naturally. Never use a fixed naming template or repetitive suffix.
 - Substantive diversity: prioritize a different main subject, activity, or practical use for each concept within the selected topic and commercial brief. Do not count changes in colors, styles, camera angle, cropping, layout, or subject arrangement alone as a new concept. For patterns/abstract assets, vary the core structural motif or functional use. Each visualDifferentiation must name the concrete subject/activity/use difference; do not merely say "unique design". Keep manual settings and the requested buyer/design need consistent.
 - PALETTE CONSISTENCY: where a named color is paired with a HEX code, the name must accurately describe the code; HEX takes priority.
 - PROMPT CLEANER: finalGenerationPrompt is only an image-ready visual brief, not the JSON schema, model directions, internal checks, or analysis notes.
@@ -1570,8 +1571,8 @@ return`Act as an expert Adobe Stock SEO & Metadata Strategist. Generate commerci
 - Visual Prompt: "${idea.finalGenerationPrompt}"
 - Commercial Use: "${idea.commercialUseCase}"${rasterHint}
 STRICT METADATA RULES:
-1. Title: 60-70 characters max, descriptive commercial English, no spam words like "vector" repeated excessively.
-2. Keywords: EXACTLY 35 to 40 keywords ordered strictly by relevance (most important keywords first). Include style, mood, color, subject, commercial use.
+1. Title: concise, specific commercial English, ideally 35–70 characters and never over 70. Lead with the actual visible subject, action, or distinctive visual feature. Do not automatically end titles with "vector", "flat vector", "vector illustration", "illustration", "graphic", or "design"; mention medium/style only when genuinely useful and natural. Vary title structure and avoid repetitive suffixes.
+2. Keywords: EXACTLY 35 to 40 accurate keywords when supported. Put relevant SINGLE-WORD keywords first, ordered by relevance; then put useful 2–3 word phrases, also ordered by relevance. The first single-word terms must identify the main subject and its strongest visible attributes. Do not alphabetize or add irrelevant single words just to satisfy the ordering.
 3. Category: Accurate Adobe Stock category.
 Return strictly JSON:
 {
