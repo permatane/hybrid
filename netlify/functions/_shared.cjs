@@ -88,6 +88,7 @@ async function googleToken(params) {
 async function activeSession(event) {
   const s=readSession(event);
   if (!s) return {error:'not_connected'};
+  if(process.env.RIVIS_MULTI_USER_ENABLED==='true'||process.env.RIVIS_DB){try{const account=await accountForSession(s);if(account.error)return account;s.user=account.user;}catch(e){return {error:e.message.includes('RIVIS_DB')?'multi_user_not_configured':'account_verification_failed'};}}
   if (s.expires_at && s.expires_at > Date.now()+60_000 && s.access_token) return {session:s};
   if (!s.refresh_token) return {error:'needs_reconnect'};
   try {
