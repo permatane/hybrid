@@ -10,7 +10,7 @@ exports.handler=async(event)=>{
  try{
   if(event.httpMethod==='GET'){
    const [users,invitations]=await Promise.all([
-    db.prepare('SELECT email,name,role,status,drive_folder_id,created_at,updated_at FROM rivis_users ORDER BY created_at DESC').all(),
+    db.prepare('SELECT email,name,role,status,created_at,updated_at FROM rivis_users ORDER BY created_at DESC').all(),
     db.prepare('SELECT email,status,invited_by,created_at,accepted_at FROM rivis_invitations ORDER BY created_at DESC').all()
    ]);
    return h.json(200,{ok:true,users:users.results||[],invitations:invitations.results||[]});
