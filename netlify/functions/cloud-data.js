@@ -207,8 +207,12 @@ async function driveWriteJson(ctx,{fileId=null,name,document,etag=''}){
  if(!res.ok)throw driveError('Drive JSON create failed',res,data);return {fileId:data.id,etag:res.headers?.get?.('etag')||''};
 }
 async function getCatalog(ctx){
- if(catalogFileIdCache){try{return {fileId:catalogFileIdCache,...await driveReadJson(ctx,catalogFileIdCache)};}catch(_){catalogFileIdCache='';}}
- const file=await driveFindJson(ctx,CATALOG_NAME);if(!file)return null;catalogFileIdCache=file.id;return {fileId:file.id,...await driveReadJson(ctx,file.id)};
+ const cached=catalogFileIdCache.get(ctx.folderId);
+ if(cached){try{return {fileId:cached,...await driveReadJson(ctx,cached)};}catch(_){catalogFileIdCache.delete(ctx.folderId);}}
+ const file=await driveFindJson(ctx,CATALOG_NAME);
+ if(!file)return null;
+ catalogFileIdCache.set(ctx.folderId,file.id);
+ return {fileId:file.id,...await driveReadJson(ctx,file.id)};
 }
 function emptyCatalog(){return {schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:'complete',offset:0,total:0,source:'new'},ideas:[]};}
 async function createCatalog(ctx,catalog){const saved=await driveWriteJson(ctx,{name:CATALOG_NAME,document:catalog});catalogFileIdCache.set(ctx.folderId,saved.fileId);return saved.fileId;}
