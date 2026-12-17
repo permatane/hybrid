@@ -61,10 +61,11 @@
     const box=$('adminUsers');
     try{
       const data=await request('admin-users'),users=data.users||[],invitations=data.invitations||[];
+      const roleActions=data.superAdmin===true;
       const userHtml=users.length?users.map(user=>`<div class="admin-user">
         <div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · ${escapeHtml(user.status)}</small></div>
         <div class="admin-actions">
-          <button class="button" data-action="role" data-email="${escapeHtml(user.email)}" data-role="${user.role==='admin'?'user':'admin'}">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>
+${roleActions?`          <button class="button" data-action="role" data-email="${escapeHtml(user.email)}" data-role="${user.role==='admin'?'user':'admin'}">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>`:''}
           ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut undangan</button>`:''}
         </div></div>`).join(''):'Belum ada akun pengguna.';
       const inviteHtml=invitations.filter(item=>item.status==='invited').map(item=>`<div class="admin-user"><div><strong>${escapeHtml(item.email)}</strong><small>Undangan menunggu login · oleh ${escapeHtml(item.invited_by)}</small></div><div class="admin-actions"><button class="button" data-action="revoke" data-email="${escapeHtml(item.email)}">Batalkan</button></div></div>`).join('');
