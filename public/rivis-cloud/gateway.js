@@ -62,12 +62,18 @@
     try{
       const data=await request('admin-users'),users=data.users||[],invitations=data.invitations||[];
       const roleActions=data.superAdmin===true;
-      const userHtml=users.length?users.map(user=>`<div class="admin-user">
-        <div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · ${escapeHtml(user.status)}</small></div>
+      const userHtml=users.length?users.map(user=>{
+        const seen=user.last_seen_at?new Date(user.last_seen_at):null;
+        const online=!!(seen&&!Number.isNaN(seen.getTime())&&Date.now()-seen.getTime()<=5*60*1000);
+        const activity=seen&&!Number.isNaN(seen.getTime())?seen.toLocaleString('id-ID'):'Belum ada aktivitas';
+        const presence=online?'Online':'Offline';
+        return `<div class="admin-user">
+        <div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · Akun ${escapeHtml(user.status)} · <span>${presence}</span> · Terakhir aktif: ${escapeHtml(activity)}</small></div>
         <div class="admin-actions">
 ${roleActions?`          <button class="button" data-action="role" data-email="${escapeHtml(user.email)}" data-role="${user.role==='admin'?'user':'admin'}">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>`:''}
           ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut undangan</button>`:''}
-        </div></div>`).join(''):'Belum ada akun pengguna.';
+        </div></div>`;
+      }).join(''):'Belum ada akun pengguna.';
       const inviteHtml=invitations.filter(item=>item.status==='invited').map(item=>`<div class="admin-user"><div><strong>${escapeHtml(item.email)}</strong><small>Undangan menunggu login · oleh ${escapeHtml(item.invited_by)}</small></div><div class="admin-actions"><button class="button" data-action="revoke" data-email="${escapeHtml(item.email)}">Batalkan</button></div></div>`).join('');
       box.innerHTML='<h3>Akun terdaftar</h3>'+userHtml+'<h3>Undangan menunggu</h3>'+(inviteHtml||'<small>Tidak ada undangan tertunda.</small>');
     }catch(error){box.textContent=error.message;}
@@ -378,11 +384,31 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       signedIn = !!session.connected;
       currentUser = session.user || null;
       if (!config.storageConfigured) throw new Error('Multi-user Gateway belum dikonfigurasi. Periksa D1 binding RIVIS_DB.');
-      if (signedIn) { await testConnection(); if(currentUser?.role==='admin')await loadAdminUsers(); }
-      else status('Belum terhubung · Klik Connect Google untuk mulai.', 'warning');
+      if (signedIn) {
+        await request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+        await testConnection();
+        if(currentUser?.role==='admin')await loadAdminUsers();
+      } else status('Belum terhubung · Klik Connect Google untuk mulai.', 'warning');
     } catch (error) { status('Gateway belum siap · ' + error.message, 'error'); }
     render();
     notifyReady();
   }
+  let activityPulse=null;
+  function startActivityPulse(){
+    if(activityPulse!==null)clearInterval(activityPulse);
+    if(!signedIn)return;
+    activityPulse=setInterval(()=>{
+      if(document.visibilityState==='visible'){
+        request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+          .then(()=>{if(currentUser?.role==='admin')loadAdminUsers();}).catch(()=>{});
+      }
+    },60000);
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='visible'&&signedIn){
+      request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+        .then(()=>{if(currentUser?.role==='admin')loadAdminUsers();}).catch(()=>{});
+    }
+  });
   init();
 })();
