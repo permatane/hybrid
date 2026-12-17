@@ -27,12 +27,12 @@ for(const name of ['index.html','gateway.css','gateway.js']){
   c=c.replace(marker,"const API = '/api/';");
  }
  if(name==='index.html'){
-  c=c.replace(/gateway\.js\?v=[^"']+/g,'gateway.js?v=cf-1.5.2');
+  c=c.replace(/gateway\.js\?v=[^"']+/g,'gateway.js?v=cf-1.5.3');
   c=c.replace('href="/.netlify/functions/auth-start"','href="/api/auth-start"');
   c=c.replace(/Login aman melalui Netlify/g,'Login aman melalui Cloudflare');
   c=c.replace(/di Netlify/g,'di Cloudflare');
-  c=c.replace(/Gateway 1\.3\.10/g,'Gateway 1.5.2');
-  c=c.replace(/v1\.3\.10/g,'v1.5.2');
+  c=c.replace(/Gateway 1\.3\.10/g,'Gateway 1.5.3');
+  c=c.replace(/v1\.3\.10/g,'v1.5.3');
   if(!c.includes('href="/api/auth-start"'))throw Error('Login URL was not patched');
  }
  if(name==='gateway.js'){
@@ -54,8 +54,8 @@ for(const name of ['index.html','gateway.css','gateway.js']){
   }
   c=c.replace('Cloud upload gagal · ','Operasi Cloud gagal · ');
   c=c.replace(
-   "if (auth === 'failed') message('Login belum berhasil. Periksa Google OAuth consent screen, Redirect URI, dan Test Users.');",
-   "if (auth === 'failed') { const reason=params.get('reason')||'unknown'; const messages={google_denied:'Google tidak memberikan izin.',state_cookie_missing:'Cookie OAuth tidak ditemukan. Izinkan cookie untuk situs ini dan ulangi login di browser yang sama.',state_mismatch:'Cookie OAuth tidak cocok. Mulai login ulang dari Gateway.',no_access_token:'Google tidak mengirim access token.',token_exchange_failed:'Pertukaran token Google gagal. Periksa GOOGLE_CLIENT_SECRET dan OAuth Redirect URI.',session_secret_invalid:'Session secret tidak valid.',callback_runtime_error:'Proses callback gagal di Cloudflare. Periksa Workers Logs.',callback_state_validation_failed:'Validasi OAuth state gagal.',callback_oauth_credentials_failed:'Kredensial Google belum dapat digunakan.',callback_token_exchange_failed:'Google menolak atau gagal menukar authorization code. Periksa OAuth Client Secret dan Redirect URI.',callback_session_encryption_failed:'Pembuatan sesi Google gagal. Periksa kompatibilitas enkripsi Cloudflare.',callback_redirect_failed:'Pembuatan redirect dan cookie sesi gagal.',callback_initial_failed:'Callback gagal sebelum verifikasi OAuth.'}; message('Login gagal ('+reason+'): '+(messages[reason]||'Periksa log Cloudflare.')); }"
+   "if (auth === 'failed') message('Login belum berhasil. Periksa konfigurasi Google OAuth dan coba lagi.');",
+   "if (auth === 'failed') { const reason=params.get('reason')||'unknown'; const messages={google_denied:'Google tidak memberikan izin.',state_cookie_missing:'Cookie OAuth tidak ditemukan. Izinkan cookie untuk situs ini dan ulangi login di browser yang sama.',state_mismatch:'Cookie OAuth tidak cocok. Mulai login ulang dari Gateway.',no_access_token:'Google tidak mengirim access token.',token_exchange_failed:'Pertukaran token Google gagal. Periksa GOOGLE_CLIENT_SECRET dan OAuth Redirect URI.',callback_oauth_credentials_failed:'Kredensial Google belum dapat digunakan.',callback_token_exchange_failed:'Google menolak atau gagal menukar authorization code. Periksa OAuth Client Secret dan Redirect URI.',callback_google_identity_failed:'Gagal membaca identitas akun Google. Periksa izin OAuth dan akses userinfo.',callback_account_authorization_failed:'Akun Google tidak dapat diverifikasi di database RIVIS.',callback_session_creation_failed:'Sesi login gagal dibuat.',callback_session_encryption_failed:'Enkripsi sesi gagal. Periksa RIVIS_SESSION_SECRET.',callback_redirect_failed:'Pembuatan redirect dan cookie sesi gagal.',callback_initial_failed:'Callback gagal sebelum verifikasi OAuth.'}; message('Login gagal ('+reason+'): '+(messages[reason]||'Periksa log Cloudflare.')); }"
   );
  }
  fs.writeFileSync(path.join(dist,'rivis-cloud',name),c);
