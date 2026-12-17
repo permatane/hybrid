@@ -13,7 +13,7 @@ exports.handler=async(event)=>{
   const tokens=await h.googleToken({client_id:clientId,client_secret:clientSecret,redirect_uri:h.redirectUri(),code,grant_type:'authorization_code'});
   if(!tokens.access_token)return fail('failed');
   let account={email:'',name:'',role:'user',drive_folder_id:''};
-  if(process.env.RIVIS_MULTI_USER_ENABLED==='true'||process.env.RIVIS_DB){
+  if(h.multiUserEnabled()){
    const identity=await h.googleIdentity(tokens.access_token),authorized=await h.authorizeAccount(identity,tokens.access_token);
    if(authorized.error)return fail(authorized.error);
    account=authorized.user;
