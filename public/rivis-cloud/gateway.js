@@ -64,7 +64,7 @@
       const roleActions=data.superAdmin===true;
       const userHtml=users.length?users.map(user=>{
         const seen=user.last_seen_at?new Date(user.last_seen_at):null;
-        const online=!!(seen&&!Number.isNaN(seen.getTime())&&Date.now()-seen.getTime()<=5*60*1000);
+        const online=user.status==='active'&&!!(seen&&!Number.isNaN(seen.getTime())&&Date.now()-seen.getTime()<=5*60*1000);
         const activity=seen&&!Number.isNaN(seen.getTime())?seen.toLocaleString('id-ID'):'Belum ada aktivitas';
         const presence=online?'Online':'Offline';
         return `<div class="admin-user">
