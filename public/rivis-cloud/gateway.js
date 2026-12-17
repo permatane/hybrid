@@ -187,6 +187,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     try {
       await request('logout', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
       signedIn = false;
+      if(activityPulse!==null){clearInterval(activityPulse);activityPulse=null;}
       currentUser = null;
       verifiedSelection = false;
       storageInfo = null;
@@ -386,6 +387,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       if (!config.storageConfigured) throw new Error('Multi-user Gateway belum dikonfigurasi. Periksa D1 binding RIVIS_DB.');
       if (signedIn) {
         await request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+        startActivityPulse();
         await testConnection();
         if(currentUser?.role==='admin')await loadAdminUsers();
       } else status('Belum terhubung · Klik Connect Google untuk mulai.', 'warning');
