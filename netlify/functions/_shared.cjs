@@ -129,4 +129,8 @@ function validFileId(id) {return typeof id==='string' && /^[A-Za-z0-9_-]{8,128}$
 function normalizeError(error) {
   return error?.message?.includes('not configured') || error?.message?.includes('Missing GOOGLE') ? 'Server configuration incomplete' : 'Request failed';
 }
-module.exports={baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
+function loginProof(state,expires){
+ const mac=crypto.createHmac('sha256',sessionKey()).update('rivis-oauth-v1:'+state+':'+expires).digest('base64url');
+ return expires+'.'+mac;
+}
+module.exports={loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};

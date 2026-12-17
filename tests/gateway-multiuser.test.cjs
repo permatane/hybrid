@@ -61,6 +61,50 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.deepEqual(created,[]);
  });
  const [alice,bob]=await Promise.all([login('alice'),login('bob')]);
+ await t.test('recover lost Google state cookie from the initiating tab only',async()=>{
+  const start=await api('auth-start','',{});
+  const {url,state,proof}=await start.json();
+  assert.equal(new URL(url).searchParams.get('state'),state);
+  assert.ok(!url.includes(proof));
+  const search='?code=bob&state='+state;
+  const res=await api('auth-callback','',undefined,search);
+  assert.equal(res.status,200);
+  const html=await res.text();
+  assert.ok(!html.includes(proof));
+  const script=html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
+  function simulate(pending){
+   const fields=new URLSearchParams();
+   let redirect,submitted=false;
+   const form={append:input=>fields.set(input.name,input.value),submit:()=>{submitted=true;}};
+   require('node:vm').runInNewContext(script,{
+    URLSearchParams,location:{search,pathname:'/rivis-cloud/callback',replace:to=>{redirect=to;}},
+    history:{replaceState(){}},sessionStorage:{getItem:()=>JSON.stringify(pending),removeItem(){}},
+    document:{body:{append(){}},createElement:tag=>tag==='form'?form:{}}
+   });
+   return {fields,redirect,submitted};
+  }
+  assert.match(simulate(null).redirect,/state_cookie_missing/);
+  assert.equal(simulate({state:'different',proof}).submitted,false);
+  const {fields,submitted}=simulate({state,proof});
+  assert.ok(submitted);
+  const send=(body,source=origin)=>dispatch({env,request:new Request(origin+'/rivis-cloud/callback',{
+    method:'POST',headers:{origin:source},body
+  })},'auth-callback');
+  assert.equal((await send(fields,'https://other.example')).status,403);
+  const fake=new URLSearchParams(fields);
+  fake.set('proof',proof.slice(0,14)+'x'.repeat(43));
+  assert.match((await send(fake)).headers.get('location'),/state_mismatch/);
+  const original=Date.now;
+  try{
+   Date.now=()=>original()+601000;
+   assert.match((await send(fields)).headers.get('location'),/state_expired/);
+  }finally{Date.now=original;}
+  const recovered=await send(fields);
+  assert.match(recovered.headers.get('location'),/auth=connected/);
+  const cookie=recovered.headers.getSetCookie()[1].split(';')[0];
+  assert.equal((await (await api('session',cookie)).json()).user.email,'bob@gmail.com');
+  assert.equal((await api('cloud-test',cookie)).status,200);
+ });
  await t.test('sessions, personal folders, heartbeat and permissions',async()=>{
   for(const [id,cookie] of [['admin',admin],['alice',alice],['bob',bob]]){
    const session=await (await api('session',cookie)).json();
@@ -76,19 +120,23 @@ test('Cloudflare gateway with independent Google identities',async t=>{
  await t.test('non-admin gateway notifies RIVIS after OAuth and displays rejected accounts',async()=>{
   const script=require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/dist/rivis-cloud/gateway.js'),'utf8');
   async function open(cookie,query){
+   let pending,redirect;
    const elements={},messages=[],channel='0123456789abcdef';
-   const document={getElementById:id=>elements[id]??={addEventListener(){},dataset:{},lastElementChild:{}}};
+   const document={getElementById:id=>elements[id]??={addEventListener(type,fn){this[type]=fn;},dataset:{},lastElementChild:{}}};
    const opener={postMessage:data=>messages.push(data)};
    let listener;
    const window={opener,addEventListener:(name,fn)=>{listener=fn;}};
    require('node:vm').runInNewContext(script,{
-    document,window,location:new URL(origin+'/rivis-cloud/?'+query),history:{replaceState(){}},
-    sessionStorage:{getItem:()=>channel},URL,AbortController,setTimeout,clearTimeout,setInterval:()=>1,
-    fetch:(url,opts)=>api(url.slice(5),cookie,opts.body?{}:undefined)
+    document,window,location:Object.assign(new URL(origin+'/rivis-cloud/?'+query),{assign:url=>{redirect=url;}}),history:{replaceState(){}},
+    sessionStorage:{getItem:()=>channel,setItem:(key,value)=>{if(key==='rivis.oauth.pending')pending=JSON.parse(value);}},URL,AbortController,setTimeout,clearTimeout,setInterval:()=>1,
+    fetch:(url,opts)=>api(url.slice(5),cookie,opts.method==='POST'?{}:undefined)
    });
    for(let i=0;i<100&&!messages.length;i++)await new Promise(resolve=>setTimeout(resolve,2));
    assert.equal(messages[0]?.type,'RIVIS_CLOUD_HELLO');
    listener({source:opener,origin:'https://studio.example',data:{type:'RIVIS_CLOUD_ACK',channel}});
+   await elements.loginBtn.click({preventDefault(){}});
+   assert.equal(new URL(redirect).searchParams.get('state'),pending.state);
+   assert.ok(pending.proof);
    return {elements,status:messages.at(-1)};
   }
   const ok=await open(bob,'auth=connected');
