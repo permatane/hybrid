@@ -18,17 +18,10 @@ exports.handler=async(event)=>{
   let body;try{body=JSON.parse(event.body||'{}');}catch(_){return h.json(400,{error:'Invalid JSON body'});}
   const action=String(body.action||''),email=h.normalizeEmail(body.email);
   if(!EMAIL.test(email))return h.json(400,{error:'A valid Gmail address is required.'});
-  if(action==='invite'){
-   if(email===String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase())return h.json(409,{error:'The bootstrap administrator is already authorized.'});
-   const existing=await db.prepare('SELECT status FROM rivis_users WHERE email=?').bind(email).first();if(existing?.status==='active')return h.json(409,{error:'This account is already active.'});
-   await db.prepare("INSERT INTO rivis_invitations(email,status,invited_by,created_at,updated_at,accepted_at) VALUES(?,'invited',?,?,?,NULL) ON CONFLICT(email) DO UPDATE SET status='invited',invited_by=excluded.invited_by,updated_at=excluded.updated_at,accepted_at=NULL").bind(email,actor,now(),now()).run();
-   await db.prepare("UPDATE rivis_users SET status='disabled',updated_at=? WHERE email=? AND role!='admin'").bind(now(),email).run();
-   return h.json(200,{ok:true,action,email,status:'invited'});
-  }
-  if(action==='revoke'){
+  if(action==='add') {\n   if(!email.endsWith('@gmail.com'))return h.json(400,{error:'Gunakan alamat Gmail (@gmail.com).'});\n   if(email===String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase())return h.json(409,{error:'Akun Super Admin sudah terdaftar.'});\n   const existing=await db.prepare('SELECT role,status FROM rivis_users WHERE email=?').bind(email).first();\n   if(existing?.status==='active')return h.json(409,{error:'Akun ini sudah aktif.'});\n   await db.prepare(\"INSERT INTO rivis_users(email,name,role,status,drive_folder_id,created_at,updated_at) VALUES(?,'','user','active',NULL,?,?) ON CONFLICT(email) DO UPDATE SET status='active',updated_at=excluded.updated_at\").bind(email,now(),now()).run();\n   return h.json(200,{ok:true,action,email,status:'active'});\n  }\n  if(action==='revoke'){
    const target=await db.prepare('SELECT role FROM rivis_users WHERE email=?').bind(email).first();
    if(target?.role==='admin')return h.json(409,{error:'Administrator accounts cannot be revoked from this screen.'});
-   await db.prepare("INSERT INTO rivis_invitations(email,status,invited_by,created_at,updated_at) VALUES(?,'revoked',?,?,?) ON CONFLICT(email) DO UPDATE SET status='revoked',updated_at=excluded.updated_at").bind(email,actor,now(),now()).run();
+   // Access is controlled by rivis_users; legacy invitation rows are no longer used.
    await db.prepare("UPDATE rivis_users SET status='disabled',updated_at=? WHERE email=?").bind(now(),email).run();
    return h.json(200,{ok:true,action,email,status:'revoked'});
   }
