@@ -511,7 +511,7 @@ test('Browser Gateway upload end-to-end recovers interrupted chunk, advances pro
  const win={opener,addEventListener:(name,fn)=>{listeners[name]=fn;}};
  const sandbox={window:win,location:new URL(origin+'/rivis-cloud/?channel='+channel),document,
   history:{replaceState(){}},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
-  URL,Blob,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,console,fetch:fetchMock};
+  URL,Blob,AbortController,setTimeout,clearTimeout,setInterval:()=>({unref(){}}),clearInterval:()=>{},console,fetch:fetchMock};
  vm.runInNewContext(source,sandbox,{timeout:3000});
  for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
  assert.ok(listeners.message);
@@ -571,7 +571,7 @@ test('Mobile upload: Gateway requests 1 MiB remote Blob chunks rather than recei
    throw Error('Unexpected '+api);
  };
  const win={opener,addEventListener:(name,fn)=>{listeners[name]=fn;}};
- const sandbox={window:win,location:new URL(origin+'/rivis-cloud/?channel='+channel),document:doc,history:{replaceState(){}},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},URL,Blob,ArrayBuffer,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,console,fetch:fetchMock};
+ const sandbox={window:win,location:new URL(origin+'/rivis-cloud/?channel='+channel),document:doc,history:{replaceState(){}},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},URL,Blob,ArrayBuffer,AbortController,setTimeout,clearTimeout,setInterval:()=>({unref(){}}),clearInterval:()=>{},console,fetch:fetchMock};
  vm.runInNewContext(source,sandbox,{timeout:3000});
  for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
  listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_ACK',channel}});
