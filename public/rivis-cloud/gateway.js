@@ -406,11 +406,13 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       }
     },60000);
   }
-  document.addEventListener('visibilitychange',()=>{
-    if(document.visibilityState==='visible'&&signedIn){
-      request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-        .then(()=>{if(currentUser?.role==='admin')loadAdminUsers();}).catch(()=>{});
-    }
-  });
+  if(typeof document.addEventListener==='function'){
+    document.addEventListener('visibilitychange',()=>{
+      if(document.visibilityState==='visible'&&signedIn){
+        request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+          .then(()=>{if(currentUser?.role==='admin')loadAdminUsers();}).catch(()=>{});
+      }
+    });
+  }
   init();
 })();
