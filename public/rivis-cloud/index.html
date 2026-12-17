@@ -2,38 +2,68 @@
 <html lang="id">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0a0d14">
   <title>RIVIS Cloud Gateway</title>
-  <meta name="description" content="Koneksi aman Google Drive JSON untuk Rich Vector Idea Studio.">
-  <link rel="stylesheet" href="./gateway.css?v=1.5.6">
-  <script src="./gateway.js?v=1.5.6" defer></script>
+  <link rel="stylesheet" href="./gateway.css?v=1.5.8">
+  <script src="./gateway.js?v=1.5.8" defer></script>
 </head>
 <body>
-  <main class="shell">
-    <header class="header"><div class="brand-mark" aria-hidden="true">R</div><div><p class="eyebrow">RICH VECTOR IDEA STUDIO</p><h1>Cloud Gateway <small>v1.5.6</small></h1><p class="subtitle">Satu koneksi untuk Cloud Gallery dan Google Drive JSON</p></div></header>
-    <div class="status" id="connectionStatus" role="status" aria-live="polite"><span class="dot"></span><span>Memeriksa koneksi...</span></div>
-    <div id="authMessage" class="notice" hidden></div>
-    <section class="card">
-      <div class="section-head"><span class="step">1</span><div><h2>Hubungkan akun Google</h2><p>Login menggunakan Gmail yang telah didaftarkan admin. RIVIS membuat folder penyimpanan pribadi pada Google Drive akun Anda.</p></div></div>
-      <div class="actions"><a id="loginBtn" class="button primary" href="/.netlify/functions/auth-start">Connect Google</a><button id="logoutBtn" class="button" type="button" hidden>Disconnect</button></div>
-      <p class="hint">Pilih Gmail yang terdaftar dan centang izin Google Drive. Folder pribadi dibuat otomatis.</p>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="cloud" viewBox="0 0 24 24"><path d="M7 19a5 5 0 0 1-1-9.9A7 7 0 0 1 19.6 11 4 4 0 0 1 19 19H7Z"/><path d="m9 13 3-3 3 3m-3-3v6"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m5-13 5 5-5 5m5-5H9"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 4h18"/></symbol>
+    <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1m0-15a3.5 3.5 0 0 1 0 6m2 3a5 5 0 0 1 4 5v1"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13m-9 4v7m4-7v7"/></symbol>
+    <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  </svg>
+  <main>
+    <header>
+      <span class="logo"><svg aria-hidden="true"><use href="#cloud"/></svg></span>
+      <div><p class="brand">RIVIS</p><h1>Cloud Gateway</h1></div>
+      <span id="connectionBadge" class="pill">Memeriksa</span>
+    </header>
+    <div id="connectionStatus" class="notice" role="status"><span>Memeriksa koneksi…</span></div>
+    <div id="authMessage" class="notice" role="alert" hidden></div>
+    <section class="card" aria-label="Koneksi Google">
+      <div class="row account">
+        <span class="tile">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="google"><path fill="#4285f4" d="M22.6 12.2c0-.8-.1-1.5-.2-2.2H12v4.2h6a5.2 5.2 0 0 1-2.2 3.4v2.8h3.6c2.1-2 3.2-4.8 3.2-8.2Z"/><path fill="#34a853" d="M12 23c3 0 5.5-1 7.4-2.6l-3.6-2.8a6.7 6.7 0 0 1-10-3.5H2.1V17A11 11 0 0 0 12 23Z"/><path fill="#fbbc05" d="M5.8 14.1a7 7 0 0 1 0-4.2V7H2.1a11 11 0 0 0 0 10Z"/><path fill="#ea4335" d="M12 5.4c1.7 0 3.2.6 4.3 1.7L19.6 4A11 11 0 0 0 2.1 7l3.7 2.9A6.6 6.6 0 0 1 12 5.4Z"/></svg>
+        </span>
+        <div class="copy"><h2 id="accountTitle">Akun Google</h2><p id="accountInfo">Gunakan Gmail yang didaftarkan admin.</p></div>
+        <div class="actions"><a id="loginBtn" class="button primary" href="/api/auth-start">Hubungkan Google</a>
+        <button id="logoutBtn" aria-label="Putuskan koneksi Google" title="Putuskan koneksi Google" hidden><svg aria-hidden="true"><use href="#exit"/></svg></button></div>
+      </div>
+      <div class="row storage">
+        <span class="tile"><svg aria-hidden="true"><use href="#folder"/></svg></span>
+        <div class="copy"><h2>Google Drive</h2><p id="folderState">Memeriksa folder…</p></div>
+        <span id="storageState">Menunggu</span>
+      </div>
     </section>
-    <section class="card" id="storageCard">
-      <div class="section-head"><span class="step">2</span><div><h2>RIVIS Cloud Storage</h2><p>Setiap akun menggunakan folder Google Drive pribadi yang terpisah.</p></div></div>
-      <div class="selection"><div class="selection-label"><strong>Google Drive</strong><span id="folderState">Memeriksa folder...</span></div><span class="storage-pill" id="storageState">Memeriksa...</span></div>
-      <div class="selection"><div class="selection-label"><strong>Drive JSON Database</strong><span>Catalog, data ide, prompt, dan indeks aset disimpan sebagai JSON.</span></div></div>
-      <p class="hint">Data Cloud Gallery lama akan dimigrasikan satu kali ke JSON di Google Drive. Setelah migrasi selesai, seluruh operasi Cloud Gallery menggunakan Google Drive.</p>
+    <section class="card users" id="adminCard" hidden>
+      <div class="section-title"><svg aria-hidden="true"><use href="#people"/></svg><h2>Pengguna</h2><span id="userCount"></span></div>
+      <form id="addUserForm">
+        <input id="newUserEmail" type="email" aria-label="Gmail pengguna baru" placeholder="nama@gmail.com" required autocomplete="off" autocapitalize="none" spellcheck="false">
+        <button class="primary" type="submit"><svg aria-hidden="true"><use href="#plus"/></svg>Tambah</button>
+      </form>
+      <div id="adminUsers">Memuat daftar akun…</div>
     </section>
-    <section class="card" id="adminCard" hidden>
-      <div class="section-head"><span class="step">4</span><div><h2>Administrasi Pengguna</h2><p>Hapus pengguna untuk mengoreksi salah ketik, lalu tambahkan Gmail yang benar. File Google Drive tetap tersimpan.</p></div></div>
-      <form id="inviteForm" class="admin-invite"><input id="inviteEmail" type="email" placeholder="nama@gmail.com" required autocomplete="email"><button class="button primary" type="submit">Tambah pengguna</button></form>
-      <p class="hint">Hanya Gmail yang telah didaftarkan admin yang dapat masuk. Folder Google Drive pribadi dibuat otomatis saat pengguna login pertama kali.</p>
-      <div id="adminUsers" class="admin-users">Memuat daftar akun...</div>
-    </section>
-    <section class="card compact"><div class="section-head"><span class="step">3</span><div><h2>Hasil pemeriksaan</h2><p>Ringkasan koneksi Cloud Gallery.</p></div></div><pre id="testResult" aria-live="polite">Belum diperiksa.</pre></section>
-    <details class="card"><summary>Diagnostik dan informasi Gateway</summary><dl><dt>Gateway Origin</dt><dd id="gatewayOrigin">—</dd><dt>OAuth Redirect URI</dt><dd id="oauthRedirect">—</dd><dt>Gateway Version</dt><dd id="gatewayVersion">1.5.6</dd><dt>Canvas Bridge</dt><dd id="bridgeStatus">Belum terhubung</dd></dl></details>
-    <p class="footer">RIVIS Cloud Gateway 1.5.6 · OAuth token tetap berada di server dan tidak dikirim ke Canvas.</p>
+    <details class="card">
+      <summary><svg aria-hidden="true"><use href="#pulse"/></svg>Diagnostik koneksi<svg class="chevron" aria-hidden="true"><use href="#down"/></svg></summary>
+      <dl>
+        <dt>Drive JSON Database</dt><dd id="testResult">Belum diperiksa</dd>
+        <dt>Canvas Bridge</dt><dd id="bridgeStatus">Belum terhubung</dd>
+        <dt>Gateway</dt><dd id="gatewayOrigin">—</dd>
+        <dt>OAuth Redirect URI</dt><dd id="oauthRedirect">—</dd>
+      </dl>
+    </details>
+    <footer>RIVIS <span>·</span> Gateway <span id="gatewayVersion">v1.5.8</span></footer>
   </main>
 </body>
 </html>

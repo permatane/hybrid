@@ -1,7 +1,7 @@
 'use strict';
 const h = require('./_shared.cjs');
 
-// Keep individual uploads well below the Netlify synchronous execution limit.
+// Limit buffered chunks to 2 MiB per request.
 const MAX_CHUNK_BYTES = 2 * 1024 * 1024;
 const DRIVE_CHUNK_QUANTUM = 256 * 1024;
 const MAX_ASSET_BYTES = 100 * 1024 * 1024;

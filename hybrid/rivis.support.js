@@ -1899,7 +1899,6 @@ const DEFAULT={clientId:'',apiKey:'',appId:'',folderId:'',spreadsheetId:'',folde
 let token=null,expires=0,loadPromise=null;
 const cloudPending=new Map();
 const GATEWAY_ORIGIN='https://rivis-cloud.pages.dev';
-const GATEWAY_FALLBACK_ORIGIN='https://vectorichqc2026.netlify.app';
 let gatewayPopup=null,gatewayChannel='',gatewayConnected=false,gatewayVerified=false;
 let cloudGalleryItems=[],cloudGalleryPage=1,cloudGalleryTotal=0;
 let cloudGallerySelectedIds=new Set();
@@ -1914,7 +1913,7 @@ function ensureRivisAccessGate(){
  accessGate.setAttribute('role','dialog');
  accessGate.setAttribute('aria-modal','true');
  accessGate.setAttribute('aria-labelledby','rivisAccessGateTitle');
- accessGate.innerHTML='<div class="rivis-access-panel"><div class="rivis-access-brand">R</div><p class="rivis-access-eyebrow">RICH VECTOR IDEA STUDIO</p><h1 id="rivisAccessGateTitle">Akses RIVIS</h1><p id="rivisAccessGateMessage" class="rivis-access-message">Memeriksa izin akun...</p><button id="rivisAccessGateLogin" type="button">Login dengan Google</button><button id="rivisAccessGateRetry" type="button">Periksa kembali</button><p class="rivis-access-foot">Hanya Gmail yang diundang administrator yang dapat melanjutkan.</p></div>';
+ accessGate.innerHTML='<div class="rivis-access-panel"><div class="rivis-access-brand">R</div><p class="rivis-access-eyebrow">RICH VECTOR IDEA STUDIO</p><h1 id="rivisAccessGateTitle">Akses RIVIS</h1><p id="rivisAccessGateMessage" class="rivis-access-message">Memeriksa izin akun...</p><button id="rivisAccessGateLogin" type="button">Login dengan Google</button><button id="rivisAccessGateRetry" type="button">Periksa kembali</button><p class="rivis-access-foot">Hanya Gmail yang didaftarkan admin yang dapat melanjutkan.</p></div>';
  const style=document.createElement('style');
  style.id='rivisMultiUserAccessGateStyle';
  style.textContent='#rivisMultiUserAccessGate{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(3,8,20,.97);backdrop-filter:blur(12px);color:#f8fafc;font-family:Inter,system-ui,sans-serif}#rivisMultiUserAccessGate[hidden]{display:none!important}#rivisMultiUserAccessGate .rivis-access-panel{width:min(100%,430px);padding:30px 24px;border:1px solid #334155;border-radius:20px;background:linear-gradient(160deg,#172554,#111827 65%);box-shadow:0 24px 90px #0009;text-align:center}#rivisMultiUserAccessGate .rivis-access-brand{width:54px;height:54px;margin:0 auto 15px;border-radius:16px;display:grid;place-items:center;background:#c4b5fd;color:#312e81;font-size:29px;font-weight:950}#rivisMultiUserAccessGate .rivis-access-eyebrow{margin:0 0 8px;color:#a5b4fc;font-size:9px;letter-spacing:.2em;font-weight:800}#rivisMultiUserAccessGate h1{margin:0;font-size:25px;font-weight:850}#rivisMultiUserAccessGate .rivis-access-message{margin:13px 0 20px;color:#cbd5e1;font-size:13px;line-height:1.65}#rivisMultiUserAccessGate button{display:block;width:100%;min-height:44px;margin-top:9px;border:1px solid #818cf8;border-radius:10px;background:#6366f1;color:white;font-size:13px;font-weight:800;cursor:pointer}#rivisMultiUserAccessGate button:disabled{opacity:.45;cursor:not-allowed}#rivisMultiUserAccessGate #rivisAccessGateRetry{background:#1e293b;border-color:#475569;color:#e2e8f0}#rivisMultiUserAccessGate .rivis-access-foot{margin:18px 0 0;color:#94a3b8;font-size:10px;line-height:1.5}';
@@ -1923,12 +1922,11 @@ function ensureRivisAccessGate(){
  $('rivisAccessGateRetry').addEventListener('click',checkRivisMultiUserMode);
 }
 function updateRivisAccessGate(){
- if(multiUserMode===false){accessGate?.remove();accessGate=null;return;}
  ensureRivisAccessGate();if(!accessGate)return;
  const message=accessGate.querySelector('#rivisAccessGateMessage'),login=accessGate.querySelector('#rivisAccessGateLogin');
  if(gatewayVerified){accessGate.hidden=true;return;}
  accessGate.hidden=false;
- message.textContent=accessGateMessage||(multiUserMode===null?'Memeriksa status akses RIVIS...':!multiUserConfigured?'Gateway Multi-User belum dikonfigurasi administrator.':'Login dengan Gmail yang telah diundang administrator.');
+ message.textContent=accessGateMessage||(multiUserMode===null?'Memeriksa status akses RIVIS...':!multiUserConfigured?'Gateway Multi-User belum dikonfigurasi administrator.':'Login dengan Gmail yang telah didaftarkan admin.');
  login.disabled=multiUserMode===null||!multiUserConfigured;
  login.textContent=gatewayPopup&&!gatewayPopup.closed?'Selesaikan login pada jendela Google':'Login dengan Google';
 }
@@ -1939,7 +1937,7 @@ async function checkRivisMultiUserMode(){
   if(!response.ok)throw new Error('HTTP '+response.status);
   const config=await response.json();
   multiUserMode=config.multiUserEnabled===true;
-  multiUserConfigured=config.storageConfigured===true&&config.adminConfigured===true;
+  multiUserConfigured=multiUserMode&&config.storageConfigured===true&&config.adminConfigured===true;
   accessGateMessage='';
  }catch(error){
   multiUserMode=null;multiUserConfigured=false;

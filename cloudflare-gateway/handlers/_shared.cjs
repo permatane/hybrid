@@ -1,12 +1,12 @@
 'use strict';
 const crypto = require('node:crypto');
-const ORIGIN_DEFAULT = 'https://vectorichqc2026.netlify.app';
+const ORIGIN_DEFAULT = 'https://rivis-cloud.pages.dev';
 const COOKIE_SESSION = '__Host-rivis_session';
 const COOKIE_STATE = '__Host-rivis_oauth_state';
 const COOKIE_MAX_AGE = 30 * 24 * 3600;
 const DRIVE_SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file';
 const ADMIN_EMAIL = () => String(process.env.RIVIS_ADMIN_EMAIL || '').trim().toLowerCase();
-function database(){const db=process.env.RIVIS_DB;if(!db||typeof db.prepare!=='function')throw new Error('RIVIS_DB D1 binding is required for invitation-only multi-user mode');return db;}
+function database(){const db=process.env.RIVIS_DB;if(!db||typeof db.prepare!=='function')throw new Error('RIVIS_DB D1 binding is required for admin-managed multi-user mode');return db;}
 function normalizeEmail(value){return String(value||'').trim().toLowerCase().slice(0,254);}
 async function googleIdentity(accessToken){const response=await fetch('https://www.googleapis.com/oauth2/v2/userinfo',{headers:{Authorization:'Bearer '+accessToken},cache:'no-store'});const data=await response.json().catch(()=>({}));if(!response.ok||!data.email||data.verified_email!==true)throw new Error('Google account email could not be verified');return {email:normalizeEmail(data.email),name:String(data.name||'').slice(0,160)};}
 async function driveFolder(accessToken,email){const response=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType',{method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},body:JSON.stringify({name:'RIVIS Cloud Library',mimeType:'application/vnd.google-apps.folder'})});const data=await response.json().catch(()=>({}));if(!response.ok||!validFileId(data.id))throw new Error('Could not create personal RIVIS folder in Google Drive: '+(data.error?.message||response.status));return data.id;}
@@ -21,19 +21,9 @@ async function authorizeAccount(identity,accessToken){
  }else{
   row=await db.prepare('SELECT email,name,role,status,drive_folder_id FROM rivis_users WHERE email=?').bind(email).first();
   if(row&&row.status!=='active')return {error:'account_disabled'};
-  // Compatibility for accounts invited before direct provisioning was deployed.
-  if(!row){
-   const invitation=await db.prepare("SELECT email,status FROM rivis_invitations WHERE email=?").bind(email).first();
-   if(!invitation||!['invited','active'].includes(String(invitation.status)))return {error:'not_invited'};
-   await db.prepare("INSERT INTO rivis_users(email,name,role,status,drive_folder_id,created_at,updated_at) VALUES(?,?,'user','active',NULL,?,?) ON CONFLICT(email) DO NOTHING")
-    .bind(email,identity.name||'',timestamp,timestamp).run();
-   await db.prepare("UPDATE rivis_invitations SET status='active',accepted_at=COALESCE(accepted_at,?),updated_at=? WHERE email=?")
-    .bind(timestamp,timestamp,email).run();
-   row=await db.prepare('SELECT email,name,role,status,drive_folder_id FROM rivis_users WHERE email=?').bind(email).first();
-  }else{
-   await db.prepare('UPDATE rivis_users SET name=?,updated_at=? WHERE email=?').bind(identity.name||row.name||'',timestamp,email).run();
-   row.name=identity.name||row.name||'';
-  }
+  if(!row)return {error:'not_registered'};
+  await db.prepare('UPDATE rivis_users SET name=?,updated_at=? WHERE email=?').bind(identity.name||row.name||'',timestamp,email).run();
+  row.name=identity.name||row.name||'';
  }
  if(!row||row.status!=='active')return {error:'account_disabled'};
  let folderId=row.drive_folder_id;
