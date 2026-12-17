@@ -376,6 +376,8 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       not_invited:'Gmail belum terdaftar. Pilih akun yang didaftarkan admin RIVIS.',
       account_disabled:'Akun RIVIS dinonaktifkan. Hubungi administrator.',
       google_denied:'Login Google dibatalkan atau ditolak.',
+      state_missing:'Google tidak mengembalikan parameter state. Mulai ulang dari Connect Google.',
+      state_expired:'Waktu login habis. Klik Connect Google dan selesaikan dalam 10 menit.',
       state_cookie_missing:'Cookie login tidak ditemukan. Gunakan browser yang sama dan izinkan cookie.',
       state_mismatch:'Sesi login berubah. Ulangi login di satu tab.',
       drive_permission_required:'Klik Connect Google lagi dan centang izin Google Drive.',
@@ -389,6 +391,20 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     };
     if (auth && auth !== 'connected') message(Object.hasOwn(errors,reason) ? errors[reason] : 'Login gagal ('+(reason||'unknown')+'). Coba lagi.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
+    if(auth)sessionStorage.removeItem?.('rivis.oauth.pending');
+    $('loginBtn').addEventListener('click',async event=>{
+      event.preventDefault();
+      const link=$('loginBtn');
+      if(link.dataset.busy)return;
+      link.dataset.busy='1';
+      try{
+        const {url,state,proof}=await request('auth-start',{method:'POST'});
+        if(new URL(url).origin!=='https://accounts.google.com')throw new Error('Alamat login Google tidak valid.');
+        try{sessionStorage.setItem('rivis.oauth.pending',JSON.stringify({state,proof}));}catch{}
+        location.assign(url);
+      }catch(error){status(error.message,'error');}
+      finally{delete link.dataset.busy;}
+    });
     $('logoutBtn').addEventListener('click', disconnect);
     $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('add',email);$('inviteEmail').value='';status('Akses akun berhasil ditambahkan: '+email,'success');}catch(error){status(error.message,'error');}});
     $('adminUsers').addEventListener('click',async event=>{const button=event.target.closest('button[data-action]');if(!button)return;try{await adminAction(button.dataset.action,button.dataset.email,{role:button.dataset.role,status:button.dataset.status});status('Pengaturan akun diperbarui.','success');}catch(error){status(error.message,'error');}});
