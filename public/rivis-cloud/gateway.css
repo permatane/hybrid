@@ -6,3 +6,7 @@
 .admin-invite{display:flex;gap:8px;flex-wrap:wrap}.admin-invite input{flex:1 1 210px;min-width:0;border:1px solid #56745b;border-radius:9px;background:#0d1c13;color:#e4f4e7;padding:11px 12px;font:inherit;font-size:13px}.admin-users{display:grid;gap:8px;margin-top:14px}.admin-user{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid #395340;padding:11px 0}.admin-user>div:first-child{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}.admin-user strong{font-size:12px}.admin-user small{font-size:10px;color:#a9beab}.admin-actions{display:flex;gap:6px;flex-wrap:wrap}.admin-actions .button{min-height:32px;padding:6px 9px;font-size:10px}@media(max-width:520px){.admin-user{align-items:flex-start;flex-direction:column}.admin-actions{width:100%}.admin-actions .button{flex:1}}
 
 .button[hidden]{display:none}
+
+.admin-actions .delete-user{background:#391e23;border-color:#a65056;color:#ffcece}
+.admin-actions .delete-user:hover{background:#5a262c}
+@media(max-width:520px){.admin-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.admin-actions .button{min-height:40px;font-size:12px}}

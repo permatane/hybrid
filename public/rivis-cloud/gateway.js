@@ -71,7 +71,7 @@
         <div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · Akun ${escapeHtml(user.status)} · <span>${presence}</span> · Terakhir aktif: ${escapeHtml(activity)}</small></div>
         <div class="admin-actions">
 ${roleActions?`          <button class="button" data-action="role" data-email="${escapeHtml(user.email)}" data-role="${user.role==='admin'?'user':'admin'}">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>`:''}
-          ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut akses</button>`:''}
+          ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut akses</button><button class="button delete-user" data-action="delete" data-email="${escapeHtml(user.email)}">Hapus pengguna</button>`:''}
         </div></div>`;
       }).join(''):'Belum ada akun pengguna.';
       box.innerHTML='<h3>Daftar akun</h3>'+userHtml;
@@ -407,7 +407,20 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     });
     $('logoutBtn').addEventListener('click', disconnect);
     $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('add',email);$('inviteEmail').value='';status('Akses akun berhasil ditambahkan: '+email,'success');}catch(error){status(error.message,'error');}});
-    $('adminUsers').addEventListener('click',async event=>{const button=event.target.closest('button[data-action]');if(!button)return;try{await adminAction(button.dataset.action,button.dataset.email,{role:button.dataset.role,status:button.dataset.status});status('Pengaturan akun diperbarui.','success');}catch(error){status(error.message,'error');}});
+    $('adminUsers').addEventListener('click',async event=>{
+      const button=event.target.closest('button[data-action]');
+      if(!button||button.disabled)return;
+      const {action,email,role,status:nextStatus}=button.dataset;
+      const deleting=action==='delete';
+      if(deleting&&!window.confirm('Hapus '+email+' dari RIVIS?\n\nAkses dicabut dan akun dihapus dari daftar. File di Google Drive tetap ada. Untuk menangguhkan akses sementara, pilih Nonaktifkan.'))return;
+      button.disabled=true;
+      try{
+        await adminAction(action,email,{role,status:nextStatus});
+        status(deleting?'Pengguna '+email+' dihapus dari RIVIS.':'Pengaturan akun diperbarui.','success');
+      }catch(error){status(error.message,'error');}
+      finally{button.disabled=false;}
+    });
+
     try {
       const [cfg, session] = await Promise.all([request('gateway-config'), request('session')]);
       config = cfg;

@@ -6,12 +6,12 @@
   <meta name="color-scheme" content="dark">
   <title>RIVIS Cloud Gateway</title>
   <meta name="description" content="Koneksi aman Google Drive JSON untuk Rich Vector Idea Studio.">
-  <link rel="stylesheet" href="./gateway.css">
-  <script src="./gateway.js?v=1.5.5" defer></script>
+  <link rel="stylesheet" href="./gateway.css?v=1.5.6">
+  <script src="./gateway.js?v=1.5.6" defer></script>
 </head>
 <body>
   <main class="shell">
-    <header class="header"><div class="brand-mark" aria-hidden="true">R</div><div><p class="eyebrow">RICH VECTOR IDEA STUDIO</p><h1>Cloud Gateway <small>v1.5.5</small></h1><p class="subtitle">Satu koneksi untuk Cloud Gallery dan Google Drive JSON</p></div></header>
+    <header class="header"><div class="brand-mark" aria-hidden="true">R</div><div><p class="eyebrow">RICH VECTOR IDEA STUDIO</p><h1>Cloud Gateway <small>v1.5.6</small></h1><p class="subtitle">Satu koneksi untuk Cloud Gallery dan Google Drive JSON</p></div></header>
     <div class="status" id="connectionStatus" role="status" aria-live="polite"><span class="dot"></span><span>Memeriksa koneksi...</span></div>
     <div id="authMessage" class="notice" hidden></div>
     <section class="card">
@@ -26,14 +26,14 @@
       <p class="hint">Data Cloud Gallery lama akan dimigrasikan satu kali ke JSON di Google Drive. Setelah migrasi selesai, seluruh operasi Cloud Gallery menggunakan Google Drive.</p>
     </section>
     <section class="card" id="adminCard" hidden>
-      <div class="section-head"><span class="step">4</span><div><h2>Administrasi Pengguna</h2><p>Tambahkan Gmail yang diizinkan, cabut akses, dan atur peran akun RIVIS.</p></div></div>
+      <div class="section-head"><span class="step">4</span><div><h2>Administrasi Pengguna</h2><p>Hapus pengguna untuk mengoreksi salah ketik, lalu tambahkan Gmail yang benar. File Google Drive tetap tersimpan.</p></div></div>
       <form id="inviteForm" class="admin-invite"><input id="inviteEmail" type="email" placeholder="nama@gmail.com" required autocomplete="email"><button class="button primary" type="submit">Tambah pengguna</button></form>
       <p class="hint">Hanya Gmail yang telah didaftarkan admin yang dapat masuk. Folder Google Drive pribadi dibuat otomatis saat pengguna login pertama kali.</p>
       <div id="adminUsers" class="admin-users">Memuat daftar akun...</div>
     </section>
     <section class="card compact"><div class="section-head"><span class="step">3</span><div><h2>Hasil pemeriksaan</h2><p>Ringkasan koneksi Cloud Gallery.</p></div></div><pre id="testResult" aria-live="polite">Belum diperiksa.</pre></section>
-    <details class="card"><summary>Diagnostik dan informasi Gateway</summary><dl><dt>Gateway Origin</dt><dd id="gatewayOrigin">—</dd><dt>OAuth Redirect URI</dt><dd id="oauthRedirect">—</dd><dt>Gateway Version</dt><dd id="gatewayVersion">1.5.5</dd><dt>Canvas Bridge</dt><dd id="bridgeStatus">Belum terhubung</dd></dl></details>
-    <p class="footer">RIVIS Cloud Gateway 1.5.5 · OAuth token tetap berada di server dan tidak dikirim ke Canvas.</p>
+    <details class="card"><summary>Diagnostik dan informasi Gateway</summary><dl><dt>Gateway Origin</dt><dd id="gatewayOrigin">—</dd><dt>OAuth Redirect URI</dt><dd id="oauthRedirect">—</dd><dt>Gateway Version</dt><dd id="gatewayVersion">1.5.6</dd><dt>Canvas Bridge</dt><dd id="bridgeStatus">Belum terhubung</dd></dl></details>
+    <p class="footer">RIVIS Cloud Gateway 1.5.6 · OAuth token tetap berada di server dan tidak dikirim ke Canvas.</p>
   </main>
 </body>
 </html>
