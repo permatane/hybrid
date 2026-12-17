@@ -111,6 +111,36 @@ test('OAuth start uses stable redirect URI, offline flow, and state cookie',asyn
   assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Lax/);
   assert.equal(login.searchParams.get('state'),parseValue(cookie));
 });
+
+test('D1 binding alone does not switch legacy OAuth into multi-user mode',async()=>{
+ setEnv();
+ const previous={RIVIS_DB:process.env.RIVIS_DB,RIVIS_MULTI_USER_ENABLED:process.env.RIVIS_MULTI_USER_ENABLED,RIVIS_ADMIN_EMAIL:process.env.RIVIS_ADMIN_EMAIL};
+ process.env.RIVIS_DB='configured-binding-placeholder';
+ delete process.env.RIVIS_MULTI_USER_ENABLED;
+ delete process.env.RIVIS_ADMIN_EMAIL;
+ assert.equal(h.multiUserEnabled(),false);
+ const authStart=await start({httpMethod:'GET'});
+ assert.equal(authStart.statusCode,302,'Legacy OAuth start must not require D1/admin configuration');
+ const originalFetch=global.fetch;
+ global.fetch=async(url)=>({ok:true,json:async()=>({access_token:'legacy_access',refresh_token:'legacy_refresh',expires_in:3600})});
+ try{
+  const state='legacy-state-'.padEnd(40,'x');
+  const result=await callback({httpMethod:'GET',headers:{cookie:h.COOKIE_STATE+'='+state},queryStringParameters:{state,code:'legacy_code'}});
+  assert.equal(result.statusCode,302);
+  assert.match(result.headers.Location,/auth=connected/);
+  const sessionCookie=getCookie(result,h.COOKIE_SESSION);
+  const session=h.unseal(parseValue(sessionCookie));
+  assert.equal(session.access_token,'legacy_access');
+  assert.equal(session.email,'');
+ }finally{
+  global.fetch=originalFetch;
+  if(previous.RIVIS_DB===undefined)delete process.env.RIVIS_DB;else process.env.RIVIS_DB=previous.RIVIS_DB;
+  if(previous.RIVIS_MULTI_USER_ENABLED===undefined)delete process.env.RIVIS_MULTI_USER_ENABLED;else process.env.RIVIS_MULTI_USER_ENABLED=previous.RIVIS_MULTI_USER_ENABLED;
+  if(previous.RIVIS_ADMIN_EMAIL===undefined)delete process.env.RIVIS_ADMIN_EMAIL;else process.env.RIVIS_ADMIN_EMAIL=previous.RIVIS_ADMIN_EMAIL;
+  process.env={...oldEnv};
+ }
+});
+
 test('OAuth callback rejects invalid state without token exchange',async()=>{
   setEnv();const res=await callback({httpMethod:'GET',headers:{cookie:h.COOKIE_STATE+'=bad'},queryStringParameters:{state:'wrong',code:'some_code'}});
   assert.equal(res.statusCode,302);assert.match(res.headers.Location,/auth=failed/);

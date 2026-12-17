@@ -6,6 +6,9 @@ const COOKIE_STATE = '__Host-rivis_oauth_state';
 const COOKIE_MAX_AGE = 30 * 24 * 3600;
 const DRIVE_SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file';
 const ADMIN_EMAIL = () => String(process.env.RIVIS_ADMIN_EMAIL || '').trim().toLowerCase();
+// A D1 binding may exist in production even when multi-user mode is intentionally off.
+// Only the explicit feature flag may switch the legacy single-user OAuth flow.
+function multiUserEnabled(){return String(process.env.RIVIS_MULTI_USER_ENABLED||'').trim().toLowerCase()==='true';}
 function database(){const db=process.env.RIVIS_DB;if(!db||typeof db.prepare!=='function')throw new Error('RIVIS_DB D1 binding is required for invitation-only multi-user mode');return db;}
 function normalizeEmail(value){return String(value||'').trim().toLowerCase().slice(0,254);}
 async function googleIdentity(accessToken){const response=await fetch('https://www.googleapis.com/oauth2/v2/userinfo',{headers:{Authorization:'Bearer '+accessToken},cache:'no-store'});const data=await response.json().catch(()=>({}));if(!response.ok||!data.email||data.verified_email===false)throw new Error('Google account email could not be verified');return {email:normalizeEmail(data.email),name:String(data.name||'').slice(0,160)};}
@@ -88,7 +91,7 @@ async function googleToken(params) {
 async function activeSession(event) {
   const s=readSession(event);
   if (!s) return {error:'not_connected'};
-  if(process.env.RIVIS_MULTI_USER_ENABLED==='true'||process.env.RIVIS_DB){try{const account=await accountForSession(s);if(account.error)return account;s.user=account.user;}catch(e){return {error:e.message.includes('RIVIS_DB')?'multi_user_not_configured':'account_verification_failed'};}}
+  if(multiUserEnabled()){try{const account=await accountForSession(s);if(account.error)return account;s.user=account.user;}catch(e){return {error:e.message.includes('RIVIS_DB')?'multi_user_not_configured':'account_verification_failed'};}}
   if (s.expires_at && s.expires_at > Date.now()+60_000 && s.access_token) return {session:s};
   if (!s.refresh_token) return {error:'needs_reconnect'};
   try {
@@ -102,4 +105,4 @@ function validFileId(id) {return typeof id==='string' && /^[A-Za-z0-9_-]{8,128}$
 function normalizeError(error) {
   return error?.message?.includes('not configured') || error?.message?.includes('Missing GOOGLE') ? 'Server configuration incomplete' : 'Request failed';
 }
-module.exports={baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
+module.exports={baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,multiUserEnabled,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
