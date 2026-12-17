@@ -156,7 +156,11 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    const email='typo@gmail.com';
    await api('admin-users',admin,{action:'add',email});
    const {elements,window}=await open(admin,'auth=connected');
+   assert.equal(elements.connectionBadge.textContent,'Terhubung');
+   assert.equal(elements.userCount.textContent,'4');
    const list=elements.adminUsers;
+   assert.match(list.innerHTML,/aria-label="Hapus pengguna · typo@gmail.com"/);
+   assert.match(list.innerHTML,/href="#trash"/);
    assert.match(list.innerHTML,/data-action="delete" data-email="typo@gmail.com"/);
    assert.doesNotMatch(list.innerHTML,/data-action="delete" data-email="admin@gmail.com"/);
    const button={dataset:{action:'delete',email}};
@@ -176,6 +180,9 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.equal(ok.elements.adminCard.hidden,true);
   const denied=await open('','auth=failed&reason=not_registered');
   assert.equal(denied.status.connected,false);
+  assert.equal(denied.elements.connectionBadge.textContent,'Belum masuk');
+  assert.equal(denied.elements.storageState.textContent,'Menunggu');
+  assert.equal(denied.elements.adminCard.hidden,true);
   assert.match(denied.elements.authMessage.textContent,/belum terdaftar/);
  });
  await t.test('new user catalog ignores administrator Sheets',async()=>{

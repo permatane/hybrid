@@ -62,19 +62,27 @@
     try{
       const data=await request('admin-users'),users=data.users||[];
       const roleActions=data.superAdmin===true;
+      $('userCount').textContent=String(users.length);
       const userHtml=users.length?users.map(user=>{
-        const seen=user.last_seen_at?new Date(user.last_seen_at):null;
-        const online=user.status==='active'&&!!(seen&&!Number.isNaN(seen.getTime())&&Date.now()-seen.getTime()<=5*60*1000);
-        const activity=seen&&!Number.isNaN(seen.getTime())?seen.toLocaleString('id-ID'):'Belum ada aktivitas';
-        const presence=online?'Online':'Offline';
+        const seen=Date.parse(user.last_seen_at||'');
+        const enabled=user.status==='active';
+        const online=enabled&&Number.isFinite(seen)&&Date.now()-seen<=300000;
+        const activity=Number.isFinite(seen)?new Date(seen).toLocaleString('id-ID',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Belum login';
+        const presence=!enabled?'Nonaktif':online?'Online':activity;
+        const admin=user.role==='admin';
+        const email=escapeHtml(user.email);
+        const initial=escapeHtml((user.name||user.email).trim().charAt(0).toUpperCase());
+        const action=(key,icon,label,extra='')=>`<button type="button" class="${key==='delete'?'delete-user':''}" data-action="${key}" data-email="${email}" ${extra} title="${label}" aria-label="${label} · ${email}"><svg aria-hidden="true"><use href="#${icon}"/></svg></button>`;
+        const role=roleActions&&user.email!==currentUser.email?action('role','shield',admin?'Jadikan pengguna':'Jadikan admin',admin?'data-role="user"':'data-role="admin"'):'';
+        const toggle=admin?'':action('status',enabled?'pause':'check',enabled?'Nonaktifkan':'Aktifkan',enabled?'data-status="disabled"':'data-status="active"');
+        const remove=admin?'':action('delete','trash','Hapus pengguna');
         return `<div class="admin-user">
-        <div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · Akun ${escapeHtml(user.status)} · <span>${presence}</span> · Terakhir aktif: ${escapeHtml(activity)}</small></div>
-        <div class="admin-actions">
-${roleActions?`          <button class="button" data-action="role" data-email="${escapeHtml(user.email)}" data-role="${user.role==='admin'?'user':'admin'}">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>`:''}
-          ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button delete-user" data-action="delete" data-email="${escapeHtml(user.email)}">Hapus pengguna</button>`:''}
-        </div></div>`;
-      }).join(''):'Belum ada akun pengguna.';
-      box.innerHTML='<h3>Daftar akun</h3>'+userHtml;
+          <span aria-hidden="true" class="avatar${admin?' admin':''}${online?' online':''}">${initial}</span>
+          <div class="copy"><strong>${email}</strong><small title="${escapeHtml(user.name||'')}" >${admin?'Admin':'Pengguna'} · ${presence}</small></div>
+          <div class="admin-actions">${role}${toggle}${remove}</div>
+        </div>`;
+      }).join(''):'Belum ada pengguna.';
+      box.innerHTML=userHtml;
     }catch(error){box.textContent=error.message;}
   }
   async function adminAction(action,email,extra={}){
@@ -84,6 +92,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
   function status(message, state='info') {
     const box = $('connectionStatus');
     if (!box) return;
+    box.hidden=!message;
     box.dataset.state = state;
     box.lastElementChild.textContent = message;
   }
@@ -92,14 +101,22 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     $('authMessage').hidden = !text;
   }
   function render() {
-    $('loginBtn').textContent = signedIn ? 'Ganti akun Google' : 'Connect Google';
-    $('logoutBtn').hidden = !signedIn;
-    $('storageState').textContent = config?.storageConfigured ? 'Siap · otomatis' : 'Belum dikonfigurasi';
-    $('storageState').dataset.state = config?.storageConfigured ? 'success' : 'error';
-    $('folderState').textContent = storageInfo?.folder?.name || (config?.storageConfigured ? 'Folder RIVIS sudah ditetapkan di Cloudflare' : 'Folder belum ditetapkan');
-    
-    $('logoutBtn').disabled = !signedIn;
-    $('adminCard').hidden = currentUser?.role !== 'admin';
+    const ready=signedIn&&verifiedSelection;
+    const badge=$('connectionBadge');
+    badge.textContent=ready?'Terhubung':signedIn?'Periksa Drive':'Belum masuk';
+    badge.dataset.state=ready?'success':signedIn?'error':'idle';
+    $('accountTitle').textContent=signedIn?(currentUser?.name||'Akun Google'):'Akun Google';
+    $('accountInfo').textContent=signedIn?(currentUser?.email||'Sesi aktif'):'Gunakan Gmail yang didaftarkan admin.';
+    $('loginBtn').textContent=signedIn?'Ganti akun':'Hubungkan Google';
+    $('loginBtn').dataset.state=signedIn?'active':'idle';
+    $('logoutBtn').hidden=!signedIn;
+    $('logoutBtn').disabled=!signedIn;
+    $('storageState').textContent=ready?'Siap':signedIn?'Gagal':'Menunggu';
+    $('storageState').dataset.state=ready?'success':signedIn?'error':'idle';
+    $('folderState').textContent=ready?(storageInfo?.folder?.name||'Folder pribadi'):signedIn?'Akses belum terverifikasi':'Folder pribadi otomatis';
+    if(!signedIn)$('testResult').textContent='Belum diperiksa';
+    $('adminCard').hidden=currentUser?.role!=='admin';
+    if(currentUser?.role!=='admin')$('adminUsers').textContent='';
   }
   async function request(path, options={}, timeoutMs=90000) {
     const controller=new AbortController();
@@ -168,8 +185,8 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       verifiedSelection = result.ok === true && result.storageMode === 'drive-json';
       cloudMigrationReadyAt = 0;
       if (!verifiedSelection) throw new Error('Folder Google Drive belum dapat digunakan untuk RIVIS JSON Database.');
-      status('CLOUD CONNECTED · Google Drive JSON siap digunakan.', 'success');
-      $('testResult').textContent = JSON.stringify({storage:'Google Drive JSON',folder:result.folder?.name,legacyMigrationAvailable:result.legacyMigrationAvailable===true}, null, 2);
+      status('');
+      $('testResult').textContent = result.legacyMigrationAvailable?'Siap · Migrasi tersedia':'Siap';
       render();
       emit('RIVIS_CLOUD_STATUS', {connected:true, verified:true, folderName:result.folder?.name, storageMode:'drive-json'});
       return true;
@@ -412,6 +429,8 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       if(!button||button.disabled)return;
       const {action,email,role,status:nextStatus}=button.dataset;
       const deleting=action==='delete';
+      if(action==='role'&&!window.confirm((role==='admin'?'Jadikan admin':'Jadikan pengguna biasa')+' · '+email+'?'))return;
+      if(action==='status'&&!window.confirm((nextStatus==='active'?'Aktifkan':'Nonaktifkan')+' akses '+email+'?'))return;
       if(deleting&&!window.confirm('Hapus '+email+' dari RIVIS?\n\nAkses dicabut dan akun dihapus dari daftar. File di Google Drive tetap ada. Untuk menangguhkan akses sementara, pilih Nonaktifkan.'))return;
       button.disabled=true;
       try{
@@ -428,14 +447,13 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       currentUser = session.user || null;
       if (!config.storageConfigured) throw new Error('Multi-user Gateway belum dikonfigurasi. Periksa D1 binding RIVIS_DB.');
       if (signedIn) {
-        if(currentUser?.email && (!auth || auth==='connected')) message('Akun Google aktif · '+currentUser.email);
         if(config.multiUserEnabled) request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
         if(config.multiUserEnabled) startActivityPulse();
         await testConnection();
         if(currentUser?.role==='admin')await loadAdminUsers();
       } else if(auth==='connected'||(session.reason && session.reason!=='not_connected')){
         status(Object.hasOwn(errors,session.reason) ? errors[session.reason] : 'Sesi Gateway tidak aktif ('+(session.reason||'cookie_missing')+'). Izinkan cookie dan login ulang.', 'error');
-      } else status('Belum terhubung · Klik Connect Google untuk mulai.', 'warning');
+      } else status('');
     } catch (error) { status('Gateway belum siap · ' + error.message, 'error'); }
     render();
     notifyReady();
