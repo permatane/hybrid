@@ -3,8 +3,7 @@ compatibility_date = "2026-11-20"
 compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "./dist"
 
-# Configure this D1 binding in the Cloudflare dashboard (or replace the ID below):
-# [[d1_databases]]
-# binding = "RIVIS_DB"
-# database_name = "rivis-multi-user"
-# database_id = "<your-d1-database-id>"
+[[d1_databases]]
+binding = "RIVIS_DB"
+database_name = "rivis-multi-user"
+database_id = "f980022a-3977-434e-9724-7b78e08b4380"
