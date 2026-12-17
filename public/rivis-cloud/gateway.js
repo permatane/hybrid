@@ -92,7 +92,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     $('authMessage').hidden = !text;
   }
   function render() {
-    $('loginBtn').hidden = signedIn;
+    $('loginBtn').textContent = signedIn ? 'Ganti akun Google' : 'Connect Google';
     $('logoutBtn').hidden = !signedIn;
     $('storageState').textContent = config?.storageConfigured ? 'Siap · otomatis' : 'Belum dikonfigurasi';
     $('storageState').dataset.state = config?.storageConfigured ? 'success' : 'error';
@@ -188,6 +188,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       signedIn = false;
       if(activityPulse!==null){clearInterval(activityPulse);activityPulse=null;}
       currentUser = null;
+      message('');
       verifiedSelection = false;
       storageInfo = null;
       cloudMigrationReadyAt = 0;
@@ -370,10 +371,23 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     $('gatewayOrigin').textContent = location.origin;
     $('oauthRedirect').textContent = location.origin + '/rivis-cloud/callback';
     const auth = params.get('auth');
-    if (auth === 'failed') message('Login belum berhasil. Periksa konfigurasi Google OAuth dan coba lagi.');
-    if (auth === 'not_invited') { const email=params.get('email')||''; message(email ? 'Akun Google yang digunakan ('+email+') belum terdaftar. Tambahkan alamat Gmail ini melalui menu Administrasi Pengguna.' : 'Akun Google belum terdaftar. Tambahkan alamat Gmail yang digunakan melalui menu Administrasi Pengguna.'); }
-    if (auth === 'account_disabled') message('Akun RIVIS ini sedang dinonaktifkan. Hubungi administrator.');
-    if (auth === 'connected') message('Login Google berhasil. RIVIS sedang menyiapkan Google Drive pribadi Anda.');
+    const reason = auth === 'failed' ? params.get('reason') : auth;
+    const errors = {
+      not_invited:'Gmail belum terdaftar. Pilih akun yang didaftarkan admin RIVIS.',
+      account_disabled:'Akun RIVIS dinonaktifkan. Hubungi administrator.',
+      google_denied:'Login Google dibatalkan atau ditolak.',
+      state_cookie_missing:'Cookie login tidak ditemukan. Gunakan browser yang sama dan izinkan cookie.',
+      state_mismatch:'Sesi login berubah. Ulangi login di satu tab.',
+      drive_permission_required:'Klik Connect Google lagi dan centang izin Google Drive.',
+      drive_folder_failed:'Folder pribadi gagal dibuat. Periksa izin dan kuota Google Drive lalu coba lagi.',
+      callback_google_identity_failed:'Email Google belum dapat diverifikasi.',
+      callback_account_authorization_failed:'Verifikasi pengguna di D1 gagal. Hubungi administrator.',
+      callback_session_encryption_failed:'Sesi tidak dapat disimpan. Administrator perlu memeriksa RIVIS_SESSION_SECRET.',
+      callback_token_exchange_failed:'Google menolak pertukaran kode login. Periksa konfigurasi OAuth.',
+      callback_oauth_credentials_failed:'Kredensial OAuth belum tersedia.',
+      no_access_token:'Google tidak mengirim token akses.'
+    };
+    if (auth && auth !== 'connected') message(Object.hasOwn(errors,reason) ? errors[reason] : 'Login gagal ('+(reason||'unknown')+'). Coba lagi.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
     $('logoutBtn').addEventListener('click', disconnect);
     $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('add',email);$('inviteEmail').value='';status('Akses akun berhasil ditambahkan: '+email,'success');}catch(error){status(error.message,'error');}});
@@ -385,10 +399,13 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       currentUser = session.user || null;
       if (!config.storageConfigured) throw new Error('Multi-user Gateway belum dikonfigurasi. Periksa D1 binding RIVIS_DB.');
       if (signedIn) {
-        await request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
-        startActivityPulse();
+        if(currentUser?.email && (!auth || auth==='connected')) message('Akun Google aktif · '+currentUser.email);
+        if(config.multiUserEnabled) request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+        if(config.multiUserEnabled) startActivityPulse();
         await testConnection();
         if(currentUser?.role==='admin')await loadAdminUsers();
+      } else if(auth==='connected'||(session.reason && session.reason!=='not_connected')){
+        status(Object.hasOwn(errors,session.reason) ? errors[session.reason] : 'Sesi Gateway tidak aktif ('+(session.reason||'cookie_missing')+'). Izinkan cookie dan login ulang.', 'error');
       } else status('Belum terhubung · Klik Connect Google untuk mulai.', 'warning');
     } catch (error) { status('Gateway belum siap · ' + error.message, 'error'); }
     render();

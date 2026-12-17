@@ -1,0 +1,114 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {execFileSync}=require('node:child_process');
+const path=require('node:path');
+const origin='https://gateway.example';
+const drive='https://www.googleapis.com/auth/drive.file';
+const folderType='application/vnd.google-apps.folder';
+
+test('Cloudflare gateway with independent Google identities',async t=>{
+ execFileSync(process.execPath,[path.resolve(__dirname,'../cloudflare-gateway/build.mjs')]);
+ const {dispatch}=await import('../cloudflare-gateway/legacy-runtime.generated.js');
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec(`CREATE TABLE rivis_users(email TEXT PRIMARY KEY COLLATE NOCASE,name TEXT,role TEXT,status TEXT,drive_folder_id TEXT,created_at TEXT,updated_at TEXT,last_seen_at TEXT);
+ CREATE TABLE rivis_invitations(email TEXT PRIMARY KEY,status TEXT,accepted_at TEXT,updated_at TEXT);`);
+ const env={GOOGLE_CLIENT_ID:'test',GOOGLE_CLIENT_SECRET:'test',RIVIS_SESSION_SECRET:Buffer.alloc(32,1).toString('base64'),
+  RIVIS_ADMIN_EMAIL:'admin@gmail.com',RIVIS_DRIVE_FOLDER_ID:'folder_admin',RIVIS_DB:{prepare(sql){
+   const stmt=db.prepare(sql);
+   return {bind:(...args)=>({first:()=>stmt.get(...args),run:()=>stmt.run(...args)})};
+  }}};
+ let scope=drive,denyFolder=false;
+ const created=[];
+ t.mock.method(globalThis,'fetch',async (url,opts)=>{
+  const u=new URL(url);
+  if(u.hostname==='oauth2.googleapis.com')return Response.json({access_token:opts.body.get('code'),scope});
+  const id=opts.headers.Authorization.slice(7);
+  if(u.pathname.endsWith('/userinfo'))return Response.json({email:id+'@gmail.com',verified_email:true,name:id});
+  if(u.pathname==='/drive/v3/files'&&opts.method==='POST'){
+   if(denyFolder)return Response.json({error:{}},{status:403});
+   created.push(id);
+   return Response.json({id:'folder_'+id});
+  }
+  if(u.pathname==='/drive/v3/files/folder_'+id)return Response.json({name:id,mimeType:folderType,capabilities:{canAddChildren:true}});
+  if(u.pathname==='/drive/v3/files'&&u.searchParams.get('q').includes("'folder_"+id+"'"))return Response.json({files:[]});
+  if(u.pathname==='/upload/drive/v3/files'&&opts.body.includes('"parents":["folder_'+id+'"]'))return Response.json({id:'catalog_'+id});
+  throw Error('Unexpected API or cross-account access '+u.pathname);
+ });
+ const api=(name,cookie='',body,query='')=>dispatch({env,request:new Request(origin+'/api/'+name+query,{headers:{origin,cookie},method:body?'POST':'GET',body:JSON.stringify(body)})},name);
+ async function login(id,expected){
+  const start=await api('auth-start');
+  const params=new URL(start.headers.get('location')).searchParams;
+  assert.match(params.get('prompt'),/select_account/);
+  const state=start.headers.getSetCookie()[0].split(';')[0];
+  const result=await api('auth-callback',state,undefined,'?state='+params.get('state')+'&code='+id);
+  const out=new URL(result.headers.get('location')).searchParams;
+  assert.equal(out.get('auth'),expected?'failed':'connected',out.toString());
+  assert.equal(out.get('reason'),expected||null);
+  return result.headers.getSetCookie()[1].split(';')[0];
+ }
+ const admin=await login('admin');
+ for(const id of ['alice','bob']){
+  assert.equal((await api('admin-users',admin,{action:'add',email:id+'@gmail.com'})).status,200);
+ }
+ await t.test('wrong account, partial consent and Drive refusal',async()=>{
+  await login('stranger','not_invited');
+  scope='openid email';
+  await login('alice','drive_permission_required');
+  scope=drive;denyFolder=true;
+  await login('alice','drive_folder_failed');denyFolder=false;
+  assert.deepEqual(created,[]);
+ });
+ const [alice,bob]=await Promise.all([login('alice'),login('bob')]);
+ await t.test('sessions, personal folders, heartbeat and permissions',async()=>{
+  for(const [id,cookie] of [['admin',admin],['alice',alice],['bob',bob]]){
+   const session=await (await api('session',cookie)).json();
+   assert.equal(session.user.email,id+'@gmail.com');
+   const result=await (await api('cloud-test',cookie)).json();
+   assert.equal(result.folder.name,id);
+   assert.equal((await api('user-heartbeat',cookie,{})).status,200);
+  }
+  assert.equal((await api('admin-users',alice)).status,403);
+  await login('alice');
+  assert.deepEqual(created.sort(),['alice','bob']);
+ });
+ await t.test('non-admin gateway notifies RIVIS after OAuth and displays rejected accounts',async()=>{
+  const script=require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/dist/rivis-cloud/gateway.js'),'utf8');
+  async function open(cookie,query){
+   const elements={},messages=[],channel='0123456789abcdef';
+   const document={getElementById:id=>elements[id]??={addEventListener(){},dataset:{},lastElementChild:{}}};
+   const opener={postMessage:data=>messages.push(data)};
+   let listener;
+   const window={opener,addEventListener:(name,fn)=>{listener=fn;}};
+   require('node:vm').runInNewContext(script,{
+    document,window,location:new URL(origin+'/rivis-cloud/?'+query),history:{replaceState(){}},
+    sessionStorage:{getItem:()=>channel},URL,AbortController,setTimeout,clearTimeout,setInterval:()=>1,
+    fetch:(url,opts)=>api(url.slice(5),cookie,opts.body?{}:undefined)
+   });
+   for(let i=0;i<100&&!messages.length;i++)await new Promise(resolve=>setTimeout(resolve,2));
+   assert.equal(messages[0]?.type,'RIVIS_CLOUD_HELLO');
+   listener({source:opener,origin:'https://studio.example',data:{type:'RIVIS_CLOUD_ACK',channel}});
+   return {elements,status:messages.at(-1)};
+  }
+  const ok=await open(bob,'auth=connected');
+  assert.equal(ok.status.type,'RIVIS_CLOUD_STATUS');
+  assert.equal(ok.status.verified,true);
+  assert.equal(ok.elements.adminCard.hidden,true);
+  const denied=await open('','auth=failed&reason=not_invited');
+  assert.equal(denied.status.connected,false);
+  assert.match(denied.elements.authMessage.textContent,/belum terdaftar/);
+ });
+ await t.test('new user catalog ignores administrator Sheets',async()=>{
+  env.RIVIS_SPREADSHEET_ID='legacy_sheet';
+  const data=await (await api('cloud-data',bob)).json();
+  assert.deepEqual(data.ideas,[],JSON.stringify(data));
+  assert.ok(!data.migrationRequired);
+ });
+ await t.test('disabled account loses access immediately',async()=>{
+  db.exec("UPDATE rivis_users SET status='disabled' WHERE email='alice@gmail.com'");
+  assert.equal((await api('cloud-test',alice)).status,401);
+  await login('alice','account_disabled');
+  assert.equal((await api('cloud-test',bob)).status,200);
+ });
+});

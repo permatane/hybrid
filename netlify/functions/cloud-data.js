@@ -276,7 +276,7 @@ async function writeIdeaDocument(ctx,doc,fileId='',etag=''){
 }
 async function initializeCatalog(ctx){
  const current=await getCatalog(ctx);if(current)return current;
- if(h.validFileId(SPREADSHEET_ID())){const docs=await readLegacySnapshot(ctx),catalog={schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:docs.length?'pending':'complete',offset:0,total:docs.length,source:'Google Sheets'},ideas:docs.map(doc=>catalogSummary(doc,''))};const fileId=await createCatalog(ctx,catalog);return {fileId,document:catalog,etag:''};}
+ if(ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID())){const docs=await readLegacySnapshot(ctx),catalog={schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:docs.length?'pending':'complete',offset:0,total:docs.length,source:'Google Sheets'},ideas:docs.map(doc=>catalogSummary(doc,''))};const fileId=await createCatalog(ctx,catalog);return {fileId,document:catalog,etag:''};}
  const catalog=emptyCatalog(),fileId=await createCatalog(ctx,catalog);return {fileId,document:catalog,etag:''};
 }
 async function migrateLegacyBatch(ctx,limit=8){

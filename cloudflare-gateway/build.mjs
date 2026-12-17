@@ -10,7 +10,7 @@ const source=path.join(root,'netlify','functions');
 const publicDir=path.join(root,'public','rivis-cloud');
 const dist=path.join(here,'dist');
 const functions=path.join(here,'functions');
-const names=['auth-start','auth-callback','session','logout','gateway-config','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users'];
+const names=['auth-start','auth-callback','session','logout','gateway-config','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users','user-heartbeat'];
 const read=file=>fs.readFileSync(file,'utf8');
 function legacySource(file){
  const c=read(file).replace(/(?:const|let|var)\s+crypto\s*=\s*require\(['"]node:crypto['"]\)\s*;?/g,'').replace(/(?:const|let|var)\s+h\s*=\s*require\(['"]\.\/_shared\.cjs['"]\)\s*;?/g,'');
@@ -27,12 +27,12 @@ for(const name of ['index.html','gateway.css','gateway.js']){
   c=c.replace(marker,"const API = '/api/';");
  }
  if(name==='index.html'){
-  c=c.replace(/gateway\.js\?v=[^"']+/g,'gateway.js?v=cf-1.5.3');
+  c=c.replace(/gateway\.js\?v=[^"']+/g,'gateway.js?v=cf-1.5.4');
   c=c.replace('href="/.netlify/functions/auth-start"','href="/api/auth-start"');
   c=c.replace(/Login aman melalui Netlify/g,'Login aman melalui Cloudflare');
   c=c.replace(/di Netlify/g,'di Cloudflare');
-  c=c.replace(/Gateway 1\.3\.10/g,'Gateway 1.5.3');
-  c=c.replace(/v1\.3\.10/g,'v1.5.3');
+  c=c.replace(/Gateway 1\.3\.10/g,'Gateway 1.5.4');
+  c=c.replace(/v1\.3\.10/g,'v1.5.4');
   if(!c.includes('href="/api/auth-start"'))throw Error('Login URL was not patched');
  }
  if(name==='gateway.js'){
@@ -53,10 +53,7 @@ for(const name of ['index.html','gateway.css','gateway.js']){
    c=c.replace(from,to);
   }
   c=c.replace('Cloud upload gagal · ','Operasi Cloud gagal · ');
-  c=c.replace(
-   "if (auth === 'failed') message('Login belum berhasil. Periksa konfigurasi Google OAuth dan coba lagi.');",
-   "if (auth === 'failed') { const reason=params.get('reason')||'unknown'; const messages={google_denied:'Google tidak memberikan izin.',state_cookie_missing:'Cookie OAuth tidak ditemukan. Izinkan cookie untuk situs ini dan ulangi login di browser yang sama.',state_mismatch:'Cookie OAuth tidak cocok. Mulai login ulang dari Gateway.',no_access_token:'Google tidak mengirim access token.',token_exchange_failed:'Pertukaran token Google gagal. Periksa GOOGLE_CLIENT_SECRET dan OAuth Redirect URI.',callback_oauth_credentials_failed:'Kredensial Google belum dapat digunakan.',callback_token_exchange_failed:'Google menolak atau gagal menukar authorization code. Periksa OAuth Client Secret dan Redirect URI.',callback_google_identity_failed:'Gagal membaca identitas akun Google. Periksa izin OAuth dan akses userinfo.',callback_account_authorization_failed:'Akun Google tidak dapat diverifikasi di database RIVIS.',callback_session_creation_failed:'Sesi login gagal dibuat.',callback_session_encryption_failed:'Enkripsi sesi gagal. Periksa RIVIS_SESSION_SECRET.',callback_redirect_failed:'Pembuatan redirect dan cookie sesi gagal.',callback_initial_failed:'Callback gagal sebelum verifikasi OAuth.'}; message('Login gagal ('+reason+'): '+(messages[reason]||'Periksa log Cloudflare.')); }"
-  );
+
  }
  fs.writeFileSync(path.join(dist,'rivis-cloud',name),c);
 }
@@ -114,49 +111,6 @@ for(const name of names){
   'function handler_'+name.replace(/-/g,'_')+'(env){',
   ' const process={env}; const h=makeShared(env); const exports={};',
   name==='cloud-data' ? cloudflareCatalog()
-   : name==='gateway-config'
-   ? legacySource(path.join(source,name+'.js')).replace("gatewayVersion:'1.3.8'", "gatewayVersion:'1.4.7'")
-   : name==='auth-callback'
-    ? legacySource(path.join(source,name+'.js'))
-       .replace('h.sessionCookie(session)','await h.sessionCookie(session)')
-       .replace("const fail=reason=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]);",
-        "let stage='callback_initial'; const fail=reason=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed&reason='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]);")
-       .replace("const {clientId,clientSecret}=h.tokenEnv();",
-        "stage='oauth_credentials'; const {clientId,clientSecret}=h.tokenEnv();")
-       .replace("const tokens=await h.googleToken(",
-        "stage='token_exchange'; const tokens=await h.googleToken(")
-       .replace("if(!tokens.access_token)return fail('failed');",
-        "if(!tokens.access_token)return fail('no_access_token');")
-       .replace("const identity=await h.googleIdentity(tokens.access_token),authorized=await h.authorizeAccount(identity,tokens.access_token);",
-        "stage='google_identity'; const identity=await h.googleIdentity(tokens.access_token); stage='account_authorization'; const authorized=await h.authorizeAccount(identity,tokens.access_token);")
-       .replace("if(authorized.error)return fail(authorized.error);",
-        "if(authorized.error==='not_invited')return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed&reason=not_invited&email='+encodeURIComponent(identity.email||''),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]); if(authorized.error)return fail(authorized.error);")
-       .replace("const session={access_token:tokens.access_token",
-        "stage='session_creation'; const session={access_token:tokens.access_token")
-       .replace("return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),h.sessionCookie(session)]);",
-        "stage='session_encryption'; const savedSession=await h.sessionCookie(session); stage='redirect'; return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),savedSession]);")
-       .replace("}catch(error){console.error('RIVIS OAuth callback failed:',error?.message||error);return fail('failed');}",
-        "}catch(error){console.error('RIVIS OAuth callback failed at '+stage+':',error?.message||error);return fail('callback_'+stage+'_failed');}")
-       .replace("const invalid=()=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed',[h.cookie(h.COOKIE_STATE,'',0)]);",
-        "const invalid=(reason='unknown')=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed&reason='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0)]); let stage='initial';")
-       .replace("if(event.queryStringParameters?.error)return invalid();",
-        "if(event.queryStringParameters?.error)return invalid('google_denied');")
-       .replace("if(typeof state!=='string'||!saved||!code)return invalid();",
-        "if(typeof state!=='string'||!saved||!code)return invalid('state_cookie_missing');")
-       .replace("const a=Buffer.from(state),b=Buffer.from(saved);",
-        "stage='state_validation'; const a=Buffer.from(state),b=Buffer.from(saved);")
-       .replace("if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return invalid();",
-        "if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return invalid('state_mismatch');")
-       .replace("const {clientId,clientSecret}=h.tokenEnv();",
-        "stage='oauth_credentials'; const {clientId,clientSecret}=h.tokenEnv();")
-       .replace("const tokens=await h.googleToken(",
-        "stage='token_exchange'; const tokens=await h.googleToken(")
-       .replace("if(!tokens.access_token)return invalid();",
-        "if(!tokens.access_token)return invalid('no_access_token');")
-       .replace("return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),h.sessionCookie(session)]);",
-        "stage='session_encryption'; const savedSession=await h.sessionCookie(session); stage='redirect'; return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),savedSession]);")
-       .replace("}catch(_){return invalid();}",
-        "}catch(e){console.error('RIVIS OAuth callback at '+stage+':',e?.message||e);return invalid('callback_'+stage+'_failed');}")
    : name==='auth-start'
     ? legacySource(path.join(source,name+'.js'))
        .replace("crypto.randomBytes(32).toString('base64url')", "Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString('base64url')")

@@ -8,7 +8,7 @@ const DRIVE_SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.
 const ADMIN_EMAIL = () => String(process.env.RIVIS_ADMIN_EMAIL || '').trim().toLowerCase();
 function database(){const db=process.env.RIVIS_DB;if(!db||typeof db.prepare!=='function')throw new Error('RIVIS_DB D1 binding is required for invitation-only multi-user mode');return db;}
 function normalizeEmail(value){return String(value||'').trim().toLowerCase().slice(0,254);}
-async function googleIdentity(accessToken){const response=await fetch('https://www.googleapis.com/oauth2/v2/userinfo',{headers:{Authorization:'Bearer '+accessToken},cache:'no-store'});const data=await response.json().catch(()=>({}));if(!response.ok||!data.email||data.verified_email===false)throw new Error('Google account email could not be verified');return {email:normalizeEmail(data.email),name:String(data.name||'').slice(0,160)};}
+async function googleIdentity(accessToken){const response=await fetch('https://www.googleapis.com/oauth2/v2/userinfo',{headers:{Authorization:'Bearer '+accessToken},cache:'no-store'});const data=await response.json().catch(()=>({}));if(!response.ok||!data.email||data.verified_email!==true)throw new Error('Google account email could not be verified');return {email:normalizeEmail(data.email),name:String(data.name||'').slice(0,160)};}
 async function driveFolder(accessToken,email){const response=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType',{method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},body:JSON.stringify({name:'RIVIS Cloud Library',mimeType:'application/vnd.google-apps.folder'})});const data=await response.json().catch(()=>({}));if(!response.ok||!validFileId(data.id))throw new Error('Could not create personal RIVIS folder in Google Drive: '+(data.error?.message||response.status));return data.id;}
 async function authorizeAccount(identity,accessToken){
  const db=database(),email=normalizeEmail(identity.email),admin=ADMIN_EMAIL(),timestamp=new Date().toISOString();
@@ -38,7 +38,8 @@ async function authorizeAccount(identity,accessToken){
  if(!row||row.status!=='active')return {error:'account_disabled'};
  let folderId=row.drive_folder_id;
  if(!validFileId(folderId)){
-  folderId=await driveFolder(accessToken,email);
+  try{folderId=await driveFolder(accessToken,email);}
+  catch(_){return {error:'drive_folder_failed'};}
   await db.prepare('UPDATE rivis_users SET drive_folder_id=?,updated_at=? WHERE email=?').bind(folderId,new Date().toISOString(),email).run();
  }
  return {user:{email:row.email,name:row.name||identity.name||'',role:row.role,status:row.status,drive_folder_id:folderId}};
