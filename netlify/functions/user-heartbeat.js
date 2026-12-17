@@ -9,7 +9,7 @@ exports.handler=async(event)=>{
   const email=h.normalizeEmail(auth.session.user?.email||auth.session.email);
   if(!email)return h.json(401,{error:'not_connected'});
   const timestamp=new Date().toISOString();
-  await h.database().prepare("UPDATE rivis_users SET last_seen_at=?,updated_at=? WHERE email=? AND status='active'").bind(timestamp,timestamp,email).run();
+  await h.database().prepare("UPDATE rivis_users SET last_seen_at=? WHERE email=? AND status='active'").bind(timestamp,email).run();
   const headers=auth.newCookie?{'Set-Cookie':auth.newCookie}:{};
   return h.json(200,{ok:true,last_seen_at:timestamp},headers);
  }catch(error){
