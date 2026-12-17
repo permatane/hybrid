@@ -371,7 +371,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     $('oauthRedirect').textContent = location.origin + '/rivis-cloud/callback';
     const auth = params.get('auth');
     if (auth === 'failed') message('Login belum berhasil. Periksa konfigurasi Google OAuth dan coba lagi.');
-    if (auth === 'not_invited') message('Akses ditolak. Gmail ini belum didaftarkan oleh administrator RIVIS.');
+    if (auth === 'not_invited') { const email=params.get('email')||''; message(email ? 'Akun Google yang digunakan ('+email+') belum terdaftar. Tambahkan alamat Gmail ini melalui menu Administrasi Pengguna.' : 'Akun Google belum terdaftar. Tambahkan alamat Gmail yang digunakan melalui menu Administrasi Pengguna.'); }
     if (auth === 'account_disabled') message('Akun RIVIS ini sedang dinonaktifkan. Hubungi administrator.');
     if (auth === 'connected') message('Login Google berhasil. RIVIS sedang menyiapkan Google Drive pribadi Anda.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
