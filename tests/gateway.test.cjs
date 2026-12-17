@@ -152,7 +152,7 @@ test('Cloud test rejects a Drive folder without write permission',async()=>{
 
 test('Gateway config never exposes OAuth secret and reports automatic storage readiness',async()=>{
   setEnv();const res=await gatewayConfig({httpMethod:'GET'});
-  assert.equal(res.statusCode,200);assert.ok(!res.body.includes('client_secret_test'));assert.equal(JSON.parse(res.body).storageConfigured,true);assert.equal(JSON.parse(res.body).gatewayVersion,'1.5.1');assert.equal(res.headers['Access-Control-Allow-Origin'],'*');assert.equal(JSON.parse(res.body).multiUserEnabled,false);
+  assert.equal(res.statusCode,200);assert.ok(!res.body.includes('client_secret_test'));assert.equal(JSON.parse(res.body).storageConfigured,true);assert.equal(JSON.parse(res.body).gatewayVersion,require('../cloudflare-gateway/package.json').version);assert.equal(res.headers['Access-Control-Allow-Origin'],'*');assert.equal(JSON.parse(res.body).multiUserEnabled,false);
 });
 
 
