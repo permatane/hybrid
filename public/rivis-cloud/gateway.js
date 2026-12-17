@@ -74,8 +74,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
           ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut akses</button>`:''}
         </div></div>`;
       }).join(''):'Belum ada akun pengguna.';
-      const inviteHtml=invitations.filter(item=>item.status==='invited').map(item=>`<div class="admin-user"><div><strong>${escapeHtml(item.email)}</strong><small>Undangan menunggu login · oleh ${escapeHtml(item.invited_by)}</small></div><div class="admin-actions"><button class="button" data-action="revoke" data-email="${escapeHtml(item.email)}">Batalkan</button></div></div>`).join('');
-      box.innerHTML='<h3>Akun terdaftar</h3>'+userHtml+'<h3>Undangan menunggu</h3>'+(inviteHtml||'<small>Tidak ada undangan tertunda.</small>');
+      box.innerHTML='<h3>Daftar akun</h3>'+userHtml;
     }catch(error){box.textContent=error.message;}
   }
   async function adminAction(action,email,extra={}){
