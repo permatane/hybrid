@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
-// Cloudflare Pages build: reuse the maintained Netlify business logic,
-// but isolate environment variables and session state for every request.
+// Cloudflare Pages build: bundle the handlers
+// and isolate environment variables and session state for every request.
 const here=path.dirname(fileURLToPath(import.meta.url));
 const root=path.resolve(here,'..');
-const source=path.join(root,'netlify','functions');
+const source=path.join(here,'handlers');
 const publicDir=path.join(root,'public','rivis-cloud');
 const dist=path.join(here,'dist');
 const functions=path.join(here,'functions');
@@ -21,40 +21,6 @@ fs.rmSync(dist,{recursive:true,force:true});
 fs.mkdirSync(path.join(dist,'rivis-cloud'),{recursive:true});
 for(const name of ['index.html','gateway.css','gateway.js']){
  let c=read(path.join(publicDir,name));
- if(name==='gateway.js'){
-  const marker="const API = '/.netlify/functions/';";
-  if(!c.includes(marker))throw Error('Gateway API marker changed');
-  c=c.replace(marker,"const API = '/api/';");
- }
- if(name==='index.html'){
-  c=c.replace(/gateway\.js\?v=[^"']+/g,'gateway.js?v=cf-1.5.6');
-  c=c.replace('href="/.netlify/functions/auth-start"','href="/api/auth-start"');
-  c=c.replace(/Login aman melalui Netlify/g,'Login aman melalui Cloudflare');
-  c=c.replace(/di Netlify/g,'di Cloudflare');
-  c=c.replace(/Gateway 1\.3\.10/g,'Gateway 1.5.6');
-  c=c.replace(/v1\.3\.10/g,'v1.5.6');
-  if(!c.includes('href="/api/auth-start"'))throw Error('Login URL was not patched');
- }
- if(name==='gateway.js'){
-  c=c.replace('RIVIS_DRIVE_FOLDER_ID di Netlify Environment Variables','RIVIS_DRIVE_FOLDER_ID di Cloudflare Variables and Secrets');
-  c=c.replace('Folder RIVIS sudah ditetapkan di Netlify','Folder RIVIS sudah ditetapkan di Cloudflare');
-  c=c.replace('Koneksi ke Netlify gagal.','Koneksi ke Cloudflare gagal.');
-  // All replacements below are Cloudflare-only. Netlify keeps its 1 MiB chunks.
-  const cloudGatewayPatches=[
-   ['end - start > 1024*1024','end - start > 2*1024*1024'],
-   ['timeoutMs=32000','timeoutMs=48000'],
-   ['const chunkSize=1024*1024; // smaller Netlify payload; Google Drive requires 256 KiB alignment.','const chunkSize=2*1024*1024; // 2 MiB aligned chunks reduce Cloudflare/Drive round-trips.'],
-   ['Date.now()-cloudMigrationReadyAt>120000','Date.now()-cloudMigrationReadyAt>900000'],
-   ['request(path, options={}, timeoutMs=45000)','request(path, options={}, timeoutMs=90000)'],
-   ["if(d.command==='upload'||d.command==='delete'){","if(d.command==='upload'||d.command==='delete'){"] // maintain heartbeat for permanent Drive deletes
-  ];
-  for(const [from,to] of cloudGatewayPatches){
-   if(!c.includes(from))throw Error('Cloudflare Gateway optimization source marker changed: '+from);
-   c=c.replace(from,to);
-  }
-  c=c.replace('Cloud upload gagal · ','Operasi Cloud gagal · ');
-
- }
  fs.writeFileSync(path.join(dist,'rivis-cloud',name),c);
 }
 fs.writeFileSync(path.join(dist,'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/rivis-cloud/"><title>RIVIS Cloud Gateway</title><a href="/rivis-cloud/">Open RIVIS Gateway</a></html>');
@@ -95,7 +61,7 @@ async function sessionCookie(session){return cookie(COOKIE_SESSION,await seal(se
          .replace('newCookie:sessionCookie(updated)','newCookie:await sessionCookie(updated)');
 }
 
-function cloudflareCatalog(){ return legacySource(path.join(source,'cloud-data.js')); }
+function cloudflareCatalog(){ return legacySource(path.join(source,'cloud-data.cjs')); }
 
 const generated=[
  "import crypto from 'node:crypto';",
@@ -112,11 +78,11 @@ for(const name of names){
   ' const process={env}; const h=makeShared(env); const exports={};',
   name==='cloud-data' ? cloudflareCatalog()
    : name==='auth-start'
-    ? legacySource(path.join(source,name+'.js'))
+    ? legacySource(path.join(source,name+'.cjs'))
        .replace("crypto.randomBytes(32).toString('base64url')", "Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString('base64url')")
        .replace("return h.json(500,{error:h.normalizeError(e)});",
         "return h.json(500,{error: e?.message?.includes('RIVIS_SESSION_SECRET') ? 'RIVIS_SESSION_SECRET tidak valid atau belum terbaca di Production' : e?.message?.includes('GOOGLE_CLIENT') ? 'Google OAuth client credentials missing' : 'Google OAuth initialization failed',code:'oauth_init_failed',diagnostic:e?.message?.includes('RIVIS_SESSION_SECRET')?{configured:typeof process.env.RIVIS_SESSION_SECRET==='string'&&process.env.RIVIS_SESSION_SECRET.length>0,rawLength:String(process.env.RIVIS_SESSION_SECRET||'').length,base64Characters:String(process.env.RIVIS_SESSION_SECRET||'').trim().replace(/^['\\\"]|['\\\"]$/g,'').replace(/\\s+/g,'').length,decodedBytes:Buffer.from(String(process.env.RIVIS_SESSION_SECRET||'').trim().replace(/^['\\\"]|['\\\"]$/g,'').replace(/\\s+/g,''),'base64').length}:undefined});")
-    : legacySource(path.join(source,name+'.js')),
+    : legacySource(path.join(source,name+'.cjs')),
   " if(typeof exports.handler!=='function')throw Error('Handler missing');",
   ' return exports.handler;',
   '}'
@@ -156,7 +122,7 @@ generated.push('const handlers={');
 for(const name of names)generated.push(JSON.stringify(name)+':handler_'+name.replace(/-/g,'_')+',');
 generated.push("'qc-launch':handler_qc_launch,");
 generated.push('};');
-generated.push("\nexport async function dispatch(ctx,endpoint){\n const factory=handlers[endpoint];\n if(!factory)return Response.json({error:'Unknown gateway endpoint'},{status:404});\n const request=ctx.request,url=new URL(request.url);\n const env={...ctx.env,RIVIS_BASE_URL:ctx.env.RIVIS_BASE_URL||url.origin};\n const headers=Object.fromEntries(request.headers.entries());\n const binary=endpoint==='cloud-upload-chunk'&&request.method==='PUT'&&request.headers.get('x-rivis-query-status')!=='1';\n let body='',isBase64Encoded=false;\n if(request.method!=='GET'&&request.method!=='HEAD'){\n  if(binary){\n   body=Buffer.from(await request.arrayBuffer()).toString('base64');\n   isBase64Encoded=true;\n  }else body=await request.text();\n }\n const event={httpMethod:request.method,headers,queryStringParameters:Object.fromEntries(url.searchParams),body,isBase64Encoded};\n try{\n  const r=await factory(env)(event);\n  const responseHeaders=new Headers(r.headers||{});\n  for(const [key,values] of Object.entries(r.multiValueHeaders||{}))\n   for(const value of values||[])responseHeaders.append(key,value);\n  responseHeaders.set('Cache-Control','no-store');\n  responseHeaders.set('X-Content-Type-Options','nosniff');\n  return new Response(r.body||'',{status:r.statusCode||200,headers:responseHeaders});\n }catch(e){\n  console.error('RIVIS gateway error:',endpoint,e?.message||e);\n  return Response.json({error:'Gateway request failed'},{status:500,headers:{'Cache-Control':'no-store'}});\n }\n}\n");
+generated.push("\nexport async function dispatch(ctx,endpoint){\n const factory=handlers[endpoint];\n if(!factory)return Response.json({error:'Unknown gateway endpoint'},{status:404});\n const request=ctx.request,url=new URL(request.url);\n const env={...ctx.env,RIVIS_MULTI_USER_ENABLED:'true',RIVIS_BASE_URL:ctx.env.RIVIS_BASE_URL||url.origin};\n const headers=Object.fromEntries(request.headers.entries());\n const binary=endpoint==='cloud-upload-chunk'&&request.method==='PUT'&&request.headers.get('x-rivis-query-status')!=='1';\n let body='',isBase64Encoded=false;\n if(request.method!=='GET'&&request.method!=='HEAD'){\n  if(binary){\n   body=Buffer.from(await request.arrayBuffer()).toString('base64');\n   isBase64Encoded=true;\n  }else body=await request.text();\n }\n const event={httpMethod:request.method,headers,queryStringParameters:Object.fromEntries(url.searchParams),body,isBase64Encoded};\n try{\n  const r=await factory(env)(event);\n  const responseHeaders=new Headers(r.headers||{});\n  for(const [key,values] of Object.entries(r.multiValueHeaders||{}))\n   for(const value of values||[])responseHeaders.append(key,value);\n  responseHeaders.set('Cache-Control','no-store');\n  responseHeaders.set('X-Content-Type-Options','nosniff');\n  return new Response(r.body||'',{status:r.statusCode||200,headers:responseHeaders});\n }catch(e){\n  console.error('RIVIS gateway error:',endpoint,e?.message||e);\n  return Response.json({error:'Gateway request failed'},{status:500,headers:{'Cache-Control':'no-store'}});\n }\n}\n");
 
 fs.writeFileSync(path.join(here,'legacy-runtime.generated.js'),generated.join('\n\n'));
 fs.writeFileSync(path.join(functions,'api','[endpoint].js'),

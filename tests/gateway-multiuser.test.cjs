@@ -13,18 +13,11 @@ test('Cloudflare gateway with independent Google identities',async t=>{
  const db=new DatabaseSync(':memory:');
  t.after(()=>db.close());
  db.exec(`CREATE TABLE rivis_users(email TEXT PRIMARY KEY COLLATE NOCASE,name TEXT,role TEXT,status TEXT,drive_folder_id TEXT,created_at TEXT,updated_at TEXT,last_seen_at TEXT);
- CREATE TABLE rivis_invitations(email TEXT PRIMARY KEY,status TEXT,accepted_at TEXT,updated_at TEXT);`);
+`);
  const env={GOOGLE_CLIENT_ID:'test',GOOGLE_CLIENT_SECRET:'test',RIVIS_SESSION_SECRET:Buffer.alloc(32,1).toString('base64'),
-  RIVIS_ADMIN_EMAIL:'admin@gmail.com',RIVIS_DRIVE_FOLDER_ID:'folder_admin',RIVIS_DB:{batch(statements){
-   db.exec('BEGIN');
-   try{
-    const results=statements.map(stmt=>({meta:stmt.run()}));
-    db.exec('COMMIT');
-    return results;
-   }catch(error){db.exec('ROLLBACK');throw error;}
-  },prepare(sql){
+  RIVIS_ADMIN_EMAIL:'admin@gmail.com',RIVIS_DRIVE_FOLDER_ID:'folder_admin',RIVIS_DB:{prepare(sql){
    const stmt=db.prepare(sql);
-   return {all:()=>({results:stmt.all()}),bind:(...args)=>({first:()=>stmt.get(...args),run:()=>stmt.run(...args)})};
+   return {all:()=>({results:stmt.all()}),bind:(...args)=>({first:()=>stmt.get(...args),run:()=>({meta:stmt.run(...args)})})};
   }}};
  let scope=drive,denyFolder=false;
  const created=[];
@@ -55,12 +48,25 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.equal(out.get('reason'),expected||null);
   return result.headers.getSetCookie()[1].split(';')[0];
  }
+ await t.test('admin-only directory needs no invitations table or mail delivery',async()=>{
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='rivis_invitations'").get(),undefined);
+  await login('unknown','not_registered');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_users').get().n,0);
+ });
+ await t.test('missing D1 cannot enable public sign-in',async()=>{
+  const config=await dispatch({env:{...env,RIVIS_DB:undefined,RIVIS_MULTI_USER_ENABLED:'false'},request:new Request(origin+'/api/gateway-config')},'gateway-config');
+  const data=await config.json();
+  assert.equal(data.multiUserEnabled,true);
+  assert.equal(data.storageConfigured,false);
+ });
  const admin=await login('admin');
  for(const id of ['alice','bob']){
+  const calls=globalThis.fetch.mock.callCount();
   assert.equal((await api('admin-users',admin,{action:'add',email:id+'@gmail.com'})).status,200);
+  assert.equal(globalThis.fetch.mock.callCount(),calls);
  }
  await t.test('wrong account, partial consent and Drive refusal',async()=>{
-  await login('stranger','not_invited');
+  await login('stranger','not_registered');
   scope='openid email';
   await login('alice','drive_permission_required');
   scope=drive;denyFolder=true;
@@ -168,7 +174,7 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.equal(ok.status.type,'RIVIS_CLOUD_STATUS');
   assert.equal(ok.status.verified,true);
   assert.equal(ok.elements.adminCard.hidden,true);
-  const denied=await open('','auth=failed&reason=not_invited');
+  const denied=await open('','auth=failed&reason=not_registered');
   assert.equal(denied.status.connected,false);
   assert.match(denied.elements.authMessage.textContent,/belum terdaftar/);
  });
@@ -194,7 +200,8 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.equal((await api('admin-users',admin,remove('other@gmail.com'))).status,409);
   assert.equal((await api('admin-users',admin,remove('missing@gmail.com'))).status,404);
  });
- await t.test('deletion revokes legacy invitations, blocks sessions and leaves Drive untouched',async()=>{
+ await t.test('deletion ignores legacy invitations, blocks sessions and leaves Drive untouched',async()=>{
+  db.exec('CREATE TABLE rivis_invitations(email TEXT PRIMARY KEY,status TEXT,accepted_at TEXT,updated_at TEXT)');
   for(const id of ['alice','bob']){
    const email=id+'@gmail.com';
    db.prepare("INSERT INTO rivis_invitations(email,status) VALUES(?,'active')").run(email);
@@ -202,9 +209,9 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    assert.equal((await api('admin-users',admin,{action:'delete',email})).status,200);
    assert.equal(globalThis.fetch.mock.callCount(),before);
    assert.equal(db.prepare('SELECT email FROM rivis_users WHERE email=?').get(email),undefined);
-   assert.equal(db.prepare('SELECT status FROM rivis_invitations WHERE email=?').get(email).status,'revoked');
+   assert.equal(db.prepare('SELECT status FROM rivis_invitations WHERE email=?').get(email).status,'active');
    assert.equal((await api('cloud-test',id==='bob'?bob:alice)).status,401);
-   await login(id,'not_invited');
+   await login(id,'not_registered');
   }
   assert.equal((await api('cloud-test',admin)).status,200);
  });

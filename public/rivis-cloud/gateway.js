@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const API = '/.netlify/functions/';
+  const API = '/api/';
   const STORAGE = 'rivis.gateway.selection.v1';
   const params = new URL(location.href).searchParams;
   const incomingChannel = params.get('channel') || '';
@@ -19,7 +19,7 @@
   const chunkPending = new Map();
   let chunkSequence = 0;
   function remoteChunk(requestId, start, end) {
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end - start > 1024*1024) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end - start > 2*1024*1024) {
       return Promise.reject(new Error('Invalid RIVIS image chunk range'));
     }
     return new Promise((resolve,reject)=>{
@@ -71,7 +71,7 @@
         <div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · Akun ${escapeHtml(user.status)} · <span>${presence}</span> · Terakhir aktif: ${escapeHtml(activity)}</small></div>
         <div class="admin-actions">
 ${roleActions?`          <button class="button" data-action="role" data-email="${escapeHtml(user.email)}" data-role="${user.role==='admin'?'user':'admin'}">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>`:''}
-          ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut akses</button><button class="button delete-user" data-action="delete" data-email="${escapeHtml(user.email)}">Hapus pengguna</button>`:''}
+          ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button delete-user" data-action="delete" data-email="${escapeHtml(user.email)}">Hapus pengguna</button>`:''}
         </div></div>`;
       }).join(''):'Belum ada akun pengguna.';
       box.innerHTML='<h3>Daftar akun</h3>'+userHtml;
@@ -101,7 +101,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     $('logoutBtn').disabled = !signedIn;
     $('adminCard').hidden = currentUser?.role !== 'admin';
   }
-  async function request(path, options={}, timeoutMs=45000) {
+  async function request(path, options={}, timeoutMs=90000) {
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),timeoutMs);
     try {
@@ -123,7 +123,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     emit('RIVIS_CLOUD_PROGRESS',{requestId,stage,completed,total,percent,message:messageText||''});
     status(messageText||('Mengunggah gambar '+percent+'%...'), 'info');
   }
-  async function sendBinaryChunk(init,blob,start,end,timeoutMs=32000){
+  async function sendBinaryChunk(init,blob,start,end,timeoutMs=48000){
     const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);
     try {
       let response;
@@ -199,7 +199,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
   }
 
   async function ensureCloudMigration(requestId,listOptions=null){
-    if(!cloudMigrationReadyAt||Date.now()-cloudMigrationReadyAt>120000){
+    if(!cloudMigrationReadyAt||Date.now()-cloudMigrationReadyAt>900000){
       let state=await request('cloud-data?action=state');let batches=0;
       while(state.migrationRequired){
         if(++batches>500)throw new Error('Migrasi Cloud lama melewati batas batch pengaman. Silakan ulangi dari Cloud Gallery.');
@@ -258,7 +258,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
         const init=await request('cloud-upload-init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(initPayload)},24000);
         let uploaded=init.existingFileId?{id:init.existingFileId,name:init.fileName,mimeType:init.mimeType,size:total}:null;
         let offset=0,failures=0;
-        const chunkSize=1024*1024; // smaller Netlify payload; Google Drive requires 256 KiB alignment.
+        const chunkSize=2*1024*1024; // Google Drive requires 256 KiB alignment.
         const started=Date.now();
         if(uploaded)progress(d.requestId,'resume',total,total,'Gambar ditemukan di Drive, memulihkan metadata aset...');
         while(!uploaded&&offset<total){
@@ -373,7 +373,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     const auth = params.get('auth');
     const reason = auth === 'failed' ? params.get('reason') : auth;
     const errors = {
-      not_invited:'Gmail belum terdaftar. Pilih akun yang didaftarkan admin RIVIS.',
+      not_registered:'Gmail belum terdaftar. Pilih akun yang didaftarkan admin RIVIS.',
       account_disabled:'Akun RIVIS dinonaktifkan. Hubungi administrator.',
       google_denied:'Login Google dibatalkan atau ditolak.',
       state_missing:'Google tidak mengembalikan parameter state. Mulai ulang dari Connect Google.',
@@ -406,7 +406,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       finally{delete link.dataset.busy;}
     });
     $('logoutBtn').addEventListener('click', disconnect);
-    $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('add',email);$('inviteEmail').value='';status('Akses akun berhasil ditambahkan: '+email,'success');}catch(error){status(error.message,'error');}});
+    $('addUserForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('newUserEmail').value.trim();try{await adminAction('add',email);$('newUserEmail').value='';status('Akses akun berhasil ditambahkan: '+email,'success');}catch(error){status(error.message,'error');}});
     $('adminUsers').addEventListener('click',async event=>{
       const button=event.target.closest('button[data-action]');
       if(!button||button.disabled)return;

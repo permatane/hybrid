@@ -29,27 +29,15 @@ exports.handler=async(event)=>{
    const target=await db.prepare('SELECT role FROM rivis_users WHERE email=?').bind(email).first();
    if(!target)return h.json(404,{error:'Pengguna tidak ditemukan.'});
    if(target.role!=='user')return h.json(409,{error:'Akun admin tidak dapat dihapus.'});
-   // Revoke legacy access in the same D1 transaction so OAuth cannot restore the account.
-   const [,removed]=await db.batch([
-    db.prepare("UPDATE rivis_invitations SET status='revoked',updated_at=? WHERE email=? AND EXISTS (SELECT 1 FROM rivis_users WHERE email=? AND role='user')").bind(now(),email,email),
-    db.prepare("DELETE FROM rivis_users WHERE email=? AND role='user'").bind(email)
-   ]);
+   const removed=await db.prepare("DELETE FROM rivis_users WHERE email=? AND role='user'").bind(email).run();
    if(removed.meta.changes!==1)return h.json(409,{error:'Akun berubah. Muat ulang daftar pengguna.'});
    return h.json(200,{ok:true,action,email});
-  }
-  if(action==='revoke'){
-   const target=await db.prepare('SELECT role FROM rivis_users WHERE email=?').bind(email).first();
-   if(target?.role==='admin')return h.json(409,{error:'Administrator accounts cannot be revoked from this screen.'});
-   // Access is controlled by rivis_users; legacy invitation rows are no longer used.
-   await db.prepare("UPDATE rivis_users SET status='disabled',updated_at=? WHERE email=?").bind(now(),email).run();
-   return h.json(200,{ok:true,action,email,status:'revoked'});
   }
   if(action==='status'){
    const status=body.status==='active'?'active':'disabled';
    const target=await db.prepare('SELECT role FROM rivis_users WHERE email=?').bind(email).first();
    if(!target)return h.json(404,{error:'User not found'});
    if(target.role==='admin'&&status==='disabled')return h.json(409,{error:'Administrator cannot be disabled from this screen.'});
-   // Reactivation is controlled directly by the account status; no invitation is required.
    await db.prepare('UPDATE rivis_users SET status=?,updated_at=? WHERE email=?').bind(status,now(),email).run();
    return h.json(200,{ok:true,action,email,status});
   }

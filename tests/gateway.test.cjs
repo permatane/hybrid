@@ -5,17 +5,17 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const h=require('../netlify/functions/_shared.cjs');
-const start=require('../netlify/functions/auth-start.js').handler;
-const callback=require('../netlify/functions/auth-callback.js').handler;
-const cloudTest=require('../netlify/functions/cloud-test.js').handler;
-const cloudData=require('../netlify/functions/cloud-data.js').handler;
-const cloudDownload=require('../netlify/functions/cloud-download.js').handler;
-const cloudUploadInit=require('../netlify/functions/cloud-upload-init.js').handler;
-const cloudUploadChunk=require('../netlify/functions/cloud-upload-chunk.js').handler;
-const cloudUploadComplete=require('../netlify/functions/cloud-upload-complete.js').handler;
-const cloudThumbnail=require('../netlify/functions/cloud-thumbnail.js').handler;
-const gatewayConfig=require('../netlify/functions/gateway-config.js').handler;
+const h=require('../cloudflare-gateway/handlers/_shared.cjs');
+const start=require('../cloudflare-gateway/handlers/auth-start.cjs').handler;
+const callback=require('../cloudflare-gateway/handlers/auth-callback.cjs').handler;
+const cloudTest=require('../cloudflare-gateway/handlers/cloud-test.cjs').handler;
+const cloudData=require('../cloudflare-gateway/handlers/cloud-data.cjs').handler;
+const cloudDownload=require('../cloudflare-gateway/handlers/cloud-download.cjs').handler;
+const cloudUploadInit=require('../cloudflare-gateway/handlers/cloud-upload-init.cjs').handler;
+const cloudUploadChunk=require('../cloudflare-gateway/handlers/cloud-upload-chunk.cjs').handler;
+const cloudUploadComplete=require('../cloudflare-gateway/handlers/cloud-upload-complete.cjs').handler;
+const cloudThumbnail=require('../cloudflare-gateway/handlers/cloud-thumbnail.cjs').handler;
+const gatewayConfig=require('../cloudflare-gateway/handlers/gateway-config.cjs').handler;
 const root=path.join(__dirname,'..');
 const oldEnv={...process.env};
 function setEnv() {process.env.RIVIS_SESSION_SECRET=crypto.randomBytes(32).toString('base64');process.env.GOOGLE_CLIENT_ID='test.apps.googleusercontent.com';process.env.GOOGLE_CLIENT_SECRET='client_secret_test';process.env.RIVIS_DRIVE_FOLDER_ID='folder12345';process.env.RIVIS_SPREADSHEET_ID='sheet12345';delete process.env.RIVIS_BASE_URL;}
@@ -35,7 +35,7 @@ function sheetHeaderResponse(url) {
   return {ok:true,status:200,json:async()=>({values:[expectedHeaders[tab]||[]]})};
 }
 
-function freshCloudData(){delete require.cache[require.resolve('../netlify/functions/cloud-data.js')];return require('../netlify/functions/cloud-data.js').handler;}
+function freshCloudData(){delete require.cache[require.resolve('../cloudflare-gateway/handlers/cloud-data.cjs')];return require('../cloudflare-gateway/handlers/cloud-data.cjs').handler;}
 function driveJsonMock(options={}){
  const files=new Map();let seq=0;
  const response=(body,status=200,etag='"rev-1"')=>({ok:status>=200&&status<300,status,headers:{get:key=>key.toLowerCase()==='etag'?etag:null},text:async()=>typeof body==='string'?body:JSON.stringify(body),json:async()=>typeof body==='string'?JSON.parse(body):body});
@@ -104,7 +104,7 @@ test('OAuth start uses stable redirect URI, offline flow, and state cookie',asyn
   assert.equal(response.statusCode,302);
   const login=new URL(response.headers.Location);
   assert.equal(login.origin,'https://accounts.google.com');
-  assert.equal(login.searchParams.get('redirect_uri'),'https://vectorichqc2026.netlify.app/rivis-cloud/callback');
+  assert.equal(login.searchParams.get('redirect_uri'),'https://rivis-cloud.pages.dev/rivis-cloud/callback');
   assert.equal(login.searchParams.get('access_type'),'offline');
   assert.equal(login.searchParams.get('scope'),h.DRIVE_SCOPE);
   const cookie=getCookie(response,h.COOKIE_STATE);
@@ -161,7 +161,7 @@ test('Cloud data saves an idea and catalog as separate Drive JSON files, then li
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'idea_12345678',conceptName:'Test Concept',simplePrompt:'clean vector',finalGenerationPrompt:'flat vector illustration'},prompts:[{promptId:'prompt_1',simplePrompt:'clean vector',finalPrompt:'flat vector illustration'}]})});
   assert.equal(saved.statusCode,200,saved.body);const saveBody=JSON.parse(saved.body);assert.equal(saveBody.storageMode,'drive-json');assert.equal(saveBody.result.idea,'created');assert.equal(saveBody.result.prompts,1);
   const names=[...mock.files.values()].map(x=>x.name);assert.ok(names.includes('RIVIS_CLOUD_CATALOG.json'));assert.ok(names.includes('RIVIS_IDEA_idea_12345678.json'));
@@ -175,7 +175,7 @@ test('Cloud data migrates legacy Sheets records into per-idea JSON documents in 
  legacyIdea[0]='idea_legacy123';legacyIdea[1]='RV-LEGACY';legacyIdea[2]='Legacy Cloud Idea';legacyIdea[13]='Saved';legacyIdea[14]='2026-11-19T00:00:00.000Z';legacyIdea[15]='2026-11-19T00:00:00.000Z';legacyIdea[20]=JSON.stringify({ideaId:'idea_legacy123',conceptName:'Legacy Cloud Idea',simplePrompt:'legacy prompt'});
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock({legacy:true,legacyIdea});global.fetch=mock.fetch;
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const first=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}});assert.equal(JSON.parse(first.body).migrationRequired,true);
   const migration=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'migrate',limit:8})});const state=JSON.parse(migration.body).migration;assert.equal(migration.statusCode,200);assert.equal(state.done,true);assert.equal(state.migrated,1);
   const listed=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}});const data=JSON.parse(listed.body);assert.equal(data.ideas.length,1);assert.equal(data.ideas[0].ideaId,'idea_legacy123');
@@ -187,7 +187,7 @@ test('Cloud data delete trashes the image but permanently removes its JSON and c
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   mock.files.set('drive_asset_123',{id:'drive_asset_123',name:'asset_keep_original.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_delete123 · generated'});
   await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'idea_delete123',conceptName:'Delete Fixture'},assets:[{assetId:'asset_keep',ideaId:'idea_delete123',driveFileId:'drive_asset_123',assetType:'generated'}]})});
   const deleted=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId:'idea_delete123'})});assert.equal(deleted.statusCode,200,deleted.body);
@@ -206,7 +206,7 @@ test('Cloud data stores series prompts, groups, and scene items inside one JSON 
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const res=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'series_12345678',conceptName:'Test Series',productionType:'series',seriesLength:2,seriesScenes:[{sceneId:'scene_1',sceneTitle:'Arrival'},{sceneId:'scene_2',sceneTitle:'Departure'}]},prompts:[{promptId:'p1',simplePrompt:'scene 1'},{promptId:'p2',simplePrompt:'scene 2'}],assets:[{assetId:'a1',sceneId:'scene_1',assetType:'generated',isActive:'true',driveFileId:'drive_scene_1',width:2048,height:2048},{assetId:'a2',sceneId:'scene_2',assetType:'generated',isActive:'true',driveFileId:'drive_scene_2',width:2048,height:2048}],groups:[{groupId:'g1',groupTitle:'Series'}],groupItems:[{itemId:'i1',groupId:'g1',sceneTitle:'Arrival'}]})});
   assert.equal(res.statusCode,200,res.body);const doc=[...mock.files.values()].find(x=>x.name==='RIVIS_IDEA_series_12345678.json').doc;
   assert.equal(doc.prompts.length,2);assert.equal(doc.groups.length,1);assert.equal(doc.groupItems.length,1);
@@ -232,18 +232,18 @@ test('Cloud download streams large assets as authenticated byte ranges',async()=
     return {ok:true,status:206,headers:{get:name=>name==='content-range'?'bytes 0-6/1500000':name==='content-type'?'image/png':null},arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)};
   };
   try{
-    const res=await cloudDownload({httpMethod:'GET',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},queryStringParameters:{fileId:'file12345',start:'0',chunkSize:'1048576'}});
+    const res=await cloudDownload({httpMethod:'GET',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},queryStringParameters:{fileId:'file12345',start:'0',chunkSize:'1048576'}});
     assert.equal(res.statusCode,200,res.body);const body=JSON.parse(res.body);assert.equal(body.mimeType,'image/png');assert.equal(body.totalBytes,1500000);assert.equal(body.done,false);assert.ok(body.base64);assert.equal(mediaCalls,1);
   }finally{global.fetch=originalFetch;process.env={...oldEnv};}
 });
 
-test('Cloud upload init creates a Google Drive resumable session without transferring image bytes through Netlify',async()=>{
+test('Cloud upload init creates a Google Drive resumable session without transferring image bytes through the Gateway',async()=>{
   setEnv();
   const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000});
   const originalFetch=global.fetch;let captured;
   global.fetch=async(url,opts={})=>{captured={url:String(url),opts};return {ok:true,status:200,headers:{get:name=>name.toLowerCase()==='location'?'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume123':null}};};
   try{
-    const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'asset_12345678',assetType:'generated',fileName:'large.png',mimeType:'image/png',size:12500000,width:4096,height:4096})});
+    const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'asset_12345678',assetType:'generated',fileName:'large.png',mimeType:'image/png',size:12500000,width:4096,height:4096})});
     assert.equal(res.statusCode,200,res.body);const body=JSON.parse(res.body);assert.equal(body.size,12500000);assert.match(body.uploadUrl,/upload_id=resume123/);assert.equal(captured.opts.headers['X-Upload-Content-Length'],'12500000');assert.equal(captured.opts.headers.Authorization,'Bearer token_test');
   }finally{global.fetch=originalFetch;process.env={...oldEnv};}
 });
@@ -260,7 +260,7 @@ test('Cloud upload init accepts SVG reference assets but rejects SVG generated a
     return{ok:true,status:200,headers:{get:name=>name.toLowerCase()==='location'?'https://www.googleapis.com/upload/drive/v3/files?upload_id=svg_resume123':null}};
   };
   try{
-    const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+    const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
     const accepted=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_12345678',assetId:'asset_svg123456',assetType:'reference',fileName:'reference.svg',mimeType:'image/svg+xml',size:2048})});
     assert.equal(accepted.statusCode,200,accepted.body);assert.equal(JSON.parse(accepted.body).mimeType,'image/svg+xml');
     const rejected=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_12345678',assetId:'asset_svg123457',assetType:'generated',fileName:'generated.svg',mimeType:'image/svg+xml',size:2048})});
@@ -274,7 +274,7 @@ test('Cloud upload completion verifies Drive asset and returns metadata without 
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch;let calls=0;
  global.fetch=async(url,opts={})=>{calls++;assert.equal(opts.headers.Authorization,'Bearer token_test');assert.ok(String(url).includes('/drive/v3/files/file12345?fields='));return{ok:true,status:200,json:async()=>({id:'file12345',name:'asset_cover.png',mimeType:'image/png',size:'12500000',parents:['folder12345'],webViewLink:'https://drive.google.com/file/d/file12345/view'})};};
  try{
-  const res=await cloudUploadComplete({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'asset_12345678',driveFileId:'file12345',assetType:'generated',mimeType:'image/png',size:12500000,width:4096,height:4096})});
+  const res=await cloudUploadComplete({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'asset_12345678',driveFileId:'file12345',assetType:'generated',mimeType:'image/png',size:12500000,width:4096,height:4096})});
   const body=JSON.parse(res.body);assert.equal(res.statusCode,200,res.body);assert.equal(body.storageMode,'drive-json');assert.equal(body.asset.fileSizeBytes,12500000);assert.equal(body.asset.driveFileId,'file12345');assert.equal(calls,1);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
@@ -284,7 +284,7 @@ test('Cloud upload completion accepts SVG reference metadata without spreadsheet
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch;
  global.fetch=async()=>({ok:true,status:200,json:async()=>({id:'file_svg123',name:'reference.svg',mimeType:'image/svg+xml',size:'2048',parents:['folder12345']})});
  try{
-  const res=await cloudUploadComplete({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'asset_svg123456',driveFileId:'file_svg123',assetType:'reference',mimeType:'image/svg+xml',size:2048,fileName:'reference.svg'})});
+  const res=await cloudUploadComplete({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'asset_svg123456',driveFileId:'file_svg123',assetType:'reference',mimeType:'image/svg+xml',size:2048,fileName:'reference.svg'})});
   const asset=JSON.parse(res.body).asset;assert.equal(res.statusCode,200);assert.equal(asset.mimeType,'image/svg+xml');assert.equal(asset.format,'svg');assert.equal(asset.assetType,'reference');
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
@@ -304,7 +304,7 @@ test('Cloud upload chunk proxies binary data to the Google Drive resumable sessi
       isBase64Encoded:true,
       headers:{
         cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),
-        origin:'https://vectorichqc2026.netlify.app',
+        origin:'https://rivis-cloud.pages.dev',
         'x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=resume123',
         'x-rivis-mime-type':'image/png',
         'content-range':'bytes 0-3/4'
@@ -327,7 +327,7 @@ test('Cloud upload chunk proxies SVG reference bytes with image/svg+xml content 
   const bytes=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   global.fetch=async(url,opts={})=>{captured={url:String(url),opts};return{ok:true,status:201,headers:{get:()=>null},text:async()=>JSON.stringify({id:'file_svg123',name:'reference.svg',mimeType:'image/svg+xml',size:String(bytes.length)})};};
   try{
-    const res=await cloudUploadChunk({httpMethod:'PUT',isBase64Encoded:true,headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app','x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=svg_resume123','x-rivis-mime-type':'image/svg+xml','content-range':`bytes 0-${bytes.length-1}/${bytes.length}`},body:bytes.toString('base64')});
+    const res=await cloudUploadChunk({httpMethod:'PUT',isBase64Encoded:true,headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev','x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=svg_resume123','x-rivis-mime-type':'image/svg+xml','content-range':`bytes 0-${bytes.length-1}/${bytes.length}`},body:bytes.toString('base64')});
     assert.equal(res.statusCode,200,res.body);assert.equal(JSON.parse(res.body).file.mimeType,'image/svg+xml');assert.equal(captured.opts.headers['Content-Type'],'image/svg+xml');assert.deepEqual(captured.opts.body,bytes);
   }finally{global.fetch=originalFetch;process.env={...oldEnv};}
 });
@@ -341,7 +341,7 @@ test('Cloud upload chunk treats Google Drive 308 Resume Incomplete as a successf
     const bytes=Buffer.alloc(256*1024,7);
     const res=await cloudUploadChunk({
       httpMethod:'PUT',isBase64Encoded:true,
-      headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app',
+      headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev',
         'x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume123',
         'x-rivis-mime-type':'image/png','content-range':'bytes 0-262143/524288'},
       body:bytes.toString('base64')
@@ -356,7 +356,7 @@ test('Cloud upload chunk rejects non-Google upload URLs before making an outboun
   const originalFetch=global.fetch;let called=false;global.fetch=async()=>{called=true;throw new Error('should not fetch');};
   try{
     const res=await cloudUploadChunk({httpMethod:'PUT',isBase64Encoded:true,headers:{
-      cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app',
+      cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev',
       'x-rivis-upload-url':'https://evil.example/upload?upload_id=abc','x-rivis-mime-type':'image/png','content-range':'bytes 0-2/3'
     },body:Buffer.from([1,2,3]).toString('base64')});
     assert.equal(res.statusCode,400);assert.equal(called,false);
@@ -374,7 +374,7 @@ test('Cloud thumbnail endpoint returns a compact private Drive preview',async()=
     return {ok:true,status:200,headers:{get:()=> 'image/jpeg'},arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)};
   };
   try{
-    const res=await cloudThumbnail({httpMethod:'GET',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},queryStringParameters:{fileId:'file12345'}});
+    const res=await cloudThumbnail({httpMethod:'GET',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},queryStringParameters:{fileId:'file12345'}});
     assert.equal(res.statusCode,200,res.body);const body=JSON.parse(res.body);assert.equal(body.mimeType,'image/jpeg');assert.ok(body.base64);
   }finally{global.fetch=originalFetch;process.env={...oldEnv};}
 });
@@ -391,7 +391,7 @@ test('Cloud thumbnail falls back to a bounded original SVG preview when Drive ha
     mediaCalled=true;return{ok:true,status:200,arrayBuffer:async()=>svg.buffer.slice(svg.byteOffset,svg.byteOffset+svg.byteLength)};
   };
   try{
-    const res=await cloudThumbnail({httpMethod:'GET',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},queryStringParameters:{fileId:'file_svg123'}});
+    const res=await cloudThumbnail({httpMethod:'GET',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},queryStringParameters:{fileId:'file_svg123'}});
     assert.equal(res.statusCode,200,res.body);const body=JSON.parse(res.body);assert.equal(body.mimeType,'image/svg+xml');assert.equal(Buffer.from(body.base64,'base64').toString(),svg.toString());assert.equal(mediaCalled,true);
   }finally{global.fetch=originalFetch;process.env={...oldEnv};}
 });
@@ -419,7 +419,7 @@ test('Resumable status query returns authoritative accepted byte offset (Google 
  const orig=global.fetch;let captured;
  global.fetch=async(url,opts)=>{captured={url:String(url),opts};return{ok:false,status:308,headers:{get:n=>n.toLowerCase()==='range'?'bytes=0-1048575':null},text:async()=>''};};
  try{
-  const res=await cloudUploadChunk({httpMethod:'PUT',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app','x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume123','x-rivis-mime-type':'image/png','x-rivis-query-status':'1','x-rivis-total-bytes':'4194304'}});
+  const res=await cloudUploadChunk({httpMethod:'PUT',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev','x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume123','x-rivis-mime-type':'image/png','x-rivis-query-status':'1','x-rivis-total-bytes':'4194304'}});
   assert.equal(res.statusCode,200,res.body);
   const body=JSON.parse(res.body);assert.equal(body.nextStart,1048576);assert.equal(body.resumed,true);assert.equal(body.done,false);
   assert.equal(captured.opts.headers['Content-Range'],'bytes */4194304');assert.equal(captured.opts.body.length,0);
@@ -431,7 +431,7 @@ test('Drive status query signals completed file and does not restart upload',asy
  const orig=global.fetch;
  global.fetch=async()=>({ok:true,status:200,headers:{get:()=>null},text:async()=>JSON.stringify({id:'file12345',name:'cover.png',mimeType:'image/png',size:'2000'})});
  try{
-  const res=await cloudUploadChunk({httpMethod:'PUT',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app','x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume123','x-rivis-mime-type':'image/png','x-rivis-query-status':'1','x-rivis-total-bytes':'2000'}});
+  const res=await cloudUploadChunk({httpMethod:'PUT',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev','x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume123','x-rivis-mime-type':'image/png','x-rivis-query-status':'1','x-rivis-total-bytes':'2000'}});
   const body=JSON.parse(res.body);assert.equal(body.done,true);assert.equal(body.file.id,'file12345');assert.equal(body.nextStart,2000);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
@@ -441,7 +441,7 @@ test('Drive upload chunk error reports timeout rather than hanging until RIVIS 1
  const orig=global.fetch;
  global.fetch=async()=>{const e=new Error('network canceled');e.name='AbortError';throw e;};
  try{
-  const res=await cloudUploadChunk({httpMethod:'PUT',isBase64Encoded:true,headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app','x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume123','x-rivis-mime-type':'image/png','content-range':'bytes 0-3/4'},body:Buffer.from('abcd').toString('base64')});
+  const res=await cloudUploadChunk({httpMethod:'PUT',isBase64Encoded:true,headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev','x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume123','x-rivis-mime-type':'image/png','content-range':'bytes 0-3/4'},body:Buffer.from('abcd').toString('base64')});
   assert.equal(res.statusCode,504,res.body);assert.match(JSON.parse(res.body).error,/timed out/i);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
@@ -455,7 +455,7 @@ test('Re-running a failed indexed upload finds existing Google Drive file and pr
   return{ok:true,status:200,json:async()=>({files:[{id:'file12345',name:'as_stable123_my-cover.png',mimeType:'image/png',size:'4096',parents:['folder12345']}]})};
  };
  try{
-  const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'as_stable123',assetType:'generated',fileName:'my-cover.png',mimeType:'image/png',size:4096})});
+  const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'as_stable123',assetType:'generated',fileName:'my-cover.png',mimeType:'image/png',size:4096})});
   assert.equal(res.statusCode,200,res.body);const body=JSON.parse(res.body);
   assert.equal(body.existingFileId,'file12345');assert.equal(body.recovered,true);assert.equal(calls,1);
  }finally{global.fetch=orig;process.env={...oldEnv};}
@@ -463,7 +463,7 @@ test('Re-running a failed indexed upload finds existing Google Drive file and pr
 
 test('Gateway image upload has progress telemetry, bounded chunk requests, and resume support',()=>{
  const js=fs.readFileSync(path.join(root,'public/rivis-cloud/gateway.js'),'utf8');
- assert.match(js,/const chunkSize=1024\*1024/);
+ assert.match(js,/const chunkSize=2\*1024\*1024/);
  assert.match(js,/RIVIS_CLOUD_PROGRESS/);
  assert.match(js,/queryUploadStatus/);
  assert.match(js,/index-retry/);
@@ -475,15 +475,15 @@ test('Browser Gateway upload end-to-end recovers interrupted chunk, advances pro
  const vm=require('node:vm');const source=fs.readFileSync(path.join(root,'public/rivis-cloud/gateway.js'),'utf8');
  const channel='a'.repeat(48),messages=[],listeners={},storage=new Map(),calls={chunks:[],status:0,index:0};
  let accepted=0,failOnce=true;
- const origin='https://vectorichqc2026.netlify.app';
+ const origin='https://rivis-cloud.pages.dev';
  const opener={postMessage(message){messages.push(message);}};
  const fakeElement=()=>({dataset:{},style:{},hidden:false,disabled:false,textContent:'',value:'',lastElementChild:{textContent:''},addEventListener(){}});
  const elements=new Map();
  const document={getElementById:id=>{if(!elements.has(id))elements.set(id,fakeElement());return elements.get(id);}};
  const json=(data,status=200)=>({ok:status<400,status,text:async()=>JSON.stringify(data)});
- const testBlob=new Blob([Buffer.alloc(2*1024*1024+111,7)],{type:'image/jpeg'});
+ const testBlob=new Blob([Buffer.alloc(4*1024*1024+111,7)],{type:'image/jpeg'});
  const fetchMock=async(url,options={})=>{
-  const path=String(url).split('/.netlify/functions/')[1]||'';
+  const path=String(url).split('/api/')[1]||'';
   if(path==='gateway-config')return json({gatewayVersion:'1.3.8',storageConfigured:true,storageMode:'drive-json'});
   if(path==='session')return json({connected:true});
   if(path==='cloud-test')return json({ok:true,storageMode:'drive-json',legacyMigrationAvailable:false,folder:{name:'RIVIS'}});
@@ -499,7 +499,7 @@ test('Browser Gateway upload end-to-end recovers interrupted chunk, advances pro
    const range=options.headers['Content-Range'];calls.chunks.push(range);
    const match=range.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
    assert.ok(match);const start=Number(match[1]),end=Number(match[2]),total=Number(match[3]);
-   assert.equal(start,accepted);assert.ok(end-start+1<=1024*1024);
+   assert.equal(start,accepted);assert.ok(end-start+1<=2*1024*1024);
    assert.equal(options.body.size,end-start+1);
    accepted=end+1;
    if(failOnce){failOnce=false;throw new Error('simulated disconnect after Google Drive accepted bytes');}
@@ -532,10 +532,10 @@ test('Browser Gateway upload end-to-end recovers interrupted chunk, advances pro
 });
 
 
-test('Mobile upload: Gateway requests 1 MiB remote Blob chunks rather than receiving entire image via postMessage',async()=>{
+test('Mobile upload: Gateway requests 2 MiB remote Blob chunks rather than receiving entire image via postMessage',async()=>{
  const vm=require('node:vm');const source=fs.readFileSync(path.join(root,'public/rivis-cloud/gateway.js'),'utf8');
  const channel='b'.repeat(48), messages=[], listeners={}, storage=new Map(), fetched=[];
- const origin='https://vectorichqc2026.netlify.app';
+ const origin='https://rivis-cloud.pages.dev';
  const testBlob=new Blob([Buffer.alloc(3*1024*1024+11,3)],{type:'image/jpeg'});
  const json=(data,status=200)=>({ok:status<400,status,text:async()=>JSON.stringify(data)});
  const elem=()=>({dataset:{},hidden:false,disabled:false,textContent:'',lastElementChild:{textContent:''},addEventListener(){}});
@@ -544,7 +544,7 @@ test('Mobile upload: Gateway requests 1 MiB remote Blob chunks rather than recei
  const opener={postMessage(message){
    messages.push(message);
    if(message.type!=='RIVIS_CLOUD_BLOB_REQUEST')return;
-   assert.ok(message.end-message.start<=1024*1024,'window bridge chunk too large');
+   assert.ok(message.end-message.start<=2*1024*1024,'window bridge chunk too large');
    setImmediate(async()=>{
     const buffer=await testBlob.slice(message.start,message.end).arrayBuffer();
     bytesTransferred+=buffer.byteLength;
@@ -553,7 +553,7 @@ test('Mobile upload: Gateway requests 1 MiB remote Blob chunks rather than recei
  }};
  let accepted=0,requests=0;
  const fetchMock=async(url,options={})=>{
-   const api=String(url).split('/.netlify/functions/')[1]||'';
+   const api=String(url).split('/api/')[1]||'';
    if(api==='gateway-config')return json({gatewayVersion:'1.3.8',storageConfigured:true,storageMode:'drive-json'});
    if(api==='session')return json({connected:true});
    if(api==='cloud-test')return json({ok:true,storageMode:'drive-json',legacyMigrationAvailable:false,folder:{name:'RIVIS'}});
@@ -583,10 +583,10 @@ test('Mobile upload: Gateway requests 1 MiB remote Blob chunks rather than recei
  assert.ok(result,'Gateway did not complete streamed upload');
  assert.equal(result.ok,true,JSON.stringify(result));
  assert.equal(result.result.asset.driveFileId,'file_test_stream123');
- assert.equal(requests,4);assert.equal(bytesTransferred,testBlob.size);
+ assert.equal(requests,2);assert.equal(bytesTransferred,testBlob.size);
  assert.ok(messages.some(m=>m.type==='RIVIS_CLOUD_PROGRESS'&&m.stage==='init'));
  assert.ok(messages.some(m=>m.type==='RIVIS_CLOUD_PROGRESS'&&m.stage==='done'));
- assert.ok(messages.filter(m=>m.type==='RIVIS_CLOUD_BLOB_REQUEST').every(m=>m.end-m.start<=1024*1024));
+ assert.ok(messages.filter(m=>m.type==='RIVIS_CLOUD_BLOB_REQUEST').every(m=>m.end-m.start<=2*1024*1024));
 });
 
 
@@ -602,7 +602,7 @@ test('RIVIS source bridge accepts numeric chunk IDs and rejects invalid IDs and 
  const popup={closed:false,postMessage(message){messages.push(message);}};
  const handle=vm.runInNewContext('(function(d){'+source.slice(start,end)+'})',{
   cloudPending:pending,gatewayPopup:popup,gatewayChannel:'test-channel',
-  GATEWAY_ORIGIN:'https://vectorichqc2026.netlify.app'
+  GATEWAY_ORIGIN:'https://rivis-cloud.pages.dev'
  },{timeout:3000});
  const ask=async(chunkId,start,end)=>{
   const before=messages.length;
@@ -628,7 +628,7 @@ test('Cloud Gallery removes its JSON but moves original Drive image to Trash',as
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   mock.files.set('driveFile123',{id:'driveFile123',name:'as_demo_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_delete_test · generated'});
   await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'idea_delete_test',conceptName:'Delete Fixture'},assets:[{assetId:'as_demo',ideaId:'idea_delete_test',driveFileId:'driveFile123',assetType:'generated'}]})});
   const deleting=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId:'idea_delete_test'})});
@@ -777,7 +777,7 @@ test('Gallery removal: Series images and SVG reference moved concurrently to Dri
   return mock.fetch(url,options);
  };
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId,productionType:'series',seriesScenes:[{sceneId:'scene_0'},{sceneId:'scene_1'},{sceneId:'scene_2'}]},assets})});
   assert.equal(saved.statusCode,200,saved.body);
   const result=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId})});
@@ -795,7 +795,7 @@ test('Permanent delete protects an asset shared by another Gallery card',async()
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
  const session=h.seal({access_token:'test-token',refresh_token:'refresh-token',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const id='shared_file_123',assetId='shared_asset_123';
   mock.files.set(id,{id,name:assetId+'_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_share_a · generated'});
   for(const ideaId of ['idea_share_a','idea_share_b']){
@@ -815,7 +815,7 @@ test('Permanent delete never removes a Drive asset outside the configured folder
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
  const session=h.seal({access_token:'test-token',refresh_token:'refresh-token',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const ideaId='idea_external_1',id='external_file_123';
   mock.files.set(id,{id,name:'personal_photo.png',mimeType:'image/png',parents:['private_folder'],description:'Personal photo'});
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId},assets:[{assetId:'external_asset',assetType:'generated',driveFileId:id,ideaId}]})});
@@ -839,7 +839,7 @@ test('Permanent delete retains its JSON and catalog entry after Drive delete fai
   return mock.fetch(url,opts);
  };
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId},assets:[{assetId:'retry_asset',assetType:'generated',driveFileId:id,ideaId}]})});
   assert.equal(saved.statusCode,200,saved.body);
   const first=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId})});
@@ -862,7 +862,7 @@ test('Google Drive Trash cleanup is safe to retry when an image is already trash
  mock.files.set(fileId,{id:fileId,name:'asset_trash_photo.png',mimeType:'image/png',parents:['folder12345'],
   description:'RIVIS Cloud Asset · Idea '+ideaId+' · generated',trashed:true});
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId},assets:[{assetId:'asset_trash',ideaId,assetType:'generated',driveFileId:fileId}]})});
   assert.equal(saved.statusCode,200,saved.body);
   const response=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId})});
@@ -880,7 +880,7 @@ test('Cloud archive remains reversible and preserves Google Drive files',async()
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
  const session=h.seal({access_token:'test-token',refresh_token:'refresh-token',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
  try{
-  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'};
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const ideaId='idea_archive_1';
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId}})});
   assert.equal(saved.statusCode,200,saved.body);
@@ -1342,7 +1342,7 @@ test('Reference watermarks are ignored during reference analysis and excluded fr
 test('Admin account API denies ordinary users before touching the D1 directory',async()=>{
  setEnv();
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000,email:'member@gmail.com',role:'user'});
- const adminUsers=require('../netlify/functions/admin-users.js').handler;
+ const adminUsers=require('../cloudflare-gateway/handlers/admin-users.cjs').handler;
  const res=await adminUsers({httpMethod:'GET',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session)}});
  assert.equal(res.statusCode,403);
  assert.equal(JSON.parse(res.body).error,'admin_required');
@@ -1351,16 +1351,16 @@ test('Admin account API denies ordinary users before touching the D1 directory',
 test('Cloud JSON migration is blocked for a non-admin account',async()=>{
  setEnv();
  const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000,email:'member@gmail.com',user:{email:'member@gmail.com',role:'user',drive_folder_id:'userfolder123'}});
- const res=await cloudData({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://vectorichqc2026.netlify.app'},body:JSON.stringify({action:'migrate',limit:1})});
+ const res=await cloudData({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({action:'migrate',limit:1})});
  assert.equal(res.statusCode,502);
  assert.match(JSON.parse(res.body).error,/administrator account only/i);
  process.env={...oldEnv};
 });
 
-test('RIVIS UI access gate is enabled only by invitation-only Gateway mode',()=>{
+test('RIVIS UI access gate is enabled only by admin-managed Gateway mode',()=>{
  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  assert.match(support,/checkRivisMultiUserMode/);
  assert.match(support,/config\.multiUserEnabled===true/);
  assert.match(support,/gatewayVerified\)\{accessGate\.hidden=true/);
- assert.match(support,/Hanya Gmail yang diundang administrator/);
+ assert.match(support,/Hanya Gmail yang didaftarkan admin/);
 });
