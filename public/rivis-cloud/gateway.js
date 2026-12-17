@@ -60,7 +60,7 @@
     if(currentUser?.role!=='admin')return;
     const box=$('adminUsers');
     try{
-      const data=await request('admin-users'),users=data.users||[],invitations=data.invitations||[];
+      const data=await request('admin-users'),users=data.users||[];
       const roleActions=data.superAdmin===true;
       const userHtml=users.length?users.map(user=>{
         const seen=user.last_seen_at?new Date(user.last_seen_at):null;
@@ -71,11 +71,10 @@
         <div><strong>${escapeHtml(user.email)}</strong><small>${escapeHtml(user.name||'')} · ${escapeHtml(user.role)} · Akun ${escapeHtml(user.status)} · <span>${presence}</span> · Terakhir aktif: ${escapeHtml(activity)}</small></div>
         <div class="admin-actions">
 ${roleActions?`          <button class="button" data-action="role" data-email="${escapeHtml(user.email)}" data-role="${user.role==='admin'?'user':'admin'}">${user.role==='admin'?'Jadikan user':'Jadikan admin'}</button>`:''}
-          ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut undangan</button>`:''}
+          ${user.role!=='admin'?`<button class="button" data-action="status" data-email="${escapeHtml(user.email)}" data-status="${user.status==='active'?'disabled':'active'}">${user.status==='active'?'Nonaktifkan':'Aktifkan'}</button><button class="button" data-action="revoke" data-email="${escapeHtml(user.email)}">Cabut akses</button>`:''}
         </div></div>`;
       }).join(''):'Belum ada akun pengguna.';
-      const inviteHtml=invitations.filter(item=>item.status==='invited').map(item=>`<div class="admin-user"><div><strong>${escapeHtml(item.email)}</strong><small>Undangan menunggu login · oleh ${escapeHtml(item.invited_by)}</small></div><div class="admin-actions"><button class="button" data-action="revoke" data-email="${escapeHtml(item.email)}">Batalkan</button></div></div>`).join('');
-      box.innerHTML='<h3>Akun terdaftar</h3>'+userHtml+'<h3>Undangan menunggu</h3>'+(inviteHtml||'<small>Tidak ada undangan tertunda.</small>');
+      box.innerHTML='<h3>Daftar akun</h3>'+userHtml;
     }catch(error){box.textContent=error.message;}
   }
   async function adminAction(action,email,extra={}){
@@ -97,7 +96,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     $('logoutBtn').hidden = !signedIn;
     $('storageState').textContent = config?.storageConfigured ? 'Siap · otomatis' : 'Belum dikonfigurasi';
     $('storageState').dataset.state = config?.storageConfigured ? 'success' : 'error';
-    $('folderState').textContent = storageInfo?.folder?.name || (config?.storageConfigured ? 'Folder RIVIS sudah ditetapkan di Netlify' : 'Folder belum ditetapkan');
+    $('folderState').textContent = storageInfo?.folder?.name || (config?.storageConfigured ? 'Folder RIVIS sudah ditetapkan di Cloudflare' : 'Folder belum ditetapkan');
     
     $('logoutBtn').disabled = !signedIn;
     $('adminCard').hidden = currentUser?.role !== 'admin';
@@ -110,7 +109,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
       try {response=await fetch(API+path,{...options,credentials:'same-origin',cache:'no-store',signal:controller.signal});}
       catch(error){
         if(error?.name==='AbortError')throw new Error(path+': koneksi tidak merespons dalam '+Math.ceil(timeoutMs/1000)+' detik.');
-        throw new Error(path+': '+(error?.message||'Koneksi ke Netlify gagal.'));
+        throw new Error(path+': '+(error?.message||'Koneksi ke Cloudflare gagal.'));
       }
       const raw=await response.text();
       let body={};try{body=raw?JSON.parse(raw):{};}catch(_){body={raw:raw.slice(0,500)};}
@@ -139,7 +138,7 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
         });
       }catch(error){
         if(error?.name==='AbortError')throw new Error('Upload chunk '+Math.floor(start/1048576+1)+' timeout setelah '+Math.ceil(timeoutMs/1000)+' detik.');
-        throw new Error('Upload chunk ke Netlify gagal: '+(error?.message||'network error'));
+        throw new Error('Upload chunk ke Gateway gagal: '+(error?.message||'network error'));
       }
       const raw=await response.text();let body={};
       try{body=raw?JSON.parse(raw):{};}catch(_){body={};}
@@ -372,12 +371,12 @@ ${roleActions?`          <button class="button" data-action="role" data-email="$
     $('oauthRedirect').textContent = location.origin + '/rivis-cloud/callback';
     const auth = params.get('auth');
     if (auth === 'failed') message('Login belum berhasil. Periksa konfigurasi Google OAuth dan coba lagi.');
-    if (auth === 'not_invited') message('Akses ditolak. Gmail ini belum diundang oleh administrator RIVIS.');
+    if (auth === 'not_invited') message('Akses ditolak. Gmail ini belum didaftarkan oleh administrator RIVIS.');
     if (auth === 'account_disabled') message('Akun RIVIS ini sedang dinonaktifkan. Hubungi administrator.');
     if (auth === 'connected') message('Login Google berhasil. RIVIS sedang menyiapkan Google Drive pribadi Anda.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
     $('logoutBtn').addEventListener('click', disconnect);
-    $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('invite',email);$('inviteEmail').value='';status('Undangan disimpan untuk '+email,'success');}catch(error){status(error.message,'error');}});
+    $('inviteForm').addEventListener('submit',async event=>{event.preventDefault();const email=$('inviteEmail').value.trim();try{await adminAction('add',email);$('inviteEmail').value='';status('Akses akun berhasil ditambahkan: '+email,'success');}catch(error){status(error.message,'error');}});
     $('adminUsers').addEventListener('click',async event=>{const button=event.target.closest('button[data-action]');if(!button)return;try{await adminAction(button.dataset.action,button.dataset.email,{role:button.dataset.role,status:button.dataset.status});status('Pengaturan akun diperbarui.','success');}catch(error){status(error.message,'error');}});
     try {
       const [cfg, session] = await Promise.all([request('gateway-config'), request('session')]);

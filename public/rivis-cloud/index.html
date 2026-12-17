@@ -7,15 +7,15 @@
   <title>RIVIS Cloud Gateway</title>
   <meta name="description" content="Koneksi aman Google Drive JSON untuk Rich Vector Idea Studio.">
   <link rel="stylesheet" href="./gateway.css">
-  <script src="./gateway.js?v=1.5.1" defer></script>
+  <script src="./gateway.js?v=1.5.2" defer></script>
 </head>
 <body>
   <main class="shell">
-    <header class="header"><div class="brand-mark" aria-hidden="true">R</div><div><p class="eyebrow">RICH VECTOR IDEA STUDIO</p><h1>Cloud Gateway <small>v1.5.1</small></h1><p class="subtitle">Satu koneksi untuk Cloud Gallery dan Google Drive JSON</p></div></header>
+    <header class="header"><div class="brand-mark" aria-hidden="true">R</div><div><p class="eyebrow">RICH VECTOR IDEA STUDIO</p><h1>Cloud Gateway <small>v1.5.2</small></h1><p class="subtitle">Satu koneksi untuk Cloud Gallery dan Google Drive JSON</p></div></header>
     <div class="status" id="connectionStatus" role="status" aria-live="polite"><span class="dot"></span><span>Memeriksa koneksi...</span></div>
     <div id="authMessage" class="notice" hidden></div>
     <section class="card">
-      <div class="section-head"><span class="step">1</span><div><h2>Hubungkan akun Google</h2><p>Login menggunakan Gmail yang telah diundang admin. RIVIS membuat folder penyimpanan pribadi pada Google Drive akun Anda.</p></div></div>
+      <div class="section-head"><span class="step">1</span><div><h2>Hubungkan akun Google</h2><p>Login menggunakan Gmail yang telah didaftarkan admin. RIVIS membuat folder penyimpanan pribadi pada Google Drive akun Anda.</p></div></div>
       <div class="actions"><a id="loginBtn" class="button primary" href="/.netlify/functions/auth-start">Connect Google</a><button id="logoutBtn" class="button" type="button" hidden>Disconnect</button></div>
       <p class="hint">Anda tidak perlu memilih folder atau menekan Test Connection. Cukup login satu kali.</p>
     </section>
@@ -26,9 +26,9 @@
       <p class="hint">Data Cloud Gallery lama akan dimigrasikan satu kali ke JSON di Google Drive. Setelah migrasi selesai, seluruh operasi Cloud Gallery menggunakan Google Drive.</p>
     </section>
     <section class="card" id="adminCard" hidden>
-      <div class="section-head"><span class="step">4</span><div><h2>Administrasi Pengguna</h2><p>Undang Gmail baru, cabut akses, dan atur peran akun RIVIS.</p></div></div>
-      <form id="inviteForm" class="admin-invite"><input id="inviteEmail" type="email" placeholder="nama@gmail.com" required autocomplete="email"><button class="button primary" type="submit">Undang pengguna</button></form>
-      <p class="hint">Hanya Gmail yang diundang dapat masuk. Pengguna baru mendapat folder Drive pribadi saat login pertama.</p>
+      <div class="section-head"><span class="step">4</span><div><h2>Administrasi Pengguna</h2><p>Tambahkan Gmail yang diizinkan, cabut akses, dan atur peran akun RIVIS.</p></div></div>
+      <form id="inviteForm" class="admin-invite"><input id="inviteEmail" type="email" placeholder="nama@gmail.com" required autocomplete="email"><button class="button primary" type="submit">Tambah pengguna</button></form>
+      <p class="hint">Hanya Gmail yang telah didaftarkan admin yang dapat masuk. Folder Google Drive pribadi dibuat otomatis saat pengguna login pertama kali.</p>
       <div id="adminUsers" class="admin-users">Memuat daftar akun...</div>
     </section>
     <section class="card compact"><div class="section-head"><span class="step">3</span><div><h2>Hasil pemeriksaan</h2><p>Ringkasan koneksi Cloud Gallery.</p></div></div><pre id="testResult" aria-live="polite">Belum diperiksa.</pre></section>
