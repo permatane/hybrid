@@ -117,7 +117,24 @@ for(const name of names){
    : name==='gateway-config'
    ? legacySource(path.join(source,name+'.js')).replace("gatewayVersion:'1.3.8'", "gatewayVersion:'1.4.7'")
    : name==='auth-callback'
-    ? legacySource(path.join(source,name+'.js')).replace('h.sessionCookie(session)','await h.sessionCookie(session)')
+    ? legacySource(path.join(source,name+'.js'))
+       .replace('h.sessionCookie(session)','await h.sessionCookie(session)')
+       .replace("const fail=reason=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]);",
+        "let stage='callback_initial'; const fail=reason=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed&reason='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]);")
+       .replace("const {clientId,clientSecret}=h.tokenEnv();",
+        "stage='oauth_credentials'; const {clientId,clientSecret}=h.tokenEnv();")
+       .replace("const tokens=await h.googleToken(",
+        "stage='token_exchange'; const tokens=await h.googleToken(")
+       .replace("if(!tokens.access_token)return fail('failed');",
+        "if(!tokens.access_token)return fail('no_access_token');")
+       .replace("const identity=await h.googleIdentity(tokens.access_token),authorized=await h.authorizeAccount(identity,tokens.access_token);",
+        "stage='google_identity'; const identity=await h.googleIdentity(tokens.access_token); stage='account_authorization'; const authorized=await h.authorizeAccount(identity,tokens.access_token);")
+       .replace("const session={access_token:tokens.access_token",
+        "stage='session_creation'; const session={access_token:tokens.access_token")
+       .replace("return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),h.sessionCookie(session)]);",
+        "stage='session_encryption'; const savedSession=await h.sessionCookie(session); stage='redirect'; return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),savedSession]);")
+       .replace("}catch(error){console.error('RIVIS OAuth callback failed:',error?.message||error);return fail('failed');}",
+        "}catch(error){console.error('RIVIS OAuth callback failed at '+stage+':',error?.message||error);return fail('callback_'+stage+'_failed');}")
        .replace("const invalid=()=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed',[h.cookie(h.COOKIE_STATE,'',0)]);",
         "const invalid=(reason='unknown')=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed&reason='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0)]); let stage='initial';")
        .replace("if(event.queryStringParameters?.error)return invalid();",
