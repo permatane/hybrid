@@ -117,7 +117,7 @@ for(const name of names){
    : name==='gateway-config'
    ? legacySource(path.join(source,name+'.js')).replace("gatewayVersion:'1.3.8'", "gatewayVersion:'1.4.7'")
    : name==='auth-callback'
-    ? legacySource(path.join(source,name+'.js'))
+    ? legacySource(path.join(source,name+'.js')).replace('h.sessionCookie(session)','await h.sessionCookie(session)')
        .replace("const invalid=()=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed',[h.cookie(h.COOKIE_STATE,'',0)]);",
         "const invalid=(reason='unknown')=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed&reason='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0)]); let stage='initial';")
        .replace("if(event.queryStringParameters?.error)return invalid();",
