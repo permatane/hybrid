@@ -4,10 +4,10 @@
   "private": true,
   "description": "RIVIS Drive JSON database: Google Drive catalog, per-idea documents and legacy Sheets migration",
   "scripts": {
-    "test": "node --test --test-timeout=30000 tests/*.test.cjs",
+    "test": "node --test --test-force-exit --test-timeout=30000 tests/*.test.cjs",
     "deploy": "netlify deploy --prod --dir public --functions netlify/functions"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   }
 }
