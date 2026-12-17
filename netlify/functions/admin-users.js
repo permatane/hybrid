@@ -6,14 +6,14 @@ exports.handler=async(event)=>{
  if(!['GET','POST'].includes(event.httpMethod))return h.json(405,{error:'Method not allowed'});
  if(event.httpMethod==='POST'&&(event.headers?.origin||event.headers?.Origin||'')!==h.baseUrl())return h.json(403,{error:'Origin not allowed'});
  const auth=await h.adminOnly(event);if(auth.error)return h.json(auth.error==='not_connected'?401:403,{error:auth.error});
- const db=h.database(),actor=auth.session.user.email;
+ const db=h.database(),actor=auth.session.user.email,superAdmin=actor===String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase();
  try{
   if(event.httpMethod==='GET'){
    const [users,invitations]=await Promise.all([
-    db.prepare('SELECT email,name,role,status,created_at,updated_at FROM rivis_users ORDER BY created_at DESC').all(),
+    db.prepare('SELECT email,name,role,status,created_at,updated_at,last_seen_at FROM rivis_users ORDER BY created_at DESC').all(),
     db.prepare('SELECT email,status,invited_by,created_at,accepted_at FROM rivis_invitations ORDER BY created_at DESC').all()
    ]);
-   return h.json(200,{ok:true,users:users.results||[],invitations:invitations.results||[]});
+   return h.json(200,{ok:true,superAdmin,users:users.results||[],invitations:invitations.results||[]});
   }
   let body;try{body=JSON.parse(event.body||'{}');}catch(_){return h.json(400,{error:'Invalid JSON body'});}
   const action=String(body.action||''),email=h.normalizeEmail(body.email);
