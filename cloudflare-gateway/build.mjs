@@ -120,6 +120,7 @@ for(const name of names){
     ? legacySource(path.join(source,name+'.js'))
        .replace('h.sessionCookie(session)','await h.sessionCookie(session)')
        .replace("const fail=reason=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]);",
+        "let stage='callback_initial'; "+
         "let stage='callback_initial'; const fail=reason=>h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed&reason='+encodeURIComponent(reason),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]);")
        .replace("const {clientId,clientSecret}=h.tokenEnv();",
         "stage='oauth_credentials'; const {clientId,clientSecret}=h.tokenEnv();")
