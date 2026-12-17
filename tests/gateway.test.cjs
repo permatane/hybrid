@@ -115,7 +115,7 @@ test('OAuth start uses stable redirect URI, offline flow, and state cookie',asyn
 test('D1 binding alone does not switch legacy OAuth into multi-user mode',async()=>{
  setEnv();
  const previous={RIVIS_DB:process.env.RIVIS_DB,RIVIS_MULTI_USER_ENABLED:process.env.RIVIS_MULTI_USER_ENABLED,RIVIS_ADMIN_EMAIL:process.env.RIVIS_ADMIN_EMAIL};
- process.env.RIVIS_DB={prepare(){throw Error('D1 must not be touched while multi-user is disabled');}};
+ process.env.RIVIS_DB='configured-binding-placeholder';
  delete process.env.RIVIS_MULTI_USER_ENABLED;
  delete process.env.RIVIS_ADMIN_EMAIL;
  assert.equal(h.multiUserEnabled(),false);
