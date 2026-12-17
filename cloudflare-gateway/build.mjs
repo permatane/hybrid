@@ -129,6 +129,8 @@ for(const name of names){
         "if(!tokens.access_token)return fail('no_access_token');")
        .replace("const identity=await h.googleIdentity(tokens.access_token),authorized=await h.authorizeAccount(identity,tokens.access_token);",
         "stage='google_identity'; const identity=await h.googleIdentity(tokens.access_token); stage='account_authorization'; const authorized=await h.authorizeAccount(identity,tokens.access_token);")
+       .replace("if(authorized.error)return fail(authorized.error);",
+        "if(authorized.error==='not_invited')return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=failed&reason=not_invited&email='+encodeURIComponent(identity.email||''),[h.cookie(h.COOKIE_STATE,'',0),h.cookie(h.COOKIE_SESSION,'',0)]); if(authorized.error)return fail(authorized.error);")
        .replace("const session={access_token:tokens.access_token",
         "stage='session_creation'; const session={access_token:tokens.access_token")
        .replace("return h.redirect(h.baseUrl()+'/rivis-cloud/?auth=connected',[h.cookie(h.COOKIE_STATE,'',0),h.sessionCookie(session)]);",
