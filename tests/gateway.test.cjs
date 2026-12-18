@@ -729,6 +729,7 @@ function createCloudDeleteHarness(){
   localStorage:{removeItem:()=>{ui.cacheCleared++;}},
   showToast:(...args)=>ui.toasts.push(args),
   cloudSyncStatus:()=>{},
+  updateCloudGallerySelectionUI:()=>{},
   renderCloudGallery:()=>{ui.renderCount++;},
   refreshCloudGallery:async()=>{ui.refreshCount++;},
   sendCloudCommand:(action,data)=>{
@@ -903,8 +904,9 @@ test('Cloud archive remains reversible and preserves Google Drive files',async()
 test('Permanent Gallery deletion avoids redundant gateway state check and requires a second confirmation',()=>{
  const gateway=fs.readFileSync(path.join(root,'public/rivis-cloud/gateway.js'),'utf8');
  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
- assert.match(gateway,/if\(d\.command==='archive'\)await ensureCloudMigration\(d\.requestId\)/);
- assert.match(gateway,/d\.command==='delete'\?120000:45000/);
+ assert.match(gateway,/if\(d\.command==='archive'\)\{\s*await ensureCloudMigration\(d\.requestId\)/);
+ assert.match(gateway,/if\(result\?\.pending!==true\)break/);
+ assert.match(gateway,/delete-.*result\.phase/);
  assert.match(gateway,/d\.command==='delete'\?'Menghapus file Google Drive/);
  assert.match(support,/result\?\.permanent!==true/);
  assert.match(support,/Klik Yakin\? untuk memindahkan gambar ke Trash dan menghapus data kartu/);
@@ -1557,4 +1559,86 @@ test('Verified admin Gateway stays open; ordinary users advance once and reopene
   await handler(message);
   assert.equal(ctx.gatewayPanel.hidden,true,'A closed panel must not reopen on repeated verification');
  }
+});
+
+test('Large Cloud Gallery deletion scans and trashes in bounded resumable requests; bulk reuses a signed scan',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'test-token',refresh_token:'refresh-token',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();
+ let requests=0,measuring=false,max=0;
+ global.fetch=async(url,opts={})=>{
+  if(measuring&&++requests>26)throw Error('Simulated subrequest limit');
+  return mock.fetch(url,opts);
+ };
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=body=>handler({httpMethod:'POST',headers,body:JSON.stringify(body)});
+  const ideaId='large_target',assetIds=Array.from({length:12},(_,i)=>'large_asset_'+String(i).padStart(3,'0'));
+  const assets=assetIds.map((driveFileId,i)=>({assetId:'as_large_'+i,ideaId,driveFileId,assetType:'generated'}));
+  for(const asset of assets)mock.files.set(asset.driveFileId,{id:asset.driveFileId,name:asset.assetId+'_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea '+ideaId+' · generated'});
+  assert.equal((await post({action:'save',idea:{ideaId,conceptName:'Large target'},assets})).statusCode,200);
+  for(let i=0;i<28;i++){
+   const id='other_card_'+i,otherAssets=i===19?[{...assets[0],ideaId:id,isActive:false}, {assetId:'other_cover',ideaId:id,assetType:'generated',driveFileId:'other_cover_123'}]:[];
+   assert.equal((await post({action:'save',idea:{ideaId:id},assets:otherAssets})).statusCode,200);
+  }
+  const batchId='test_delete_batch_123456',run=async id=>{
+   measuring=true;let result,steps=0,scan=0;
+   do{
+    requests=0;
+    const r=await post({action:'delete',ideaId:id,batchId});max=Math.max(max,requests);
+    assert.equal(r.statusCode,200,r.body);
+    result=JSON.parse(r.body);steps++;assert.ok(steps<30);
+    if(result.pending&&result.phase==='scan')scan++;
+    if(result.pending)assert.ok([...mock.files.values()].some(x=>x.name==='RIVIS_IDEA_'+id+'.json'),'Card JSON must remain while work is pending');
+   }while(result.pending);
+   measuring=false;return {result,steps,scan};
+  };
+  const first=await run(ideaId);
+  assert.ok(first.scan>=6);assert.ok(first.steps>=8);
+  assert.equal(first.result.permanent,true);assert.equal(first.result.trashedDriveFiles,11);
+  assert.equal(first.result.skippedSharedAssets,1);
+  assert.notEqual(mock.files.get(assetIds[0]).trashed,true,'Even a non-cover inactive shared reference must stay');
+  for(const fileId of assetIds.slice(1))assert.equal(mock.files.get(fileId).trashed,true);
+  const second=await run('other_card_0');
+  assert.equal(second.steps,1,'Same bulk job must reuse the verified index after catalog removal');
+  assert.equal(second.result.permanent,true);assert.ok(max<=26);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Deletion plan is invalidated by another catalog mutation before any destructive work',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'test-token',refresh_token:'refresh-token',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=body=>handler({httpMethod:'POST',headers,body:JSON.stringify(body)});
+  const ideaId='invalidate_target',fileId='shared_later_123',asset={ideaId,assetId:'asset_later',driveFileId:fileId,assetType:'generated'};
+  mock.files.set(fileId,{id:fileId,name:'asset_later_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea '+ideaId+' · generated'});
+  await post({action:'save',idea:{ideaId},assets:[asset]});
+  for(let i=0;i<9;i++)await post({action:'save',idea:{ideaId:'invalidate_other_'+i}});
+  const batchId='invalidate_batch_123456',request={action:'delete',ideaId,batchId};
+  const initial=JSON.parse((await post(request)).body);assert.equal(initial.pending,true);assert.equal(initial.phase,'scan');
+  assert.notEqual(mock.files.get(fileId).trashed,true);
+  await post({action:'save',idea:{ideaId:'invalidate_other_0'},assets:[{...asset,ideaId:'invalidate_other_0'}]});
+  let result,steps=0;
+  do{const r=await post(request);assert.equal(r.statusCode,200,r.body);result=JSON.parse(r.body);assert.ok(++steps<20);}while(result.pending);
+  assert.equal(result.skippedSharedAssets,1);assert.notEqual(mock.files.get(fileId).trashed,true);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Bulk Gallery deletion confirms selection, includes off-page IDs, preserves failed selection',async()=>{
+ const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const start=source.indexOf('let cloudGalleryDeleteBusy=false;'),end=source.indexOf('\nasync function saveCardToCloud(',start);
+ const calls=[],messages=[],ctx={
+  gatewayVerified:true,cloudGalleryItems:[{ideaId:'visible'}],cloudGalleryPage:1,cloudGalleryTotal:4,cloudGallerySelectedIds:new Set(['visible','offpage','failed']),
+  cloudGalleryNavigationId:0,cloudGalleryMutationRevision:0,cloudGalleryPrefetchTimer:null,cloudGalleryPageRequests:new Map(),cloudGalleryPageCache:new Map(),
+  CLOUD_GALLERY_CACHE_KEY:'cache',CLOUD_GALLERY_PAGE_SIZE:20,clearTimeout(){},setTimeout(){},localStorage:{removeItem(){}},showToast:(...a)=>messages.push(a),cloudSyncStatus(){},updateCloudGallerySelectionUI(){},renderCloudGallery(){},refreshCloudGallery:async()=>{},
+  sendCloudCommand:async(action,body)=>{assert.equal(action,'delete');calls.push(body);if(body.ideaId==='failed')throw Error('fixture failed');return {ok:true,permanent:true,assetDisposition:'trash',trashedDriveFiles:1};}
+ };
+ const del=vm.runInNewContext(source.slice(start,end)+'\ndeleteSelectedCloudGalleryIdeas',ctx);
+ const button={dataset:{},isConnected:true,setAttribute(){},removeAttribute(){}};
+ await del(button);assert.equal(calls.length,0);assert.match(button.textContent,/Yakin hapus 3/);
+ const result=await del(button);
+ assert.equal(result.succeeded,2);assert.equal(result.failed,1);assert.equal(calls.length,3);
+ assert.equal(new Set(calls.map(c=>c.batchId)).size,1);assert.ok(calls.some(c=>c.ideaId==='offpage'));
+ assert.deepEqual([...ctx.cloudGallerySelectedIds],['failed']);assert.equal(ctx.cloudGalleryTotal,2);
+ assert.equal(button.textContent,'Hapus Pilihan');
 });

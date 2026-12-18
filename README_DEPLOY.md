@@ -2,6 +2,12 @@
 
 See [Cloudflare Gateway deployment](cloudflare-gateway/README.md). The former Netlify picker token endpoint is retired. Historical release instructions remain recoverable from Git history; do not redeploy them.
 
+## Gallery deletion hotfix — Canvas 3.4.175 / Gateway 1.6.7
+
+- Delete checks cross-card references in bounded requests, then moves verified, non-shared images to Google Drive Trash in batches. The existing catalog holds a short-lived HMAC-authenticated scan/cursor tied to its revision and the bulk job; concurrent RIVIS writes invalidate the evidence. Each successful bulk card reuses the verified scan of remaining cards. No D1 migration. The 26-Drive-request guard prevents uncontrolled subrequests; retrying partial work recognizes already-trashed assets. Direct third-party edits to Drive outside RIVIS during a deletion are not transactional.
+- **Hapus Pilihan** sits next to **Batalkan Pilihan** on mobile. Double confirmation, sequential operations, off-page selection support, progress and failed-card recovery; only verified completed deletions stay removed. Original image files go to Trash; card JSON is permanently deleted after asset checks; local Library copies are unchanged.
+- Replace old pinned Canvas HTML with 3.4.175, as older direct clients do not understand partial delete responses.
+
 ## Admin-panel hotfix — Canvas 3.4.174 / Gateway 1.6.6
 
 - Keep the verified admin Gateway open until the admin selects **Kembali ke RIVIS**. Regular users still proceed automatically. The account role comes from the verified Gateway session; no permissions or schema change. Repeated verification does not dismiss a manually reopened panel.
