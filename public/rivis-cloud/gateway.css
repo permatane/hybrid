@@ -117,3 +117,5 @@ footer span{margin-left:5px}
  .account{grid-template-columns:auto minmax(0,1fr)}
  .actions{grid-column:1/-1}
 }
+
+.pairing{padding:18px var(--pad);border-color:#3d776a}.pairing h2{color:var(--mint);font-size:17px}.pairing p{margin:8px 0 12px;color:var(--muted);font-size:13px;line-height:1.6}.pairing button{width:100%;min-height:44px}

@@ -159,8 +159,9 @@ test('Cloudflare gateway with independent Google identities',async t=>{
     sessionStorage:{getItem:()=>channel,setItem:(key,value)=>{if(key==='rivis.oauth.pending')pending=JSON.parse(value);}},URL,AbortController,setTimeout,clearTimeout,setInterval:()=>1,
     fetch:(url,opts)=>api(url.slice(5),cookie,opts.method==='POST'?JSON.parse(opts.body||'{}'):undefined)
    });
-   for(let i=0;i<100&&!messages.length;i++)await new Promise(resolve=>setTimeout(resolve,2));
-   assert.equal(messages[0]?.type,'RIVIS_CLOUD_HELLO');
+   for(let i=0;i<100&&!elements.connectionBadge?.textContent;i++)await new Promise(resolve=>setTimeout(resolve,2));
+   for(let i=0;i<50;i++)await new Promise(resolve=>setTimeout(resolve,2));
+   assert.equal(messages[0]?.type,cookie?'RIVIS_CLOUD_HELLO':undefined);
    const port={postMessage:data=>messages.push(data),close(){}};
    listener({source:opener,origin:'https://studio.example',data:{type:'RIVIS_CLOUD_ACK',channel,protocol:2},ports:[port]});
    assert.equal(port.onmessage,undefined);
@@ -198,7 +199,7 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.equal(ok.status.verified,true);
   assert.equal(ok.elements.adminCard.hidden,true);
   const denied=await open('','auth=failed&reason=not_registered');
-  assert.equal(denied.status.type,'RIVIS_CLOUD_HELLO');
+  assert.equal(denied.status,undefined,'unauthenticated Gateway must not initiate pairing');
   assert.equal(denied.elements.pairCanvasBtn.hidden,true);
   assert.equal(denied.elements.connectionBadge.textContent,'Belum masuk');
   assert.equal(denied.elements.storageState.textContent,'Menunggu');

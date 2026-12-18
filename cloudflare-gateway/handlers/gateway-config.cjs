@@ -8,5 +8,5 @@ exports.handler=async(event)=>{
  const adminConfigured=!!String(process.env.RIVIS_ADMIN_EMAIL||'').trim();
  const storageConfigured=multiUserEnabled?!!process.env.RIVIS_DB&&adminConfigured:h.validFileId(process.env.RIVIS_DRIVE_FOLDER_ID||'');
  let oauthConfigured=false;try{h.tokenEnv();h.sessionKey();oauthConfigured=true;}catch(_){}
- return h.json(200,{gatewayVersion:'1.6.1',oauthConfigured,storageConfigured,multiUserEnabled,adminConfigured,storageMode:'drive-json',storageLabel:'Personal Google Drive JSON Gallery',origin:h.baseUrl()},cors);
+ return h.json(200,{gatewayVersion:'1.6.2',oauthConfigured,storageConfigured,multiUserEnabled,adminConfigured,storageMode:'drive-json',storageLabel:'Personal Google Drive JSON Gallery',origin:h.baseUrl()},cors);
 };

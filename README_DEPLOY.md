@@ -2,6 +2,10 @@
 
 See [Cloudflare Gateway deployment](cloudflare-gateway/README.md). The former Netlify picker token endpoint is retired. Historical release instructions remain recoverable from Git history; do not redeploy them.
 
+## Hotfix 3.4.171 / Gateway 1.6.2
+- Open Google sign-in in a separate tab when a Canvas Gateway pairing is pending; primary Gateway keeps its opener and verifies the resulting authenticated session. A fresh reconnect uses a distinct popup and channel; the pairing consent is visible above the user directory. No new OAuth, D1 migration or credentials required.
+- Existing Canvas 3.4.170 is pinned to its old runtime: replace with the 3.4.171 production HTML. OAuth/session and Google Drive integration still require device testing.
+
 ## Phase One staging candidate 3.4.170 / Gateway 1.6.1
 - Apply additive migration 0004 (per-folder write leases) to staging before deploying the candidate. Production must apply 0003 and 0004 only after backup and explicit approval; do not apply to production during staging.
 - Drive writes require the ETag of the document originally read; duplicates or missing ETags fail closed. Retrying a failed catalog save can recover an orphaned idea document. These are not multi-file transactions; real Google Drive ETag handling needs staging acceptance.

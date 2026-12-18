@@ -1977,7 +1977,7 @@ const DEFAULT={clientId:'',apiKey:'',appId:'',folderId:'',spreadsheetId:'',folde
 let token=null,expires=0,loadPromise=null;
 const cloudPending=new Map();
 const GATEWAY_ORIGIN=window.RIVIS_GATEWAY_ORIGIN||'https://rivis-cloud.pages.dev';
-let gatewayPopup=null,gatewayChannel='',gatewayConnected=false,gatewayVerified=false,gatewayPort=null;
+let gatewayPopup=null,gatewayChannel='',gatewayConnected=false,gatewayVerified=false,gatewayPort=null,gatewayHelloId='',gatewayHelloAt=0;
 let cloudGalleryItems=[],cloudGalleryPage=1,cloudGalleryTotal=0;
 let cloudGallerySelectedIds=new Set();
 let cloudBulkProgress=null;
@@ -1997,7 +1997,7 @@ function ensureRivisAccessGate(){
  style.textContent='#rivisMultiUserAccessGate{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(3,8,20,.97);backdrop-filter:blur(12px);color:#f8fafc;font-family:Inter,system-ui,sans-serif}#rivisMultiUserAccessGate[hidden]{display:none!important}#rivisMultiUserAccessGate .rivis-access-panel{width:min(100%,430px);padding:30px 24px;border:1px solid #334155;border-radius:20px;background:linear-gradient(160deg,#172554,#111827 65%);box-shadow:0 24px 90px #0009;text-align:center}#rivisMultiUserAccessGate .rivis-access-brand{width:54px;height:54px;margin:0 auto 15px;border-radius:16px;display:grid;place-items:center;background:#c4b5fd;color:#312e81;font-size:29px;font-weight:950}#rivisMultiUserAccessGate .rivis-access-eyebrow{margin:0 0 8px;color:#a5b4fc;font-size:9px;letter-spacing:.2em;font-weight:800}#rivisMultiUserAccessGate h1{margin:0;font-size:25px;font-weight:850}#rivisMultiUserAccessGate .rivis-access-message{margin:13px 0 20px;color:#cbd5e1;font-size:13px;line-height:1.65}#rivisMultiUserAccessGate button{display:block;width:100%;min-height:44px;margin-top:9px;border:1px solid #818cf8;border-radius:10px;background:#6366f1;color:white;font-size:13px;font-weight:800;cursor:pointer}#rivisMultiUserAccessGate button:disabled{opacity:.45;cursor:not-allowed}#rivisMultiUserAccessGate #rivisAccessGateRetry{background:#1e293b;border-color:#475569;color:#e2e8f0}#rivisMultiUserAccessGate .rivis-access-foot{margin:18px 0 0;color:#94a3b8;font-size:10px;line-height:1.5}';
  if(!document.getElementById(style.id))document.head.appendChild(style);document.body.appendChild(accessGate);
  $('rivisAccessGateLogin').addEventListener('click',openCloudGateway);
- $('rivisAccessGateRetry').addEventListener('click',checkRivisMultiUserMode);
+ $('rivisAccessGateRetry').addEventListener('click',()=>{if(multiUserConfigured)openCloudGateway();else checkRivisMultiUserMode();});
 }
 function updateRivisAccessGate(){
  ensureRivisAccessGate();if(!accessGate)return;
@@ -2006,7 +2006,8 @@ function updateRivisAccessGate(){
  accessGate.hidden=false;
  message.textContent=accessGateMessage||(multiUserMode===null?'Memeriksa status akses RIVIS...':!multiUserConfigured?'Gateway Multi-User belum dikonfigurasi administrator.':'Login dengan Gmail yang telah didaftarkan admin.');
  login.disabled=multiUserMode===null||!multiUserConfigured;
- login.textContent=gatewayPopup&&!gatewayPopup.closed?'Selesaikan login pada jendela Google':'Login dengan Google';
+ login.textContent=gatewayPopup&&!gatewayPopup.closed?'Buka Gateway kembali':'Login dengan Google';
+ $('rivisAccessGateRetry').textContent=multiUserConfigured?'Periksa kembali / hubungkan Canvas':'Periksa kembali';
 }
 async function checkRivisMultiUserMode(){
  accessGateMessage='Memeriksa konfigurasi akses RIVIS...';multiUserMode=null;multiUserConfigured=false;updateRivisAccessGate();
@@ -2042,12 +2043,13 @@ function openCloudGateway(){
  window.crypto.getRandomValues(bytes);
  const nextChannel=Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
  const url=GATEWAY_ORIGIN+'/rivis-cloud/?channel='+encodeURIComponent(nextChannel);
- const popup=window.open(url,'rivis_cloud_gateway','popup=yes,width=680,height=790,resizable=yes,scrollbars=yes');
- if(!popup){status('Browser memblokir popup. Izinkan popup Cloudflare atau buka '+GATEWAY_ORIGIN+'/rivis-cloud/','warning');return;}
- if(libraryAccount){location.reload();return;}
+ const popup=window.open(url,'rivis_cloud_gateway_'+nextChannel,'popup=yes,width=680,height=790,resizable=yes,scrollbars=yes');
+ if(!popup){accessGateMessage='Browser memblokir tab Gateway. Izinkan popup lalu tekan Periksa kembali.';updateRivisAccessGate();status(accessGateMessage,'warning');return;}
+ for(const [id,pending] of cloudPending){cloudPending.delete(id);pending.reject(new Error('Gateway reconnecting'));}
  gatewayPort?.close();gatewayPort=null;
  gatewayPopup=popup;
- gatewayChannel=nextChannel;
+ gatewayChannel=nextChannel;gatewayHelloId='';gatewayHelloAt=0;
+ accessGateMessage='Buka tab Gateway, selesaikan login bila diperlukan, lalu tekan Izinkan Canvas ini.';
  gatewayConnected=false;
  gatewayVerified=false;
  updateRivisAccessGate();
@@ -2055,16 +2057,20 @@ function openCloudGateway(){
 }
 window.addEventListener('message',event=>{
  if(event.origin!==GATEWAY_ORIGIN||event.source!==gatewayPopup||event.data?.channel!==gatewayChannel||event.data?.type!=='RIVIS_CLOUD_HELLO')return;
- gatewayPort?.close();
+ const incomingHello=String(event.data.helloId||'');
+ if(gatewayPort&&incomingHello===gatewayHelloId&&(gatewayVerified||Date.now()-gatewayHelloAt<2500))return;
+ gatewayPort?.close();gatewayVerified=false;gatewayConnected=false;gatewayHelloId=incomingHello;gatewayHelloAt=Date.now();
  const pair=new MessageChannel();gatewayPort=pair.port1;
- gatewayPort.onmessage=event=>handleGatewayMessage(event.data);
- event.source.postMessage({type:'RIVIS_CLOUD_ACK',protocol:2,channel:gatewayChannel},GATEWAY_ORIGIN,[pair.port2]);
- status('Konfirmasi Pairing Canvas pada jendela Gateway.','info');
+ const port=gatewayPort;port.onmessage=event=>{if(gatewayPort===port)handleGatewayMessage(event.data);};
+ try{event.source.postMessage({type:'RIVIS_CLOUD_ACK',protocol:2,channel:gatewayChannel},GATEWAY_ORIGIN,[pair.port2]);}
+ catch(_){gatewayPort.close();gatewayPort=null;accessGateMessage='Koneksi tab terputus. Tekan Periksa kembali.';updateRivisAccessGate();return;}
+ accessGateMessage='Google sudah terhubung. Di tab Gateway tekan Izinkan Canvas ini, lalu kembali ke RIVIS.';
+ updateRivisAccessGate();status('Konfirmasi Pairing Canvas pada jendela Gateway.','info');
 });
 function invalidateGateway(){
  gatewayVerified=false;gatewayConnected=false;libraryReady=false;
  for(const [id,pending] of cloudPending){cloudPending.delete(id);pending.reject(new Error('Gateway disconnected'));}
- gatewayPort?.close();gatewayPort=null;updateRivisAccessGate();
+ gatewayPort?.close();gatewayPort=null;gatewayPopup=null;gatewayChannel='';gatewayHelloId='';gatewayHelloAt=0;accessGateMessage='Koneksi Gateway terputus. Tekan Periksa kembali untuk menyambungkan ulang.';updateRivisAccessGate();
  if(libraryAccount){libraryAccount='';state.savedIdeas=[];state.discoveredIdeas=[];state.apiKey='';location.reload();}
 }
 async function handleGatewayMessage(d){
@@ -2107,8 +2113,8 @@ async function handleGatewayMessage(d){
   if(!d.verified||!d.connected||!d.accountId){invalidateGateway();return;}
   const account=String(d.accountId).trim().toLowerCase();
   if(libraryAccount&&account!==libraryAccount){invalidateGateway();return;}
-  if(!libraryAccount){libraryAccount=account;await initializePersistentLibrary();if(account!==libraryAccount)return;restoreIdeaStudioDraft();offerLegacyLibraryClaim().catch(()=>{});}
-  gatewayConnected=true;gatewayVerified=libraryReady;
+  if(!libraryAccount||!libraryReady){libraryAccount=account;await initializePersistentLibrary();if(account!==libraryAccount)return;restoreIdeaStudioDraft();offerLegacyLibraryClaim().catch(()=>{});}
+  gatewayConnected=true;gatewayVerified=libraryReady;accessGateMessage='';
   updateRivisAccessGate();updateCloudControls();
   if(gatewayVerified){status('CLOUD CONNECTED · Library akun aktif.','success');refreshCloudGallery(1,true);}
  }

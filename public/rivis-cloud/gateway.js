@@ -5,9 +5,19 @@
   const STORAGE = 'rivis.gateway.selection.v1';
   const params = new URL(location.href).searchParams;
   const incomingChannel = params.get('channel') || '';
-  if (/^[A-Za-z0-9_-]{16,128}$/.test(incomingChannel)) sessionStorage.setItem('rivis.cloud.bridge.channel', incomingChannel);
-  const previousChannel = sessionStorage.getItem('rivis.cloud.bridge.channel') || '';
+  // A separate OAuth tab must never inherit the primary tab's Canvas channel.
+  const explicitChannel=/^[A-Za-z0-9_-]{16,128}$/.test(incomingChannel);
+  const oauthOnly=params.get('oauth-only')==='1'||(!explicitChannel&&sessionStorage.getItem('rivis.oauth.only')==='1');
+  const incomingAttempt=params.get('attempt')||'';
+  if(oauthOnly){
+    sessionStorage.setItem('rivis.oauth.only','1');
+    if(/^[a-f0-9]{48}$/.test(incomingAttempt))sessionStorage.setItem('rivis.oauth.attempt',incomingAttempt);
+    sessionStorage.removeItem?.('rivis.cloud.bridge.channel');
+  }else if (explicitChannel){sessionStorage.removeItem?.('rivis.oauth.only');sessionStorage.removeItem?.('rivis.oauth.attempt');sessionStorage.setItem('rivis.cloud.bridge.channel', incomingChannel);}
+  const previousChannel = oauthOnly?'':(sessionStorage.getItem('rivis.cloud.bridge.channel') || '');
   const channel = /^[A-Za-z0-9_-]{16,128}$/.test(previousChannel) ? previousChannel : '';
+  const helloId=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+  let oauthWatch=null,oauthCheckBusy=false;
   let bridgePort=null, pendingPair=null, pairedEmail='';
   const inFlight=new Set();
   let config = null;
@@ -105,6 +115,7 @@
     const ready=signedIn&&verifiedSelection;
     const badge=$('connectionBadge');
     badge.textContent=ready?'Terhubung':signedIn?'Periksa Drive':'Belum masuk';
+    updatePairingUI();
     badge.dataset.state=ready?'success':signedIn?'error':'idle';
     $('accountTitle').textContent=signedIn?(currentUser?.name||'Akun Google'):'Akun Google';
     $('accountInfo').textContent=signedIn?(currentUser?.email||'Sesi aktif'):'Gunakan Gmail yang didaftarkan admin.';
@@ -183,6 +194,7 @@
     pendingPair?.port.close();pendingPair=null;
     $('pairCanvasBtn').hidden=true;
     $('bridgeStatus').textContent='Belum terhubung';
+    updatePairingUI();
     for(const [key,entry] of chunkPending){chunkPending.delete(key);entry.reject(new Error('Canvas disconnected'));}
   }
   async function validatePair(){
@@ -193,9 +205,63 @@
     }catch(_){}
     closePair();signedIn=false;verifiedSelection=false;currentUser=null;render();return false;
   }
+  function updatePairingUI(){
+    const panel=$('pairCanvasPanel'),message=$('pairCanvasMessage');
+    panel.hidden=!channel||!signedIn||!verifiedSelection||!!bridgePort;
+    if(panel.hidden)return;
+    if(pendingPair)message.textContent='Login dan Drive siap. Konfirmasi koneksi Canvas untuk membuka halaman utama RIVIS.';
+    else if(!window.opener)message.textContent='Google sudah terhubung, tetapi jendela Canvas terpisah. Kembali ke RIVIS dan tekan Periksa kembali untuk membuka Gateway baru.';
+    else message.textContent='Menunggu permintaan Canvas. Jika tidak muncul, kembali ke RIVIS dan tekan Periksa kembali.';
+    $('pairCanvasBtn').hidden=!pendingPair;
+  }
   function notifyReady() {
-    if (!channel || !window.opener) return;
-    try { window.opener.postMessage({type:'RIVIS_CLOUD_HELLO', channel}, '*'); } catch (_) {}
+    updatePairingUI();
+    if (!channel || !window.opener || !signedIn || !verifiedSelection || pendingPair || bridgePort) return;
+    try { window.opener.postMessage({type:'RIVIS_CLOUD_HELLO', channel,helloId}, '*'); } catch (_) {}
+  }
+  async function beginGoogleLogin(){
+    const {url,state,proof}=await request('auth-start',{method:'POST'});
+    if(new URL(url).origin!=='https://accounts.google.com')throw new Error('Alamat login Google tidak valid.');
+    try{sessionStorage.setItem('rivis.oauth.pending',JSON.stringify({state,proof}));}catch{}
+    closePair();
+    location.assign(url);
+  }
+  function stopOAuthWatch(){
+    if(oauthWatch){clearInterval(oauthWatch.timer);oauthWatch=null;}
+  }
+  async function checkOAuthCompletion(){
+    const watch=oauthWatch;
+    if(!watch||oauthCheckBusy)return;
+    if(Date.now()>watch.expires){stopOAuthWatch();status('Waktu login habis. Kembali ke Canvas lalu tekan Periksa kembali.','warning');return;}
+    oauthCheckBusy=true;
+    try{
+      let completed=false;try{completed=localStorage.getItem('rivis.oauth.complete.'+watch.id)==='1';}catch(_){}
+      const session=await request('session',{},10000);
+      // When switching an existing account, do not confuse its old cookie
+      // with completion of the new OAuth attempt.
+      if(oauthWatch!==watch||!session.connected||!session.user?.email||
+         (watch.previousEmail===session.user.email&&!completed))return;
+      stopOAuthWatch();
+      try{localStorage.removeItem('rivis.oauth.complete.'+watch.id);}catch(_){}
+      signedIn=true;currentUser=session.user;
+      await testConnection();render();notifyReady();
+      if(config?.multiUserEnabled){startActivityPulse();request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});}
+      if(currentUser?.role==='admin')await loadAdminUsers();
+    }catch(_){}
+    finally{oauthCheckBusy=false;}
+  }
+  function beginSeparateOAuth(){
+    if(oauthWatch)return true;
+    const random=window.crypto?.getRandomValues?.(new Uint8Array(24));
+    if(!random||typeof window.open!=='function')return false;
+    const attempt=Array.from(random,n=>n.toString(16).padStart(2,'0')).join('');
+    const child=window.open('/rivis-cloud/?oauth-only=1&attempt='+attempt,'rivis_oauth_'+attempt,'popup=yes,width=560,height=760,resizable=yes,scrollbars=yes');
+    if(!child)return false;
+    const previousEmail=currentUser?.email||'';
+    closePair();verifiedSelection=false;render();
+    oauthWatch={id:attempt,previousEmail,expires:Date.now()+600000,timer:setInterval(checkOAuthCompletion,3000)};
+    status('Selesaikan login di tab Google. Gateway ini akan mendeteksi koneksi secara otomatis.');
+    return true;
   }
   async function testConnection() {
     try {
@@ -221,6 +287,7 @@
   }
   async function disconnect() {
     try {
+      stopOAuthWatch();
       await request('logout', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
       closePair();
       signedIn = false;
@@ -402,7 +469,7 @@
     if(!signedIn||!verifiedSelection||!currentUser?.email){event.ports[0].close();return;}
     pendingPair={port:event.ports[0],origin:event.origin,email:currentUser.email};
     $('bridgeStatus').textContent='Permintaan koneksi dari '+(event.origin==='null'?'Canvas sandbox (origin tidak diketahui)':event.origin)+' · '+currentUser.email;
-    $('pairCanvasBtn').hidden=false;
+    updatePairingUI();
   });
   function approvePair(){
     if(!pendingPair||!signedIn||!verifiedSelection||pendingPair.email!==currentUser?.email)return;
@@ -416,6 +483,7 @@
     };
     $('pairCanvasBtn').hidden=true;
     $('bridgeStatus').textContent='Canvas terhubung · '+pairedEmail;
+    updatePairingUI();
     emit('RIVIS_CLOUD_STATUS',{connected:true,verified:true,folderName:storageInfo?.folder?.name,storageMode:'drive-json'});
   }
   async function init() {
@@ -451,11 +519,8 @@
       if(link.dataset.busy)return;
       link.dataset.busy='1';
       try{
-        const {url,state,proof}=await request('auth-start',{method:'POST'});
-        if(new URL(url).origin!=='https://accounts.google.com')throw new Error('Alamat login Google tidak valid.');
-        try{sessionStorage.setItem('rivis.oauth.pending',JSON.stringify({state,proof}));}catch{}
-        closePair();
-        location.assign(url);
+        if(!oauthOnly&&channel&&window.opener&&beginSeparateOAuth())return;
+        await beginGoogleLogin();
       }catch(error){status(error.message,'error');}
       finally{delete link.dataset.busy;}
     });
@@ -477,6 +542,10 @@
       finally{button.disabled=false;}
     });
 
+    if(oauthOnly&&params.get('oauth-only')==='1'&&!auth){
+      try{await beginGoogleLogin();}catch(error){status(error.message,'error');}
+      return;
+    }
     try {
       const [cfg, session] = await Promise.all([request('gateway-config'), request('session')]);
       config = cfg;
@@ -495,6 +564,11 @@
       } else status('');
     } catch (error) { status('Gateway belum siap · ' + error.message, 'error'); }
     render();
+    if(oauthOnly&&auth==='connected'&&signedIn){
+      const attempt=sessionStorage.getItem('rivis.oauth.attempt')||'';
+      if(/^[a-f0-9]{48}$/.test(attempt))try{localStorage.setItem('rivis.oauth.complete.'+attempt,'1');}catch(_){}
+      status('Login berhasil. Kembali ke tab Gateway RIVIS yang pertama; jangan tutup tab pertama.','success');
+    }
     notifyReady();
   }
   let activityPulse=null;
@@ -511,7 +585,9 @@
   }
   if(typeof document.addEventListener==='function'){
     document.addEventListener('visibilitychange',()=>{
+      if(document.visibilityState==='visible'&&oauthWatch)checkOAuthCompletion();
       if(document.visibilityState==='visible'&&signedIn){
+        notifyReady();
         if(bridgePort)validatePair();
         request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
           .then(()=>{if(currentUser?.role==='admin')loadAdminUsers();}).catch(()=>{});

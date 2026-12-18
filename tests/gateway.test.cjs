@@ -1474,3 +1474,50 @@ test('Library deletion waits for persistence, restores failed cards and does not
  const second=remove('one');settle(true);assert.equal(await second,true);assert.equal(messages.at(-1)[1],'success');
  const third=remove('two');env.libraryAccount='bob@gmail.com';env.state.savedIdeas=[{ideaId:'bob'}];settle(false);assert.equal(await third,false);assert.equal(env.state.savedIdeas[0].ideaId,'bob');
 });
+
+test('Gateway retains Canvas opener during OAuth in a separate tab, then displays explicit pairing',async()=>{
+ const source=fs.readFileSync(path.join(root,'public/rivis-cloud/gateway.js'),'utf8');
+ const channel='a'.repeat(48),elements=new Map(),messages=[],listeners={},storage=new Map(),local=new Map(),timers=[];
+ let connected=false,childUrl,redirect,authRequests=0;
+ const element=()=>({dataset:{},hidden:false,disabled:false,textContent:'',lastElementChild:{},addEventListener(k,fn){this[k]=fn;}});
+ const opener={postMessage:data=>messages.push(data)};
+ const window={opener,crypto:crypto.webcrypto,open:url=>{childUrl=url;return {};},confirm:()=>true,addEventListener:(name,fn)=>{listeners[name]=fn;}};
+ const context={window,document:{getElementById:id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);}},
+  location:Object.assign(new URL('https://rivis-cloud.pages.dev/rivis-cloud/?channel='+channel),{assign:url=>{redirect=url;}}),
+  history:{replaceState(){}},URL,AbortController,setTimeout,clearTimeout,setInterval:fn=>{timers.push(fn);return timers.length;},clearInterval(){},
+  sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+  localStorage:{getItem:k=>local.get(k)||null,setItem:(k,v)=>local.set(k,v),removeItem:k=>local.delete(k)},
+  fetch:async url=>{const p=url.split('/api/')[1];let data;
+   if(p==='gateway-config')data={gatewayVersion:'1.6.2',storageConfigured:true,multiUserEnabled:true,oauthConfigured:true};
+   else if(p==='session')data=connected?{connected:true,user:{email:'member@gmail.com',role:'user'}}:{connected:false,reason:'not_connected'};
+   else if(p==='cloud-test')data={ok:true,storageMode:'drive-json',folder:{name:'Fixture'}};
+   else if(p==='user-heartbeat')data={ok:true};
+   else if(p==='auth-start'){authRequests++;throw Error('Primary tab must not navigate');}
+   else throw Error('Unexpected '+p);
+   return {ok:true,status:200,text:async()=>JSON.stringify(data)};
+  }};
+ vm.runInNewContext(source,context);
+ for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));
+ assert.equal(messages.length,0);assert.equal(elements.get('connectionBadge').textContent,'Belum masuk');
+ await elements.get('loginBtn').click({preventDefault(){}});
+ assert.match(childUrl,/^\/rivis-cloud\/\?oauth-only=1&attempt=[a-f0-9]{48}$/);assert.equal(redirect,undefined);assert.equal(authRequests,0);
+ connected=true;await timers[0]();
+ assert.equal(messages[0].type,'RIVIS_CLOUD_HELLO');assert.equal(elements.get('pairCanvasPanel').hidden,false);
+ const port={postMessage:data=>messages.push(data),close(){}};
+ listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_ACK',channel,protocol:2},ports:[port]});
+ assert.equal(elements.get('pairCanvasBtn').hidden,false);assert.equal(messages.length,1);
+ window.confirm=()=>false;elements.get('pairCanvasBtn').click();assert.equal(messages.length,1);
+ window.confirm=()=>true;elements.get('pairCanvasBtn').click();
+ assert.equal(messages.at(-1).type,'RIVIS_CLOUD_STATUS');assert.equal(messages.at(-1).verified,true);assert.equal(elements.get('pairCanvasPanel').hidden,true);
+});
+
+test('Canvas reconnect uses fresh channel and popup rather than reused disconnected window',()=>{
+ const s=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const fragment=s.slice(s.indexOf('function openCloudGateway(){'),s.indexOf("window.addEventListener('message',event=>",s.indexOf('function openCloudGateway(){')));
+ let calls=[],n=0;
+ const ctx={window:{crypto:{getRandomValues:bytes=>bytes.fill(++n)},open:(url,name)=>{const p={closed:false};calls.push({url,name,p});return p;}},
+  GATEWAY_ORIGIN:'https://rivis-cloud.pages.dev',gatewayPopup:null,gatewayChannel:'',gatewayPort:null,gatewayVerified:false,gatewayConnected:false,gatewayHelloId:'',gatewayHelloAt:0,accessGateMessage:'',cloudPending:new Map(),updateRivisAccessGate(){},status(){}};
+ const open=vm.runInNewContext(fragment+'\nopenCloudGateway',ctx);
+ open();open();assert.equal(calls.length,2);assert.notEqual(calls[0].name,calls[1].name);assert.notEqual(calls[0].url,calls[1].url);assert.equal(ctx.gatewayPopup,calls[1].p);
+ assert.match(s,/rivisAccessGateRetry'\)\.addEventListener\('click',\(\)=>\{if\(multiUserConfigured\)openCloudGateway\(\)/);
+});

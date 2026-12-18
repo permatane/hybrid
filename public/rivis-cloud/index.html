@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0a0d14">
   <title>RIVIS Cloud Gateway</title>
-  <link rel="stylesheet" href="./gateway.css?v=1.5.8">
-  <script src="./gateway.js?v=1.5.8" defer></script>
+  <link rel="stylesheet" href="./gateway.css?v=1.6.2">
+  <script src="./gateway.js?v=1.6.2" defer></script>
 </head>
 <body>
   <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -46,6 +46,11 @@
         <span id="storageState">Menunggu</span>
       </div>
     </section>
+    <section class="card pairing" id="pairCanvasPanel" hidden aria-label="Koneksi Canvas">
+      <h2>Hubungkan Canvas RIVIS</h2>
+      <p id="pairCanvasMessage" aria-live="polite">Menunggu permintaan Canvas…</p>
+      <button id="pairCanvasBtn" class="primary" type="button" hidden>Izinkan Canvas ini</button>
+    </section>
     <section class="card users" id="adminCard" hidden>
       <div class="section-title"><svg aria-hidden="true"><use href="#people"/></svg><h2>Pengguna</h2><span id="userCount"></span></div>
       <form id="addUserForm">
@@ -59,7 +64,6 @@
       <dl>
         <dt>Drive JSON Database</dt><dd id="testResult">Belum diperiksa</dd>
         <dt>Canvas Bridge</dt><dd id="bridgeStatus">Belum terhubung</dd>
-        <dt>Pairing Canvas</dt><dd><button id="pairCanvasBtn" type="button" hidden>Izinkan Canvas ini</button></dd>
         <dt>Gateway</dt><dd id="gatewayOrigin">—</dd>
         <dt>OAuth Redirect URI</dt><dd id="oauthRedirect">—</dd>
       </dl>
