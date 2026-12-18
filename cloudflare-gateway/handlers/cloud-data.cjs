@@ -237,14 +237,14 @@ async function driveReadJson(ctx,fileId,name,previous=null,attempt=0){
  const etag=res.headers?.get?.('etag')||'';
  // Drive v3 may omit ETag on media downloads. A stable file version across
  // the read is the alternative snapshot marker; never infer it at write time.
- if(etag)return {document,etag,version:''};
+ if(etag)return {document,etag,version:'',checksum:crypto.createHash('sha256').update(raw,'utf8').digest('hex')};
  const after=await validateJsonOwnership(ctx,fileId,name);
  const version=driveFileVersion(before),afterVersion=driveFileVersion(after);
  if(ctx.deleteBatch&&!etag){
   // Drive can advance metadata versions without changing the JSON bytes.
   const digest=String(after.sha256Checksum||'').toLowerCase();
   if(digest&&digest===crypto.createHash('sha256').update(raw,'utf8').digest('hex'))
-   return {document,etag:'',version:afterVersion};
+   return {document,etag:'',version:afterVersion,checksum:digest};
   if(digest||(version&&afterVersion&&version!==afterVersion)){
    if(attempt>=2||ctx.deleteFetches>22)throw new Error('DRIVE_JSON_CONFLICT: Data Drive masih berubah. Coba hapus lagi setelah sinkronisasi selesai.');
    await new Promise(resolve=>setTimeout(resolve,150*(attempt+1)));
@@ -252,9 +252,9 @@ async function driveReadJson(ctx,fileId,name,previous=null,attempt=0){
   }
  }
  if(version&&afterVersion&&version!==afterVersion)throw new Error('DRIVE_JSON_CONFLICT: File changed during read. Retry the operation.');
- return {document,etag:'',version:version&&version===afterVersion?version:''};
+ return {document,etag:'',version:version&&version===afterVersion?version:'',checksum:String(after.sha256Checksum||crypto.createHash('sha256').update(raw,'utf8').digest('hex')).toLowerCase()};
 }
-async function driveWriteJson(ctx,{fileId=null,name,document,etag='',version=''}){
+async function driveWriteJson(ctx,{fileId=null,name,document,etag='',version='',checksum=''}){
  const payload=JSON.stringify(document);if(Buffer.byteLength(payload,'utf8')>8*1024*1024)throw new Error('JSON document exceeds the 8 MB safety limit.');
  if(fileId){
   // Fallback is only safe for serialized RIVIS mutations with a verified
@@ -265,7 +265,12 @@ async function driveWriteJson(ctx,{fileId=null,name,document,etag='',version=''}
    await renewMutationLease(ctx);
   }
   const current=await validateJsonOwnership(ctx,fileId,name);
-  if(!etag&&driveFileVersion(current)!==version)throw new Error('DRIVE_JSON_CONFLICT: File version changed during save. Retry the operation.');
+  if(!etag&&driveFileVersion(current)!==version){
+   const expected=String(checksum||'').toLowerCase(),actual=String(current.sha256Checksum||'').toLowerCase();
+   // Drive may advance `version` for metadata-only changes. Permit the write
+   // only when the content checksum still matches the exact snapshot we read.
+   if(!expected||!actual||expected!==actual)throw new Error('DRIVE_JSON_CONFLICT: File version changed during save. Retry the operation.');
+  }
   const headers={'Content-Type':'application/json; charset=UTF-8'};
   if(etag)headers['If-Match']=etag;
   const url='https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(fileId)+'?uploadType=media&supportsAllDrives=true&fields=id,name,mimeType,modifiedTime,version';
@@ -288,7 +293,7 @@ async function getCatalog(ctx){
 }
 function emptyCatalog(){return {schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:'complete',offset:0,total:0,source:'new'},ideas:[]};}
 async function createCatalog(ctx,catalog){const saved=await driveWriteJson(ctx,{name:CATALOG_NAME,document:catalog});return {fileId:saved.fileId,...await driveReadJson(ctx,saved.fileId,CATALOG_NAME)};}
-async function saveCatalog(ctx,catalog,fileId,etag='',version=''){const nextRevision=Number(catalog.revision||0)+1;if(catalog.deletePlan?.data?.revision!==nextRevision)delete catalog.deletePlan;catalog.revision=nextRevision;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag,version});return saved;}
+async function saveCatalog(ctx,catalog,fileId,etag='',version='',checksum=''){const nextRevision=Number(catalog.revision||0)+1;if(catalog.deletePlan?.data?.revision!==nextRevision)delete catalog.deletePlan;catalog.revision=nextRevision;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag,version,checksum});return saved;}
 function assetFromRow(r){return {assetId:r[0],ideaId:r[1],sceneId:r[2]||'',assetType:r[3]||'reference',driveFileId:r[4]||'',fileName:r[5]||'',mimeType:r[6]||'',format:r[7]||'',width:r[8]||'',height:r[9]||'',megapixels:r[10]||'',fileSizeBytes:r[11]||'',version:r[12]||1,isActive:r[13]??'true',createdAt:r[14]||'',sourceAssetId:r[15]||''};}
 function promptFromRow(r){return {...jsonObject(r[11]),promptId:r[0],ideaId:r[1],promptType:r[2],version:r[3],simplePrompt:r[4],visualPrompt:r[5],finalPrompt:r[6],referenceAssetId:r[7],activeVersion:r[8],createdAt:r[9],updatedAt:r[10]};}
 function groupFromRow(r){return {groupId:r[0],ideaId:r[1],groupType:r[2],groupTitle:r[3],seriesBible:r[4],continuityLock:r[5],visualStyle:r[6],colorPalette:r[7],characterDescription:r[8],location:r[9],sceneCount:r[10],createdAt:r[11],updatedAt:r[12]};}
@@ -349,13 +354,13 @@ async function readExistingIdea(ctx,ideaId,fileId=''){
  if(String(loaded.document?.idea?.ideaId)!==ideaId)throw new Error('DRIVE_JSON_CONFLICT: Idea JSON identity mismatch.');
  return {fileId:found,...loaded};
 }
-async function writeIdeaDocument(ctx,doc,fileId='',etag='',version=''){
+async function writeIdeaDocument(ctx,doc,fileId='',etag='',version='',checksum=''){
  const safeId=String(doc.idea?.ideaId||'');if(!/^[A-Za-z0-9_-]{1,128}$/.test(safeId))throw new Error('Invalid ideaId for Drive JSON document.');
  const name='RIVIS_IDEA_'+safeId+'.json';
  // Callers must read existing documents before updating; never discover a newer
  // revision and patch it using an older snapshot.
  if(!fileId&&(await driveFindJson(ctx,name)))throw new Error('DRIVE_JSON_CONFLICT: Idea already exists; retry the save.');
- return (await driveWriteJson(ctx,{fileId:fileId||null,name,document:cleanJsonValue(doc),etag,version})).fileId;
+ return (await driveWriteJson(ctx,{fileId:fileId||null,name,document:cleanJsonValue(doc),etag,version,checksum})).fileId;
 }
 async function initializeCatalog(ctx){
  const current=await getCatalog(ctx);if(current)return current;
@@ -434,7 +439,7 @@ async function updateCatalogEntry(ctx,summary,initialCurrent=null){
 async function updateIdeaStatus(ctx,ideaId,status){
  const catalog=await ensureJsonCatalog(ctx);if(!catalog)return {migrationRequired:true};const entry=catalog.document.ideas.find(x=>String(x.ideaId)===String(ideaId));if(!entry||!entry.fileId)return null;
  const loaded=await driveReadJson(ctx,entry.fileId,'RIVIS_IDEA_'+ideaId+'.json'),doc=loaded.document;doc.idea=doc.idea||{};doc.idea.status=status;doc.idea.updatedAt=now();
- const saved=await driveWriteJson(ctx,{fileId:entry.fileId,name:'RIVIS_IDEA_'+String(ideaId)+'.json',document:cleanJsonValue(doc),etag:loaded.etag,version:loaded.version});await updateCatalogEntry(ctx,catalogSummary(doc,saved.fileId),catalog);return {ideaId,status,retainedDriveAssets:true};
+ const saved=await driveWriteJson(ctx,{fileId:entry.fileId,name:'RIVIS_IDEA_'+String(ideaId)+'.json',document:cleanJsonValue(doc),etag:loaded.etag,version:loaded.version,checksum:loaded.checksum});await updateCatalogEntry(ctx,catalogSummary(doc,saved.fileId),catalog);return {ideaId,status,retainedDriveAssets:true};
 }
 
 
@@ -526,7 +531,7 @@ async function persistDeletionPlan(ctx,catalog,plan){
  attachDeletionPlan(ctx,catalog,plan);
  // Save once. If the version changed, the next call must load the latest
  // catalog and rebuild its evidence rather than overwriting concurrent edits.
- await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version);
+ await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
 }
 function deletionRefs(doc,entry){
  return [...new Set([...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry)].map(a=>String(a.driveFileId)))].sort();
@@ -605,7 +610,7 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
   plan.rows=plan.rows.filter(row=>row.ideaId!==ideaId);plan.current=null;
   attachDeletionPlan(ctx,catalog,plan);
  }else delete catalog.document.deletePlan;
- await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version);
+ await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
  const counts=progress.counts;
  return {ideaId,status:'RemovedWithTrashedAssets',permanent:true,assetDisposition:'trash',
   trashedDriveFiles:counts.trashed,alreadyTrashedFiles:counts.alreadyTrashed,
@@ -673,7 +678,7 @@ exports.handler=async(event)=>{
    const generationLogs=Array.isArray(body.generationLogs)&&body.generationLogs.length?body.generationLogs:(Array.isArray(idea.cloudGenerationLogs)?idea.cloudGenerationLogs:(existingDoc?.generationLogs||[]));
    idea.cloudAssets=assets;idea.cloudPrompts=prompts;idea.cloudGroups=groups;idea.cloudGroupItems=groupItems;idea.cloudGenerationLogs=generationLogs;
    const doc=cleanJsonValue({schemaVersion:2,idea,prompts,assets,groups,groupItems,generationLogs,updatedAt:idea.updatedAt});
-   const fileId=await writeIdeaDocument(ctx,doc,existingLoaded?.fileId||'',existingLoaded?.etag||'',existingLoaded?.version||'');await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
+   const fileId=await writeIdeaDocument(ctx,doc,existingLoaded?.fileId||'',existingLoaded?.etag||'',existingLoaded?.version||'',existingLoaded?.checksum||'');await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
    return h.json(200,{ok:true,storageMode:'drive-json',ideaId,result:{idea:existing?'updated':'created',prompts:prompts.length,assets:assets.length,groups:groups.length,groupItems:groupItems.length,generationLogs:generationLogs.length},fileId},headers);
   }
   if(body.action==='metadata'){
@@ -702,7 +707,7 @@ exports.handler=async(event)=>{
     }
     doc.idea.updatedAt=now();doc.updatedAt=doc.idea.updatedAt;
     try{
-     const fileId=await writeIdeaDocument(ctx,doc,entry.fileId,loaded.etag||'',loaded.version||'');
+     const fileId=await writeIdeaDocument(ctx,doc,entry.fileId,loaded.etag||'',loaded.version||'',loaded.checksum||'');
      await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
      return h.json(200,{ok:true,storageMode:'drive-json',ideaId,metadataUpdated:Boolean(metadata),scenesUpdated:sceneUpdates.length},headers);
     }catch(error){
