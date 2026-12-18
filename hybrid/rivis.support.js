@@ -3241,7 +3241,7 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
     // Support both the direct Gateway body and a transparently wrapped result.
     const result=response?.result&&typeof response.result==='object'?response.result:response;
     const confirmed=(response?.ok===true||result?.ok===true)&&result?.permanent===true&&result?.assetDisposition==='trash';
-    if(!confirmed){
+    if(result?.permanent!==true||result?.assetDisposition!=='trash'||!(response?.ok===true||result?.ok===true)){
      const details='ok='+String(response?.ok??result?.ok??'missing')+
       ', permanent='+String(result?.permanent??'missing')+
       ', assetDisposition='+String(result?.assetDisposition??'missing')+
