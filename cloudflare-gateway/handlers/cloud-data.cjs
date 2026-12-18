@@ -175,14 +175,38 @@ async function loadIdea(event,ideaId,mode='library'){
 
 const CATALOG_NAME='RIVIS_CLOUD_CATALOG.json';
 let legacySnapshotCache=null,legacySnapshotAt=0;
-// Keep abandoned Cloud Gallery locks short-lived; active operations renew before every Drive request.
+// Bounded FIFO tickets serialize mutations per personal Drive folder without storing OAuth tokens.
 const JSON_LIMIT=8*1024*1024,LEASE_MS=90*1000;
+const QUEUE_WAIT_MS=Math.max(1000,Math.min(12000,Number(process.env.RIVIS_CLOUD_QUEUE_WAIT_MS)||8000));
+const QUEUE_TICKET_MS=2*60*1000,QUEUE_POLL_MS=150;
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function acquireMutationLease(ctx){
- if(!process.env.RIVIS_DB)return; // Legacy single-user test/handler; Pages requires D1.
- const db=h.database(),leaseId=id('lease'),time=Date.now();
- const result=await db.prepare('INSERT INTO rivis_cloud_locks(folder_id,lease_id,expires_at) VALUES(?,?,?) ON CONFLICT(folder_id) DO UPDATE SET lease_id=excluded.lease_id,expires_at=excluded.expires_at WHERE rivis_cloud_locks.expires_at<=?').bind(ctx.folderId,leaseId,time+LEASE_MS,time).run();
- if(result.meta.changes!==1)throw new Error('DRIVE_JSON_CONFLICT: Another Cloud Gallery change is in progress. Retry shortly.');
- ctx.leaseId=leaseId;
+ if(!process.env.RIVIS_DB)return;
+ const db=h.database(),leaseId=id('lease'),ticketId=id('ticket'),started=Date.now();
+ ctx.queueTicket=ticketId;
+ await db.prepare('INSERT INTO rivis_cloud_queue(folder_id,ticket_id,created_at,expires_at) VALUES(?,?,?,?)')
+  .bind(ctx.folderId,ticketId,started,started+QUEUE_TICKET_MS).run();
+ let acquired=false;
+ try{
+  while(Date.now()-started<QUEUE_WAIT_MS){
+   const time=Date.now();
+   await db.prepare('DELETE FROM rivis_cloud_queue WHERE expires_at<=?').bind(time).run();
+   const head=await db.prepare('SELECT ticket_id FROM rivis_cloud_queue WHERE folder_id=? ORDER BY queue_id ASC LIMIT 1').bind(ctx.folderId).first();
+   if(head?.ticket_id===ticketId){
+    const result=await db.prepare('INSERT INTO rivis_cloud_locks(folder_id,lease_id,expires_at) VALUES(?,?,?) ON CONFLICT(folder_id) DO UPDATE SET lease_id=excluded.lease_id,expires_at=excluded.expires_at WHERE rivis_cloud_locks.expires_at<=?')
+     .bind(ctx.folderId,leaseId,time+LEASE_MS,time).run();
+    if(result.meta.changes===1){
+     ctx.leaseId=leaseId;acquired=true;
+     await db.prepare('DELETE FROM rivis_cloud_queue WHERE ticket_id=?').bind(ticketId).run();
+     ctx.queueTicket=null;return;
+    }
+   }
+   await wait(QUEUE_POLL_MS);
+  }
+  throw new Error('DRIVE_JSON_QUEUE_WAIT: Cloud Gallery sedang memproses antrean folder ini. Permintaan akan mencoba kembali otomatis.');
+ }finally{
+  if(!acquired)await db.prepare('DELETE FROM rivis_cloud_queue WHERE ticket_id=?').bind(ticketId).run();
+ }
 }
 async function renewMutationLease(ctx){
  if(!process.env.RIVIS_DB)return;
