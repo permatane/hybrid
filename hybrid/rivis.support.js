@@ -3237,8 +3237,17 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
    if(button?.isConnected)button.textContent='Hapus '+i+'/'+ids.length;
    cloudSyncStatus((bulk?'Card '+(i+1)+'/'+ids.length+' · ':'')+'Memindahkan gambar ke Trash Google Drive: '+title+'…');
    try{
-    const result=await sendCloudCommand('delete',{ideaId:id,...(batchId?{batchId}:{})});
-    if(result?.ok!==true||result?.permanent!==true||result?.assetDisposition!=='trash')throw new Error('Gateway belum mengonfirmasi pemindahan gambar ke Trash.');
+    const response=await sendCloudCommand('delete',{ideaId:id,...(batchId?{batchId}:{})});
+    // Support both the direct Gateway body and a transparently wrapped result.
+    const result=response?.result&&typeof response.result==='object'?response.result:response;
+    const confirmed=(response?.ok===true||result?.ok===true)&&result?.permanent===true&&result?.assetDisposition==='trash';
+    if(result?.permanent!==true||result?.assetDisposition!=='trash'||!(response?.ok===true||result?.ok===true)){
+     const details='ok='+String(response?.ok??result?.ok??'missing')+
+      ', permanent='+String(result?.permanent??'missing')+
+      ', assetDisposition='+String(result?.assetDisposition??'missing')+
+      ', status='+String(result?.status??'missing');
+     throw new Error('Konfirmasi Trash tidak valid ('+details+'). Kartu dipertahankan; periksa respons Gateway.');
+    }
     succeeded++;trashed+=Number(result.trashedDriveFiles)||0;retained+=(Number(result.skippedSharedAssets)||0)+(Number(result.skippedUnverifiedAssets)||0);
    }catch(error){
     failed++;failures.push(title+': '+String(error?.message||error));
