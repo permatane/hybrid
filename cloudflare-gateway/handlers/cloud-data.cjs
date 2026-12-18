@@ -175,7 +175,8 @@ async function loadIdea(event,ideaId,mode='library'){
 
 const CATALOG_NAME='RIVIS_CLOUD_CATALOG.json';
 let legacySnapshotCache=null,legacySnapshotAt=0;
-const JSON_LIMIT=8*1024*1024,LEASE_MS=5*60*1000;
+// Keep abandoned Cloud Gallery locks short-lived; active operations renew before every Drive request.
+const JSON_LIMIT=8*1024*1024,LEASE_MS=90*1000;
 async function acquireMutationLease(ctx){
  if(!process.env.RIVIS_DB)return; // Legacy single-user test/handler; Pages requires D1.
  const db=h.database(),leaseId=id('lease'),time=Date.now();
@@ -206,7 +207,7 @@ async function boundedJsonText(res){
  }finally{clearTimeout(timer);if(!finished)reader.cancel().catch(()=>{});}
 }
 function driveError(label,response,data){return new Error(label+' ('+response.status+'): '+String(data?.error?.message||data?.message||'Google Drive API error').slice(0,900));}
-async function driveFetch(ctx,url,options={},timeout=22000){if(ctx.deleteBatch&&++ctx.deleteFetches>26)throw new Error('Batas aman batch Drive tercapai; ulangi penghapusan untuk melanjutkan.');if(options.method&&options.method!=='GET')await renewMutationLease(ctx);const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
+async function driveFetch(ctx,url,options={},timeout=22000){if(ctx.deleteBatch&&++ctx.deleteFetches>26)throw new Error('Batas aman batch Drive tercapai; ulangi penghapusan untuk melanjutkan.');if(ctx.leaseId)await renewMutationLease(ctx);const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
 async function driveFindJson(ctx,name){
  const q="'"+ctx.folderId+"' in parents and name = '"+String(name).replace(/'/g,"\\'")+"' and trashed = false";
  const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,modifiedTime,version,parents)');
