@@ -301,7 +301,7 @@ function createRivisGateway(options={}) {
         };
         $('bridgeStatus').textContent='Canvas terhubung · '+pairedEmail;
       }
-      emit('RIVIS_CLOUD_STATUS', {connected:true, verified:true, folderName:result.folder?.name, storageMode:'drive-json'});
+      emit('RIVIS_CLOUD_STATUS', {connected:true, verified:true, accountRole:currentUser?.role, folderName:result.folder?.name, storageMode:'drive-json'});
       return true;
     } catch (error) {
       verifiedSelection = false;
@@ -515,7 +515,7 @@ function createRivisGateway(options={}) {
     $('pairCanvasBtn').hidden=true;
     $('bridgeStatus').textContent='Canvas terhubung · '+pairedEmail;
     updatePairingUI();
-    emit('RIVIS_CLOUD_STATUS',{connected:true,verified:true,folderName:storageInfo?.folder?.name,storageMode:'drive-json'});
+    emit('RIVIS_CLOUD_STATUS',{connected:true,verified:true,accountRole:currentUser?.role,folderName:storageInfo?.folder?.name,storageMode:'drive-json'});
   }
   async function init() {
     $('gatewayOrigin').textContent = origin;
@@ -575,7 +575,7 @@ function createRivisGateway(options={}) {
     });
 
     if(direct){
-      $('gatewayVersion').textContent='v1.6.5';
+      $('gatewayVersion').textContent='v1.6.6';
       render();status('');
       return;
     }

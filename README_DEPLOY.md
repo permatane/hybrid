@@ -2,6 +2,11 @@
 
 See [Cloudflare Gateway deployment](cloudflare-gateway/README.md). The former Netlify picker token endpoint is retired. Historical release instructions remain recoverable from Git history; do not redeploy them.
 
+## Admin-panel hotfix — Canvas 3.4.174 / Gateway 1.6.6
+
+- Keep the verified admin Gateway open until the admin selects **Kembali ke RIVIS**. Regular users still proceed automatically. The account role comes from the verified Gateway session; no permissions or schema change. Repeated verification does not dismiss a manually reopened panel.
+- Update the pinned Canvas HTML to 3.4.174. No D1 migration.
+
 ## Gemini Canvas candidate — Canvas 3.4.173 / Gateway 1.6.5
 
 - External Gemini Canvas uses a native Shadow DOM account panel (no Gateway iframe or dashboard popup). Login opens only the official Google authentication flow and explicit Canvas authorization. After approval the original Canvas checks a one-time D1 relay; Google's cross-origin opener isolation does not break the authenticated connection. Logout revokes the distinct Canvas session. No account switch button; select another Gmail on next login.

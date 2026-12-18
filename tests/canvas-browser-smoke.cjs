@@ -8,6 +8,8 @@ const canvas='https://canvas.example',gateway='https://gateway.example';
  try{
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const sessions=new Map(),relays=new Map();let next='alice@example.test',account='',popups=0,logouts=0,starts=0;
+  const roleFor=email=>email==='bob@example.test'?'admin':'user';
+  const users=[{email:'alice@example.test',role:'user',status:'active'},{email:'bob@example.test',role:'admin',status:'active'}];
   await context.route('**/*',async route=>{
    const request=route.request(),u=new URL(request.url()),method=request.method(),headers=request.headers();
    const cors={'access-control-allow-origin':'*','access-control-allow-headers':'authorization,content-type,x-rivis-account','access-control-allow-methods':'GET, POST, OPTIONS'};
@@ -19,9 +21,9 @@ const canvas='https://canvas.example',gateway='https://gateway.example';
    }
    if(u.origin===gateway&&u.pathname.startsWith('/api/')){
     const ep=u.pathname.slice(5),body=request.postDataJSON?.()||{};
-    if(ep==='gateway-config')return json({gatewayVersion:'1.6.5',canvasBridgeEnabled:true,oauthConfigured:true,storageConfigured:true,multiUserEnabled:true,adminConfigured:true});
+    if(ep==='gateway-config')return json({gatewayVersion:'1.6.6',canvasBridgeEnabled:true,oauthConfigured:true,storageConfigured:true,multiUserEnabled:true,adminConfigured:true});
     if(ep==='auth-start')return json({url:'https://accounts.google.com/test-only',state:'state',proof:'proof'});
-    if(ep==='session')return json({connected:!!account,user:{email:account,role:'user'}});
+    if(ep==='session')return json({connected:!!account,user:{email:account,role:roleFor(account)}});
     if(ep==='canvas-auth'){
      if(body.action==='init'){const id=crypto.randomBytes(32).toString('base64url'),finish=crypto.randomBytes(32).toString('base64url');relays.set(id,{...body,finish});return json({id,finish});}
      const row=relays.get(body.id);assert.ok(row);
@@ -36,10 +38,15 @@ const canvas='https://canvas.example',gateway='https://gateway.example';
      assert.equal(headers.cookie,undefined);const token=headers.authorization?.slice(7),email=sessions.get(token);
      if(!email)return json({error:'inactive'},401);
      assert.ok(!headers['x-rivis-account']||headers['x-rivis-account']===email);
-     if(ep.endsWith('-session'))return json({connected:true,user:{email,role:'user'}});
+     if(ep.endsWith('-session'))return json({connected:true,user:{email,role:roleFor(email)}});
      if(ep.endsWith('-cloud-test'))return json({ok:true,storageMode:'drive-json',folder:{name:email}});
      if(ep.endsWith('-cloud-data'))return json({ok:true,storageMode:'drive-json',migrationRequired:false,ideas:[],total:0});
      if(ep.endsWith('-user-heartbeat'))return json({ok:true});
+     if(ep.endsWith('-admin-users')){
+      assert.equal(roleFor(email),'admin');
+      if(method==='POST'){assert.equal(body.action,'add');users.push({email:body.email,role:'user',status:'active'});return json({ok:true});}
+      return json({users,superAdmin:true});
+     }
      if(ep.endsWith('-logout')){sessions.delete(token);logouts++;return json({ok:true});}
     }
     return json({error:'Unknown endpoint'},404);
@@ -63,7 +70,13 @@ const canvas='https://canvas.example',gateway='https://gateway.example';
    assert.equal(await popup.locator('#account').innerText(),expected);
    await popup.locator('#approve').click();
    await page.waitForFunction(()=>window.RIVIS_CLOUD_STATUS?.().verified===true,null,{timeout:15000});
-   await page.locator('#rivisIntegratedAccount').click();
+   if(roleFor(expected)==='user'){
+    assert.equal(await page.locator('#rivisIntegratedGateway').isVisible(),false);
+    await page.locator('#rivisIntegratedAccount').click();
+   }else{
+    assert.equal(await page.locator('#rivisIntegratedGateway').isVisible(),true);
+    await page.getByRole('button',{name:'Kembali ke RIVIS'}).waitFor({state:'visible'});
+   }
    assert.equal(await page.locator('#rivisIntegratedGateway #accountInfo').innerText(),expected);
    assert.equal(await page.locator('#rivisIntegratedGateway iframe').count(),0);
    assert.equal(await page.locator('#rivisIntegratedGateway #loginBtn').isVisible(),false);
@@ -73,7 +86,19 @@ const canvas='https://canvas.example',gateway='https://gateway.example';
   await page.locator('#rivisIntegratedGateway #loginBtn').waitFor({state:'visible',timeout:15000});
   assert.equal(logouts,1);assert.equal(sessions.size,0);
   next='bob@example.test';await login(next);
+  // Confirm administrators can actually modify the fixture user list with the panel open.
+  const admin=page.locator('#rivisIntegratedGateway');
+  await admin.locator('#adminCard').waitFor({state:'visible'});
+  await admin.locator('#adminUsers').getByText('alice@example.test',{exact:true}).waitFor();
+  await admin.locator('#newUserEmail').fill('new@example.test');
+  await admin.locator('#addUserForm button[type=submit]').click();
+  await admin.locator('#adminUsers').getByText('new@example.test',{exact:true}).waitFor();
+  assert.equal(await admin.isVisible(),true);
+  await page.getByRole('button',{name:'Kembali ke RIVIS'}).click();
+  assert.equal(await admin.isVisible(),false);
+  await page.locator('#rivisIntegratedAccount').click();
+  assert.equal(await admin.isVisible(),true);
   assert.equal(popups,2);assert.equal(starts,2);assert.deepEqual(errors,[]);
-  console.log('PASS: mobile Chromium cross-origin Canvas, native account panel, one OAuth popup per login, logout and second identity, no cookie bridge.');
+  console.log('PASS: mobile Chromium cross-origin Canvas, native account panel, one OAuth popup per login, logout and second identity, admin user editing and manual return, no cookie bridge.');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});
