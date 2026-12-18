@@ -102,10 +102,31 @@ async function googleToken(params) {
   if (!response.ok || data.error) throw new Error('Google token exchange failed: '+(data.error || response.status));
   return data;
 }
+async function registerSession(session){
+ const db=database(),now=Date.now(),session_id=crypto.randomBytes(32).toString('base64url');
+ const absolute_expires_at=now+COOKIE_MAX_AGE*1000;
+ await db.prepare('DELETE FROM rivis_sessions WHERE expires_at<=?').bind(now).run();
+ const result=await db.prepare("INSERT INTO rivis_sessions(session_id,email,expires_at) SELECT ?,email,? FROM rivis_users WHERE email=? AND status='active'").bind(session_id,absolute_expires_at,session.email).run();
+ if(result.meta.changes!==1)throw new Error('Account no longer active');
+ return {...session,session_id,absolute_expires_at};
+}
+async function verifySession(session){
+ if(!/^[A-Za-z0-9_-]{43}$/.test(session?.session_id||'')||!Number.isSafeInteger(session.absolute_expires_at)||session.absolute_expires_at<=Date.now())return false;
+ const row=await database().prepare('SELECT session_id FROM rivis_sessions WHERE session_id=? AND email=? AND expires_at=? AND expires_at>?').bind(session.session_id,normalizeEmail(session.email),session.absolute_expires_at,Date.now()).first();
+ return Boolean(row);
+}
+async function revokeSession(event){
+ const s=await readSession(event);
+ if(s?.session_id&&s.email)await database().prepare('DELETE FROM rivis_sessions WHERE session_id=? AND email=?').bind(s.session_id,normalizeEmail(s.email)).run();
+}
+function pkceVerifier(state){
+ return crypto.createHmac('sha256',sessionKey()).update('rivis-pkce-v1:'+state).digest('base64url');
+}
+function pkceChallenge(state){return crypto.createHash('sha256').update(pkceVerifier(state)).digest('base64url');}
 async function activeSession(event) {
   const s=readSession(event);
   if (!s) return {error:'not_connected'};
-  if(process.env.RIVIS_MULTI_USER_ENABLED==='true'||process.env.RIVIS_DB){try{const account=await accountForSession(s);if(account.error)return account;s.user=account.user;}catch(e){return {error:e.message.includes('RIVIS_DB')?'multi_user_not_configured':'account_verification_failed'};}}
+  if(process.env.RIVIS_MULTI_USER_ENABLED==='true'||process.env.RIVIS_DB){try{if(!await verifySession(s))return {error:'needs_reconnect'};const account=await accountForSession(s);if(account.error)return account;s.user=account.user;const expected=event.headers?.['x-rivis-account'];if(expected&&expected!==s.user.email)return {error:'account_changed'};}catch(e){return {error:e.message.includes('RIVIS_DB')?'multi_user_not_configured':'account_verification_failed'};}}
   if (s.expires_at && s.expires_at > Date.now()+60_000 && s.access_token) return {session:s};
   if (!s.refresh_token) return {error:'needs_reconnect'};
   try {
@@ -123,4 +144,4 @@ function loginProof(state,expires){
  const mac=crypto.createHmac('sha256',sessionKey()).update('rivis-oauth-v1:'+state+':'+expires).digest('base64url');
  return expires+'.'+mac;
 }
-module.exports={loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
+module.exports={registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};

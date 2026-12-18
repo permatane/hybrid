@@ -174,27 +174,69 @@ async function loadIdea(event,ideaId,mode='library'){
 }
 
 const CATALOG_NAME='RIVIS_CLOUD_CATALOG.json';
-let catalogFileIdCache=new Map(),legacySnapshotCache=null,legacySnapshotAt=0;
+let legacySnapshotCache=null,legacySnapshotAt=0;
+const JSON_LIMIT=8*1024*1024,LEASE_MS=5*60*1000;
+async function acquireMutationLease(ctx){
+ if(!process.env.RIVIS_DB)return; // Legacy single-user test/handler; Pages requires D1.
+ const db=h.database(),leaseId=id('lease'),time=Date.now();
+ const result=await db.prepare('INSERT INTO rivis_cloud_locks(folder_id,lease_id,expires_at) VALUES(?,?,?) ON CONFLICT(folder_id) DO UPDATE SET lease_id=excluded.lease_id,expires_at=excluded.expires_at WHERE rivis_cloud_locks.expires_at<=?').bind(ctx.folderId,leaseId,time+LEASE_MS,time).run();
+ if(result.meta.changes!==1)throw new Error('DRIVE_JSON_CONFLICT: Another Cloud Gallery change is in progress. Retry shortly.');
+ ctx.leaseId=leaseId;
+}
+async function renewMutationLease(ctx){
+ if(!process.env.RIVIS_DB)return;
+ const time=Date.now();
+ if(!ctx.leaseId)throw new Error('DRIVE_JSON_CONFLICT: Missing Cloud Gallery write lease.');
+ const result=await h.database().prepare('UPDATE rivis_cloud_locks SET expires_at=? WHERE folder_id=? AND lease_id=? AND expires_at>?').bind(time+LEASE_MS,ctx.folderId,ctx.leaseId,time).run();
+ if(result.meta.changes!==1)throw new Error('DRIVE_JSON_CONFLICT: Cloud Gallery write lease expired. Retry.');
+}
+async function releaseMutationLease(ctx){
+ if(ctx.leaseId)await h.database().prepare('DELETE FROM rivis_cloud_locks WHERE folder_id=? AND lease_id=?').bind(ctx.folderId,ctx.leaseId).run();
+}
+async function boundedJsonText(res){
+ const size=Number(res.headers?.get?.('content-length')||0);
+ if(size>JSON_LIMIT)throw new Error('JSON document exceeds the 8 MB safety limit.');
+ if(!res.body?.getReader){const raw=await res.text();if(Buffer.byteLength(raw,'utf8')>JSON_LIMIT)throw new Error('JSON document exceeds the 8 MB safety limit.');return raw;}
+ const reader=res.body.getReader(),decoder=new TextDecoder(),parts=[];
+ let total=0,finished=false,timer;
+ try{
+  const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Drive JSON read timed out')),22000);});
+  while(true){const {value,done}=await Promise.race([reader.read(),deadline]);if(done){finished=true;break;}total+=value.byteLength;if(total>JSON_LIMIT)throw new Error('JSON document exceeds the 8 MB safety limit.');parts.push(decoder.decode(value,{stream:true}));}
+  parts.push(decoder.decode());return parts.join('');
+ }finally{clearTimeout(timer);if(!finished)reader.cancel().catch(()=>{});}
+}
 function driveError(label,response,data){return new Error(label+' ('+response.status+'): '+String(data?.error?.message||data?.message||'Google Drive API error').slice(0,900));}
-async function driveFetch(ctx,url,options={},timeout=22000){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
+async function driveFetch(ctx,url,options={},timeout=22000){if(options.method&&options.method!=='GET')await renewMutationLease(ctx);const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
 async function driveFindJson(ctx,name){
  const q="'"+ctx.folderId+"' in parents and name = '"+String(name).replace(/'/g,"\\'")+"' and trashed = false";
- const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('files(id,name,mimeType,modifiedTime,version,parents)');
+ const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,modifiedTime,version,parents)');
  const res=await driveFetch(ctx,url),data=await res.json().catch(()=>({}));if(!res.ok)throw driveError('Drive JSON index search failed',res,data);
- return (data.files||[]).find(file=>file.mimeType==='application/json'&&file.parents?.includes(ctx.folderId))||null;
+ const matches=(data.files||[]).filter(file=>file.name===name&&file.mimeType==='application/json'&&file.parents?.includes(ctx.folderId));
+ if(matches.length>1||data.nextPageToken)throw new Error('DRIVE_JSON_CONFLICT: Ambiguous Drive JSON filename; resolve duplicates before writing.');
+ return matches[0]||null;
 }
-async function driveReadJson(ctx,fileId){
+async function validateJsonOwnership(ctx,fileId,name){
+ if(!h.validFileId(fileId))throw new Error('Invalid Drive JSON ID');
+ const meta=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed,version');
+ const file=await meta.json().catch(()=>({}));
+ if(!meta.ok)throw driveError('Drive JSON read failed',meta,file);
+ if(file.trashed||file.name!==name||file.mimeType!=='application/json'||!file.parents?.includes(ctx.folderId))throw new Error('Drive JSON ownership or filename mismatch');
+ return meta;
+}
+async function driveReadJson(ctx,fileId,name){
+ await validateJsonOwnership(ctx,fileId,name);
  const res=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?alt=media&supportsAllDrives=true');
  if(!res.ok){const data=await res.json().catch(()=>({}));throw driveError('Drive JSON read failed',res,data);}
- const raw=await res.text();let document;try{document=JSON.parse(raw);}catch(_){throw new Error('JSON file in Google Drive is invalid: '+fileId);}
+ const raw=await boundedJsonText(res);let document;try{document=JSON.parse(raw);}catch(_){throw new Error('JSON file in Google Drive is invalid: '+fileId);}
  return {document,etag:res.headers?.get?.('etag')||''};
 }
 async function driveWriteJson(ctx,{fileId=null,name,document,etag=''}){
  const payload=JSON.stringify(document);if(Buffer.byteLength(payload,'utf8')>8*1024*1024)throw new Error('JSON document exceeds the 8 MB safety limit.');
  if(fileId){
-  let currentEtag=etag;
-  if(!currentEtag){const meta=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?supportsAllDrives=true&fields=id,name,mimeType,version');const metaData=await meta.json().catch(()=>({}));if(!meta.ok)throw driveError('Drive JSON metadata read failed',meta,metaData);currentEtag=meta.headers?.get?.('etag')||'';}
-  const headers={'Content-Type':'application/json; charset=UTF-8'};if(currentEtag)headers['If-Match']=currentEtag;
+  await validateJsonOwnership(ctx,fileId,name);
+  const currentEtag=etag;
+  if(!currentEtag)throw new Error('DRIVE_JSON_CONFLICT: Missing ETag from the original document read; refusing unversioned update.');
+  const headers={'Content-Type':'application/json; charset=UTF-8','If-Match':currentEtag};
   const url='https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(fileId)+'?uploadType=media&supportsAllDrives=true&fields=id,name,mimeType,modifiedTime,version';
   const res=await driveFetch(ctx,url,{method:'PATCH',headers,body:payload}),data=await res.json().catch(()=>({}));
   if(res.status===412)throw new Error('DRIVE_JSON_CONFLICT: File changed during save. Retry the operation.');
@@ -207,16 +249,15 @@ async function driveWriteJson(ctx,{fileId=null,name,document,etag=''}){
  if(!res.ok)throw driveError('Drive JSON create failed',res,data);return {fileId:data.id,etag:res.headers?.get?.('etag')||''};
 }
 async function getCatalog(ctx){
- const cached=catalogFileIdCache.get(ctx.folderId);
- if(cached){try{return {fileId:cached,...await driveReadJson(ctx,cached)};}catch(_){catalogFileIdCache.delete(ctx.folderId);}}
  const file=await driveFindJson(ctx,CATALOG_NAME);
  if(!file)return null;
- catalogFileIdCache.set(ctx.folderId,file.id);
- return {fileId:file.id,...await driveReadJson(ctx,file.id)};
+ const current=await driveReadJson(ctx,file.id,CATALOG_NAME);
+ if(!current.document||!Array.isArray(current.document.ideas))throw new Error('Invalid Drive JSON catalog; no replacement was created.');
+ return {fileId:file.id,...current};
 }
 function emptyCatalog(){return {schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:'complete',offset:0,total:0,source:'new'},ideas:[]};}
-async function createCatalog(ctx,catalog){const saved=await driveWriteJson(ctx,{name:CATALOG_NAME,document:catalog});catalogFileIdCache.set(ctx.folderId,saved.fileId);return saved.fileId;}
-async function saveCatalog(ctx,catalog,fileId,etag=''){catalog.revision=Number(catalog.revision||0)+1;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag});catalogFileIdCache.set(ctx.folderId,saved.fileId);return saved;}
+async function createCatalog(ctx,catalog){const saved=await driveWriteJson(ctx,{name:CATALOG_NAME,document:catalog});return {fileId:saved.fileId,...await driveReadJson(ctx,saved.fileId,CATALOG_NAME)};}
+async function saveCatalog(ctx,catalog,fileId,etag=''){catalog.revision=Number(catalog.revision||0)+1;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag});return saved;}
 function assetFromRow(r){return {assetId:r[0],ideaId:r[1],sceneId:r[2]||'',assetType:r[3]||'reference',driveFileId:r[4]||'',fileName:r[5]||'',mimeType:r[6]||'',format:r[7]||'',width:r[8]||'',height:r[9]||'',megapixels:r[10]||'',fileSizeBytes:r[11]||'',version:r[12]||1,isActive:r[13]??'true',createdAt:r[14]||'',sourceAssetId:r[15]||''};}
 function promptFromRow(r){return {...jsonObject(r[11]),promptId:r[0],ideaId:r[1],promptType:r[2],version:r[3],simplePrompt:r[4],visualPrompt:r[5],finalPrompt:r[6],referenceAssetId:r[7],activeVersion:r[8],createdAt:r[9],updatedAt:r[10]};}
 function groupFromRow(r){return {groupId:r[0],ideaId:r[1],groupType:r[2],groupTitle:r[3],seriesBible:r[4],continuityLock:r[5],visualStyle:r[6],colorPalette:r[7],characterDescription:r[8],location:r[9],sceneCount:r[10],createdAt:r[11],updatedAt:r[12]};}
@@ -269,22 +310,33 @@ function catalogSummary(doc,fileId){
  };
 }
 function cleanJsonValue(value){if(typeof value==='string'&&(value.startsWith('data:image/')||value.startsWith('blob:')))return '';if(Array.isArray(value))return value.map(cleanJsonValue);if(value&&typeof value==='object'){const out={};for(const [key,item] of Object.entries(value)){if(['referenceImageBlob','referenceImageFile','imageBase64'].includes(key))continue;out[key]=cleanJsonValue(item);}return out;}return value;}
+async function readExistingIdea(ctx,ideaId,fileId=''){
+ const name='RIVIS_IDEA_'+ideaId+'.json';
+ const found=fileId||((await driveFindJson(ctx,name))?.id||'');
+ if(!found)return null;
+ const loaded=await driveReadJson(ctx,found,name);
+ if(String(loaded.document?.idea?.ideaId)!==ideaId)throw new Error('DRIVE_JSON_CONFLICT: Idea JSON identity mismatch.');
+ return {fileId:found,...loaded};
+}
 async function writeIdeaDocument(ctx,doc,fileId='',etag=''){
- const safeId=String(doc.idea?.ideaId||'').replace(/[^A-Za-z0-9_-]/g,'_').slice(0,128);if(!safeId)throw new Error('Invalid ideaId for Drive JSON document.');
- const name='RIVIS_IDEA_'+safeId+'.json';let existing=fileId;if(!existing){const found=await driveFindJson(ctx,name);existing=found?.id||'';}
- return (await driveWriteJson(ctx,{fileId:existing||null,name,document:cleanJsonValue(doc),etag})).fileId;
+ const safeId=String(doc.idea?.ideaId||'');if(!/^[A-Za-z0-9_-]{1,128}$/.test(safeId))throw new Error('Invalid ideaId for Drive JSON document.');
+ const name='RIVIS_IDEA_'+safeId+'.json';
+ // Callers must read existing documents before updating; never discover a newer
+ // revision and patch it using an older snapshot.
+ if(!fileId&&(await driveFindJson(ctx,name)))throw new Error('DRIVE_JSON_CONFLICT: Idea already exists; retry the save.');
+ return (await driveWriteJson(ctx,{fileId:fileId||null,name,document:cleanJsonValue(doc),etag})).fileId;
 }
 async function initializeCatalog(ctx){
  const current=await getCatalog(ctx);if(current)return current;
- if(ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID())){const docs=await readLegacySnapshot(ctx),catalog={schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:docs.length?'pending':'complete',offset:0,total:docs.length,source:'Google Sheets'},ideas:docs.map(doc=>catalogSummary(doc,''))};const fileId=await createCatalog(ctx,catalog);return {fileId,document:catalog,etag:''};}
- const catalog=emptyCatalog(),fileId=await createCatalog(ctx,catalog);return {fileId,document:catalog,etag:''};
+ if(ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID())){const docs=await readLegacySnapshot(ctx),catalog={schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:docs.length?'pending':'complete',offset:0,total:docs.length,source:'Google Sheets'},ideas:docs.map(doc=>catalogSummary(doc,''))};return createCatalog(ctx,catalog);}
+ return createCatalog(ctx,emptyCatalog());
 }
 async function migrateLegacyBatch(ctx,limit=8){
  if(!ctx.allowLegacyMigration)throw new Error('Legacy migration is available to the administrator account only.');
  const current=await initializeCatalog(ctx),catalog=current.document;if(catalog.migration?.status==='complete')return {done:true,migrated:0,total:Number(catalog.migration.total||0),offset:Number(catalog.migration.offset||0)};
  if(!h.validFileId(SPREADSHEET_ID()))throw new Error('Legacy migration requires RIVIS_SPREADSHEET_ID. Keep the old Spreadsheet ID configured until migration is complete.');
  const docs=await readLegacySnapshot(ctx),total=docs.length,offset=Math.max(0,Math.min(total,Number(catalog.migration?.offset)||0)),batch=docs.slice(offset,Math.min(total,offset+Math.max(1,Math.min(8,Number(limit)||8))));
- const results=await Promise.all(batch.map(async doc=>{const entry=catalog.ideas.find(x=>String(x.ideaId)===String(doc.idea.ideaId)),fileId=await writeIdeaDocument(ctx,doc,entry?.fileId||'');return {ideaId:doc.idea.ideaId,fileId,summary:catalogSummary(doc,fileId)};}));
+ const results=await Promise.all(batch.map(async doc=>{const entry=catalog.ideas.find(x=>String(x.ideaId)===String(doc.idea.ideaId)),loaded=await readExistingIdea(ctx,String(doc.idea.ideaId),entry?.fileId||''),fileId=loaded?.fileId||await writeIdeaDocument(ctx,doc);return {ideaId:doc.idea.ideaId,fileId,summary:catalogSummary(loaded?.document||doc,fileId)};}));
  const latest=await getCatalog(ctx);if(!latest)throw new Error('Cloud JSON catalog disappeared during migration.');
  for(const result of results){const index=latest.document.ideas.findIndex(x=>String(x.ideaId)===String(result.ideaId));if(index>=0)latest.document.ideas[index]=result.summary;else latest.document.ideas.push(result.summary);}
  const nextOffset=Math.min(total,offset+batch.length);latest.document.migration={status:nextOffset>=total?'complete':'pending',offset:nextOffset,total,source:'Google Sheets',completedAt:nextOffset>=total?now():null};
@@ -350,7 +402,7 @@ async function updateCatalogEntry(ctx,summary,initialCurrent=null){
 }
 async function updateIdeaStatus(ctx,ideaId,status){
  const catalog=await ensureJsonCatalog(ctx);if(!catalog)return {migrationRequired:true};const entry=catalog.document.ideas.find(x=>String(x.ideaId)===String(ideaId));if(!entry||!entry.fileId)return null;
- const loaded=await driveReadJson(ctx,entry.fileId),doc=loaded.document;doc.idea=doc.idea||{};doc.idea.status=status;doc.idea.updatedAt=now();
+ const loaded=await driveReadJson(ctx,entry.fileId,'RIVIS_IDEA_'+ideaId+'.json'),doc=loaded.document;doc.idea=doc.idea||{};doc.idea.status=status;doc.idea.updatedAt=now();
  const saved=await driveWriteJson(ctx,{fileId:entry.fileId,name:'RIVIS_IDEA_'+String(ideaId)+'.json',document:cleanJsonValue(doc),etag:loaded.etag});await updateCatalogEntry(ctx,catalogSummary(doc,saved.fileId),catalog);return {ideaId,status,retainedDriveAssets:true};
 }
 
@@ -429,7 +481,7 @@ async function deleteIdeaPermanently(ctx,ideaId){
  if(!entry)return null;
  if(!h.validFileId(String(entry.fileId||'')))throw new Error('Invalid idea JSON file ID; deletion cancelled');
  let doc=null;
- try{doc=(await driveReadJson(ctx,entry.fileId)).document;}
+ try{doc=(await driveReadJson(ctx,entry.fileId,'RIVIS_IDEA_'+ideaId+'.json')).document;}
  catch(e){if(!/Drive JSON read failed \(404\)/.test(String(e.message)))throw e;}
  if(doc?.idea&&String(doc.idea.ideaId)!==ideaId)throw new Error('Idea JSON identity mismatch');
  const all=[...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry)];
@@ -438,6 +490,7 @@ async function deleteIdeaPermanently(ctx,ideaId){
  const shared=new Set();
  for(const other of catalog.document.ideas||[])if(String(other.ideaId)!==ideaId){
   for(const ref of driveReferencedAssets(other))shared.add(String(ref.driveFileId));
+  if(other.fileId){const otherDoc=(await driveReadJson(ctx,other.fileId,'RIVIS_IDEA_'+other.ideaId+'.json')).document;if(String(otherDoc?.idea?.ideaId)!==String(other.ideaId))throw new Error('Other idea JSON identity mismatch; deletion cancelled');for(const ref of [...driveReferencedAssets(otherDoc),...driveReferencedAssets(otherDoc.idea)])shared.add(String(ref.driveFileId));}
  }
  const targets=[...unique].filter(([id])=>id!==entry.fileId&&!shared.has(id));
  const results=await boundedCloudWork(targets,4,([id,asset])=>driveDeleteVerified(ctx,id,meta=>{
@@ -478,13 +531,13 @@ exports.handler=async(event)=>{
   if(event.httpMethod==='GET'){
    const action=event.queryStringParameters?.action||'list';
    if(action==='state'){
-    const current=await ensureJsonCatalog(ctx);
-    if(!current)return h.json(200,{ok:true,storageMode:'drive-json',migrationRequired:true,migration:{status:'pending',offset:0,total:0}},headers);
+    const current=await getCatalog(ctx);
+    if(!current){const pending=ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID());return h.json(200,{ok:true,storageMode:'drive-json',migrationRequired:pending,migration:{status:pending?'pending':'complete',offset:0,total:0},totalIdeas:0},headers);}
     const migration=current.document.migration||{status:'complete',offset:0,total:0};
     return h.json(200,{ok:true,storageMode:'drive-json',migrationRequired:migration.status==='pending',migration,totalIdeas:(current.document.ideas||[]).length},headers);
    }
    if(action==='list'){
-    const current=await ensureJsonCatalog(ctx);if(!current)return h.json(200,{ok:true,storageMode:'drive-json',migrationRequired:true,ideas:[]},headers);
+    const current=await getCatalog(ctx);if(!current)return h.json(200,{ok:true,storageMode:'drive-json',migrationRequired:ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID()),ideas:[],total:0,ids:[]},headers);
     if(current.document.migration?.status==='pending')return h.json(200,{ok:true,storageMode:'drive-json',migrationRequired:true,migration:current.document.migration,ideas:[]},headers);
     const ideas=(current.document.ideas||[]).filter(x=>x.ideaId&&!['deleted','archived'].includes(String(x.status||'').toLowerCase())).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))||String(a.ideaId).localeCompare(String(b.ideaId)));
     const total=ideas.length,idsOnly=['1','true','yes'].includes(String(event.queryStringParameters?.idsOnly||'').toLowerCase());
@@ -496,22 +549,27 @@ exports.handler=async(event)=>{
    }
    if(action==='load'){
     const ideaId=String(event.queryStringParameters?.ideaId||'');if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))return h.json(400,{error:'Invalid ideaId'},headers);
-    const current=await ensureJsonCatalog(ctx);if(!current)return h.json(409,{error:'Legacy migration is required before loading this item.',migrationRequired:true},headers);
+    const current=await getCatalog(ctx);if(!current)return h.json(404,{error:'Idea not found'},headers);
     if(current.document.migration?.status==='pending')return h.json(409,{error:'Legacy migration is still in progress.',migrationRequired:true},headers);
     const entry=current.document.ideas.find(x=>String(x.ideaId)===ideaId);if(!entry||!entry.fileId||['deleted','archived'].includes(String(entry.status||'').toLowerCase()))return h.json(404,{error:'Idea not found'},headers);
-    const loaded=await driveReadJson(ctx,entry.fileId),doc=loaded.document;if(!doc?.idea||String(doc.idea.ideaId)!==ideaId)return h.json(409,{error:'Drive JSON document does not match its catalog entry.'},headers);
+    const loaded=await driveReadJson(ctx,entry.fileId,'RIVIS_IDEA_'+ideaId+'.json'),doc=loaded.document;if(!doc?.idea||String(doc.idea.ideaId)!==ideaId)return h.json(409,{error:'Drive JSON document does not match its catalog entry.'},headers);
     const idea=doc.idea;idea.cloudAssets=doc.assets||[];idea.cloudPrompts=doc.prompts||[];idea.cloudGroups=doc.groups||[];idea.cloudGroupItems=doc.groupItems||[];idea.cloudGenerationLogs=doc.generationLogs||[];
     return h.json(200,{ok:true,storageMode:'drive-json',idea,prompts:doc.prompts||[],assets:doc.assets||[],groups:doc.groups||[],groupItems:doc.groupItems||[],generationLogs:doc.generationLogs||[]},headers);
    }
    return h.json(400,{error:'Unknown action'},headers);
   }
   const body=parseBody(event);if(!body)return h.json(400,{error:'Invalid JSON body'},headers);
+  await acquireMutationLease(ctx);
+  if(body.action==='compact'){const current=await getCatalog(ctx);if(current)await compactCatalogIfNeeded(ctx,current);return h.json(200,{ok:true},headers);}
   if(body.action==='migrate')return h.json(200,{ok:true,storageMode:'drive-json',migration:await migrateLegacyBatch(ctx,body.limit||8)},headers);
   if(body.action==='save'){
    const idea=jsonObject(body.idea),ideaId=text(idea.ideaId||id('idea'),128);if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))return h.json(400,{error:'Invalid ideaId'},headers);
+   if(idea.demoOnly===true||/^OFFLINE-/i.test(ideaId))return h.json(400,{error:'Demo assets are not production data'},headers);
    const current=await ensureJsonCatalog(ctx);if(!current)return h.json(409,{error:'Legacy migration is required before saving. Keep RIVIS_SPREADSHEET_ID configured and open Cloud Gallery once.',migrationRequired:true},headers);
    if(current.document.migration?.status==='pending')return h.json(409,{error:'Legacy migration is still in progress.',migrationRequired:true},headers);
-   const existing=current.document.ideas.find(x=>String(x.ideaId)===ideaId),existingLoaded=existing?.fileId?await driveReadJson(ctx,existing.fileId):null,existingDoc=existingLoaded?.document||null;
+   const existing=current.document.ideas.find(x=>String(x.ideaId)===ideaId),existingLoaded=await readExistingIdea(ctx,ideaId,existing?.fileId||''),existingDoc=existingLoaded?.document||null;
+   if(existingDoc&&String(existingDoc?.idea?.ideaId)!==ideaId)return h.json(409,{error:'Idea JSON identity mismatch'},headers);
+   Object.assign(idea,{...existingDoc?.idea,...idea});
    idea.ideaId=ideaId;idea.createdAt=idea.createdAt||existingDoc?.idea?.createdAt||now();idea.updatedAt=now();idea.status=idea.status||'Saved';
    const prompts=Array.isArray(body.prompts)&&body.prompts.length?body.prompts:(Array.isArray(idea.cloudPrompts)?idea.cloudPrompts:(Array.isArray(idea.prompts)?idea.prompts:(existingDoc?.prompts||[])));
    const assets=Array.isArray(body.assets)&&body.assets.length?body.assets:(Array.isArray(idea.cloudAssets)?idea.cloudAssets:(existingDoc?.assets||[]));
@@ -520,7 +578,7 @@ exports.handler=async(event)=>{
    const generationLogs=Array.isArray(body.generationLogs)&&body.generationLogs.length?body.generationLogs:(Array.isArray(idea.cloudGenerationLogs)?idea.cloudGenerationLogs:(existingDoc?.generationLogs||[]));
    idea.cloudAssets=assets;idea.cloudPrompts=prompts;idea.cloudGroups=groups;idea.cloudGroupItems=groupItems;idea.cloudGenerationLogs=generationLogs;
    const doc=cleanJsonValue({schemaVersion:2,idea,prompts,assets,groups,groupItems,generationLogs,updatedAt:idea.updatedAt});
-   const fileId=await writeIdeaDocument(ctx,doc,existing?.fileId||'',existingLoaded?.etag||'');await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
+   const fileId=await writeIdeaDocument(ctx,doc,existingLoaded?.fileId||'',existingLoaded?.etag||'');await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
    return h.json(200,{ok:true,storageMode:'drive-json',ideaId,result:{idea:existing?'updated':'created',prompts:prompts.length,assets:assets.length,groups:groups.length,groupItems:groupItems.length,generationLogs:generationLogs.length},fileId},headers);
   }
   if(body.action==='metadata'){
@@ -532,7 +590,7 @@ exports.handler=async(event)=>{
     if(current.document.migration?.status==='pending')return h.json(409,{error:'Legacy migration is still in progress.',migrationRequired:true},headers);
     const entry=current.document.ideas.find(x=>String(x.ideaId)===ideaId);
     if(!entry||!entry.fileId)return h.json(404,{error:'Idea not found'},headers);
-    const loaded=await driveReadJson(ctx,entry.fileId),doc=loaded.document;
+    const loaded=await driveReadJson(ctx,entry.fileId,'RIVIS_IDEA_'+ideaId+'.json'),doc=loaded.document;
     if(!doc?.idea||String(doc.idea.ideaId)!==ideaId)return h.json(409,{error:'Drive JSON document does not match its catalog entry.'},headers);
     if(metadata)doc.idea.metadata=metadata;
     if(typeof body.metadataOutdated==='boolean')doc.idea.metadataOutdated=body.metadataOutdated;
@@ -566,7 +624,7 @@ exports.handler=async(event)=>{
   }
   return h.json(400,{error:'Unknown action'},headers);
  }catch(error){
-  const timeout=error?.name==='AbortError'||error?.name==='TimeoutError',conflict=String(error?.message||'').includes('DRIVE_JSON_CONFLICT');
+  const timeout=error?.name==='AbortError'||error?.name==='TimeoutError'||error?.message==='Drive JSON read timed out',conflict=String(error?.message||'').includes('DRIVE_JSON_CONFLICT');
   return h.json(conflict?409:timeout?504:502,{error:error.message||'Cloud JSON operation failed'},headers);
- }
+ }finally{try{await releaseMutationLease(ctx);}catch(_){/* Lease expires automatically; do not mask the operation result. */}}
 };

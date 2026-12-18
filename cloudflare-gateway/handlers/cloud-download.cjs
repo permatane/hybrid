@@ -26,7 +26,10 @@ exports.handler=async(event)=>{
   const end=Math.min(totalBytes-1,start+chunkSize-1);
   const response=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?alt=media&supportsAllDrives=true',{headers:{Authorization:'Bearer '+token,Range:'bytes='+start+'-'+end}});
   if(!response.ok)return h.json(502,{error:'Drive download failed ('+response.status+')'},headers);
-  const bytes=Buffer.from(await response.arrayBuffer());
+  if(response.status===200&&totalBytes>chunkSize)return h.json(502,{error:'Google Drive did not honor byte range'},headers);
+  if(Number(response.headers?.get?.('content-length'))>MAX_CHUNK+1024)return h.json(502,{error:'Drive chunk too large'},headers);
+  let bytes;
+  if(response.body?.getReader){const reader=response.body.getReader(),chunks=[];let size=0;while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>MAX_CHUNK+1024){await reader.cancel();return h.json(502,{error:'Drive chunk too large'},headers);}chunks.push(Buffer.from(part.value));}bytes=Buffer.concat(chunks);}else bytes=Buffer.from(await response.arrayBuffer());
   if(!bytes.length||bytes.length>MAX_CHUNK+1024)return h.json(502,{error:'Drive returned an invalid download chunk'},headers);
   if(response.status===200&&totalBytes>chunkSize)return h.json(502,{error:'Google Drive did not honor the requested byte range; retry with a smaller file'},headers);
   const rangeHeader=response.headers?.get?.('content-range')||'';

@@ -51,7 +51,7 @@ function driveJsonMock(options={}){
    })});
   }
   if(uri.includes('/drive/v3/files?q=')){
-   const nameMatch=uri.match(/name%20%3D%20%27([^%]+)%27/),name=nameMatch?decodeURIComponent(nameMatch[1]):'';
+   const nameMatch=new URL(uri).searchParams.get('q')?.match(/name = '([^']+)'/),name=nameMatch?.[1]||'';
    return response({files:[...files.values()].filter(x=>x.name===name&&x.parents.includes('folder12345')).map(x=>({id:x.id,name:x.name,mimeType:x.mimeType,parents:x.parents,version:1}))});
   }
   if(uri.includes('/upload/drive/v3/files?uploadType=multipart')){
@@ -67,6 +67,8 @@ function driveJsonMock(options={}){
   const updateMatch=uri.match(/\/upload\/drive\/v3\/files\/([^?]+)/);
   if(updateMatch&&uri.includes('uploadType=media')&&method==='PATCH'){
    const file=files.get(decodeURIComponent(updateMatch[1]));if(!file)return response({error:{message:'not found'}},404);
+   if(opts.headers['If-Match']!==file.etag)return response({error:{message:'precondition failed'}},412);
+   if(options.rejectUpdate?.(file))return response({error:{message:'simulated update failure'}},503);
    file.doc=JSON.parse(opts.body);file.etag='"rev-'+(Number(file.etag.match(/(\d+)/)?.[1]||1)+1)+'"';
    return response({id:file.id,name:file.name,mimeType:file.mimeType,modifiedTime:new Date().toISOString(),version:2},200,file.etag);
   }
@@ -79,7 +81,7 @@ function driveJsonMock(options={}){
     const patch=JSON.parse(String(opts.body));
     if(patch.trashed===true){file.trashed=true;return response({id:file.id,trashed:true},200,file.etag);}
    }
-   if(uri.includes('alt=media'))return response(JSON.stringify(file.doc),200,file.etag);
+   if(uri.includes('alt=media'))return response(JSON.stringify(file.doc),200,options.missingEtag?.(file)?'':file.etag);
    return response({id:file.id,name:file.name,mimeType:file.mimeType,parents:file.parents,description:file.description||'',trashed:file.trashed===true,version:1},200,file.etag);
   }
   throw Error('Unexpected Drive mock URL '+uri+' '+method);
@@ -477,7 +479,7 @@ test('Browser Gateway upload end-to-end recovers interrupted chunk, advances pro
  let accepted=0,failOnce=true;
  const origin='https://rivis-cloud.pages.dev';
  const opener={postMessage(message){messages.push(message);}};
- const fakeElement=()=>({dataset:{},style:{},hidden:false,disabled:false,textContent:'',value:'',lastElementChild:{textContent:''},addEventListener(){}});
+ const fakeElement=()=>({dataset:{},style:{},hidden:false,disabled:false,textContent:'',value:'',lastElementChild:{textContent:''},addEventListener(name,fn){this[name]=fn;}});
  const elements=new Map();
  const document={getElementById:id=>{if(!elements.has(id))elements.set(id,fakeElement());return elements.get(id);}};
  const json=(data,status=200)=>({ok:status<400,status,text:async()=>JSON.stringify(data)});
@@ -485,7 +487,7 @@ test('Browser Gateway upload end-to-end recovers interrupted chunk, advances pro
  const fetchMock=async(url,options={})=>{
   const path=String(url).split('/api/')[1]||'';
   if(path==='gateway-config')return json({gatewayVersion:'1.3.8',storageConfigured:true,storageMode:'drive-json'});
-  if(path==='session')return json({connected:true});
+  if(path==='session')return json({connected:true,user:{email:'test@gmail.com'}});
   if(path==='cloud-test')return json({ok:true,storageMode:'drive-json',legacyMigrationAvailable:false,folder:{name:'RIVIS'}});
   if(path==='cloud-upload-init')return json({...JSON.parse(options.body),ok:true,uploadUrl:'https://www.googleapis.com/upload/drive/v3/files?upload_id=resume_test'});
   if(path==='cloud-upload-complete'){
@@ -508,15 +510,18 @@ test('Browser Gateway upload end-to-end recovers interrupted chunk, advances pro
   }
   throw Error('Unexpected endpoint '+url);
  };
- const win={opener,addEventListener:(name,fn)=>{listeners[name]=fn;}};
- const sandbox={window:win,location:new URL(origin+'/rivis-cloud/?channel='+channel),document,
+ const win={opener,confirm:()=>true,addEventListener:(name,fn)=>{listeners[name]=fn;}};
+ const sandbox={AbortSignal,isOfflineDemo:()=>false,window:win,location:new URL(origin+'/rivis-cloud/?channel='+channel),document,
   history:{replaceState(){}},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},
   URL,Blob,AbortController,setTimeout,clearTimeout,setInterval:()=>({unref(){}}),clearInterval:()=>{},console,fetch:fetchMock};
  vm.runInNewContext(source,sandbox,{timeout:3000});
  for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
  assert.ok(listeners.message);
- listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_ACK',channel}});
- listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_COMMAND',channel,requestId:'request1',command:'upload',payload:{
+ const port={postMessage:data=>opener.postMessage(data),close(){}};
+ listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_ACK',channel,protocol:2},ports:[port]});
+ assert.equal(port.onmessage,undefined,'Unapproved pairing must not accept commands');
+ elements.get('pairCanvasBtn').click();
+ port.onmessage({data:{type:'RIVIS_CLOUD_COMMAND',channel,requestId:'request1',command:'upload',payload:{
   ideaId:'idea12345',assetId:'as_example',fileName:'cover.jpg',mimeType:'image/jpeg',size:testBlob.size,blob:testBlob,assetType:'generated'}}});
  for(let i=0;i<40&&!messages.some(x=>x.type==='RIVIS_CLOUD_RESULT');i++)await new Promise(resolve=>setTimeout(resolve,80));
  const outcome=messages.find(x=>x.type==='RIVIS_CLOUD_RESULT');
@@ -538,7 +543,7 @@ test('Mobile upload: Gateway requests 2 MiB remote Blob chunks rather than recei
  const origin='https://rivis-cloud.pages.dev';
  const testBlob=new Blob([Buffer.alloc(3*1024*1024+11,3)],{type:'image/jpeg'});
  const json=(data,status=200)=>({ok:status<400,status,text:async()=>JSON.stringify(data)});
- const elem=()=>({dataset:{},hidden:false,disabled:false,textContent:'',lastElementChild:{textContent:''},addEventListener(){}});
+ const elem=()=>({dataset:{},hidden:false,disabled:false,textContent:'',lastElementChild:{textContent:''},addEventListener(name,fn){this[name]=fn;}});
  const elements=new Map(),doc={getElementById:id=>{if(!elements.has(id))elements.set(id,elem());return elements.get(id);}};
  let bytesTransferred=0;
  const opener={postMessage(message){
@@ -548,14 +553,14 @@ test('Mobile upload: Gateway requests 2 MiB remote Blob chunks rather than recei
    setImmediate(async()=>{
     const buffer=await testBlob.slice(message.start,message.end).arrayBuffer();
     bytesTransferred+=buffer.byteLength;
-    listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_BLOB_RESPONSE',channel,requestId:message.requestId,chunkId:message.chunkId,start:message.start,end:message.end,buffer}});
+    port.onmessage({data:{type:'RIVIS_CLOUD_BLOB_RESPONSE',channel,requestId:message.requestId,chunkId:message.chunkId,start:message.start,end:message.end,buffer}});
    });
  }};
  let accepted=0,requests=0;
  const fetchMock=async(url,options={})=>{
    const api=String(url).split('/api/')[1]||'';
    if(api==='gateway-config')return json({gatewayVersion:'1.3.8',storageConfigured:true,storageMode:'drive-json'});
-   if(api==='session')return json({connected:true});
+   if(api==='session')return json({connected:true,user:{email:'test@gmail.com'}});
    if(api==='cloud-test')return json({ok:true,storageMode:'drive-json',legacyMigrationAvailable:false,folder:{name:'RIVIS'}});
    if(api==='cloud-upload-init')return json({...JSON.parse(options.body),uploadUrl:'https://www.googleapis.com/upload/drive/v3/files?upload_id=stream123'});
    if(api==='cloud-upload-complete')return json({ok:true,asset:{driveFileId:'file_test_stream123',assetId:'as_test_stream123'}});
@@ -570,14 +575,17 @@ test('Mobile upload: Gateway requests 2 MiB remote Blob chunks rather than recei
    }
    throw Error('Unexpected '+api);
  };
- const win={opener,addEventListener:(name,fn)=>{listeners[name]=fn;}};
- const sandbox={window:win,location:new URL(origin+'/rivis-cloud/?channel='+channel),document:doc,history:{replaceState(){}},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},URL,Blob,ArrayBuffer,AbortController,setTimeout,clearTimeout,setInterval:()=>({unref(){}}),clearInterval:()=>{},console,fetch:fetchMock};
+ const win={opener,confirm:()=>true,addEventListener:(name,fn)=>{listeners[name]=fn;}};
+ const sandbox={AbortSignal,isOfflineDemo:()=>false,window:win,location:new URL(origin+'/rivis-cloud/?channel='+channel),document:doc,history:{replaceState(){}},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},URL,Blob,ArrayBuffer,AbortController,setTimeout,clearTimeout,setInterval:()=>({unref(){}}),clearInterval:()=>{},console,fetch:fetchMock};
  vm.runInNewContext(source,sandbox,{timeout:3000});
  for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
- listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_ACK',channel}});
+ const port={postMessage:data=>opener.postMessage(data),close(){}};
+ listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_ACK',channel,protocol:2},ports:[port]});
+ assert.equal(port.onmessage,undefined,'Unapproved pairing must not accept commands');
+ elements.get('pairCanvasBtn').click();
  const uploadPayload={ideaId:'idea_test123',assetId:'as_test_stream123',fileName:'test.jpg',mimeType:'image/jpeg',size:testBlob.size,assetType:'generated',streamedBlob:true};
  assert.equal('blob' in uploadPayload,false,'Full Blob must not be transferred in command header');
- listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_COMMAND',channel,requestId:'requestStream123',command:'upload',payload:uploadPayload}});
+ port.onmessage({data:{type:'RIVIS_CLOUD_COMMAND',channel,requestId:'requestStream123',command:'upload',payload:uploadPayload}});
  for(let i=0;i<80&&!messages.some(m=>m.type==='RIVIS_CLOUD_RESULT');i++)await new Promise(resolve=>setTimeout(resolve,70));
  const result=messages.find(m=>m.type==='RIVIS_CLOUD_RESULT');
  assert.ok(result,'Gateway did not complete streamed upload');
@@ -601,7 +609,7 @@ test('RIVIS source bridge accepts numeric chunk IDs and rejects invalid IDs and 
  const pending=new Map([['req_ok',{blob,renew(){}}]]);
  const popup={closed:false,postMessage(message){messages.push(message);}};
  const handle=vm.runInNewContext('(function(d){'+source.slice(start,end)+'})',{
-  cloudPending:pending,gatewayPopup:popup,gatewayChannel:'test-channel',
+  cloudPending:pending,gatewayPopup:popup,gatewayPort:popup,gatewayChannel:'test-channel',
   GATEWAY_ORIGIN:'https://rivis-cloud.pages.dev'
  },{timeout:3000});
  const ask=async(chunkId,start,end)=>{
@@ -907,7 +915,7 @@ test('RIVIS Adobe Stock CSV raster uses .jpeg instead of .jpg, preserves PNG and
  const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  const start=source.indexOf('function getMetadataAssetFilename('),end=source.indexOf('\nfunction buildAdobeStockCsvRow(',start);
  assert.ok(start>0&&end>start,'Metadata filename builder is present');
- const sandbox={getCardBaseFilename:()=> 'a123_example',isRasterIdea:idea=>idea.raster,
+ const sandbox={AbortSignal,isOfflineDemo:()=>false,getCardBaseFilename:()=> 'a123_example',isRasterIdea:idea=>idea.raster,
   rasterSnapshot:idea=>({format:idea.format||'jpg'})};
  const filename=vm.runInNewContext(source.slice(start,end)+'\ngetMetadataAssetFilename',sandbox);
  assert.equal(filename({raster:true,format:'jpg'}),'a123_example-edt.jpeg');
@@ -924,7 +932,7 @@ test('METADATA Generator CSV maps .jpg to .jpeg without renaming source image',(
  const helperStart=html.indexOf('function csvRasterFilename('),helperEnd=html.indexOf('\nfunction platformKeywords(',helperStart);
  const rowStart=html.indexOf('function csvRow('),rowEnd=html.indexOf('\nfunction exportCsv(',rowStart);
  assert.ok(helperStart>0&&helperEnd>helperStart&&rowStart>0&&rowEnd>rowStart,'CSV mapping source found');
- const sandbox={platform:'adobe',platformKeywords:e=>e.metadata.tags,targetFilename:e=>e.filename};
+ const sandbox={AbortSignal,isOfflineDemo:()=>false,platform:'adobe',platformKeywords:e=>e.metadata.tags,targetFilename:e=>e.filename};
  const run=vm.runInNewContext(html.slice(helperStart,helperEnd)+'\n'+html.slice(rowStart,rowEnd)+'\n({csvRasterFilename,csvRow})',sandbox);
  const sample={filename:'product_photo.jpg',metadata:{title:'Product photo',tags:['product','photo']},category:'8'};
  assert.equal(run.csvRow(sample)[0],'product_photo.jpeg');
@@ -953,7 +961,7 @@ test('Discover Auto Generate schedules Image All and Meta All once, never cancel
  const end=source.indexOf('\nfunction setDiscoverBarCollapsed(',start);
  assert.ok(start>0&&end>start,'Auto Generate implementation must exist');
  const timers=[],runs=[],saved=new Map(),checkbox={checked:false},batchState={images:null,meta:null};
- const sandbox={
+ const sandbox={AbortSignal,isOfflineDemo:()=>false,
   byId:id=>id==='discoverAutoGenerateCheckbox'?checkbox:{id},
   safeStorageSet:(key,value)=>saved.set(key,value),
   setTimeout:fn=>{timers.push(fn);return 1;},
@@ -986,13 +994,13 @@ test('Discover Auto Generate schedules Image All and Meta All once, never cancel
  assert.equal(runs.length,4,'Turning the checkbox off must stop a pending launch');
 });
 
-test('Discover save uses only the main Auto Generate checkbox for Series and single ideas',()=>{
+test('Discover save uses only the main Auto Generate checkbox for Series and single ideas',async()=>{
  const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
- const start=source.indexOf('function saveGeneratedIdeasToLibrary(');
+ const start=source.indexOf('async function saveGeneratedIdeasToLibrary(');
  const end=source.indexOf('\nfunction isRasterMedium(',start);
  assert.ok(start>0&&end>start);
  const calls=[],checkbox={checked:true};
- const sandbox={
+ const sandbox={AbortSignal,isOfflineDemo:()=>false,
   state:{savedIdeas:[],discoveredIdeas:[],refImageUrl:null,referenceFingerprint:null,refMode:'STYLE REFERENCE',productionType:'series'},
   byId:id=>id==='discoverAutoGenerateCheckbox'?checkbox:{id},
   ensureConceptBlueprint:()=>{},persistSavedIdeas:()=>true,updateBadges:()=>{},
@@ -1002,14 +1010,14 @@ test('Discover save uses only the main Auto Generate checkbox for Series and sin
   batchState:{images:null}
  };
  const save=vm.runInNewContext(source.slice(start,end)+'\nsaveGeneratedIdeasToLibrary',sandbox);
- assert.equal(save([{ideaId:'auto_idea_001'}]),1);
+ assert.equal(await save([{ideaId:'auto_idea_001'}]),1);
  assert.deepEqual(calls,['library','image-and-meta']);
  checkbox.checked=false;
- assert.equal(save([{ideaId:'auto_idea_002'}]),1);
+ assert.equal(await save([{ideaId:'auto_idea_002'}]),1);
  assert.deepEqual(calls,['library','image-and-meta','library'],
   'Unchecked Auto Generate must not start image-only automation in Series');
  sandbox.state.productionType='single';checkbox.checked=true;
- assert.equal(save([{ideaId:'auto_idea_003'}]),1);
+ assert.equal(await save([{ideaId:'auto_idea_003'}]),1);
  assert.deepEqual(calls,['library','image-and-meta','library','library','image-and-meta']);
 });
 
@@ -1142,7 +1150,7 @@ test('Gemini Canvas 401 HTML response reports access issue without forcing API k
  const classes=new Set(['hidden']),modal={classList:{remove:x=>classes.delete(x)}};
  const noticeClasses=new Set(['hidden']),notice={textContent:'',classList:{remove:(...items)=>items.forEach(x=>noticeClasses.delete(x)),add:(...items)=>items.forEach(x=>noticeClasses.add(x))}};
  const requestedUrls=[];
- const context={state:{apiKey:''},byId:id=>id==='apiKeyModal'?modal:id==='rvisGeminiAuthNotice'?notice:null,
+ const context={AbortSignal,state:{apiKey:''},byId:id=>id==='apiKeyModal'?modal:id==='rvisGeminiAuthNotice'?notice:null,
   fetch:async url=>{requestedUrls.push(String(url));return{status:401,statusText:'Unauthorized',ok:false,json:async()=>{throw Error('<html> Unauthorized');}};}};
  const api=vm.runInNewContext(source.slice(start,end)+'\nrivisGeminiApiOnce',context);
  await assert.rejects(()=>api('gemini-3-flash-preview',{contents:[]}),error=>{
@@ -1166,7 +1174,7 @@ test('Gemini invalid custom key 401 is redacted and no HTML is displayed',async(
  const start=source.indexOf('function rivisGeminiAuthError('),end=source.indexOf('\n/* RIVIS 3.1.56:',start);
  const key='AIzaEXAMPLE_PRIVATE_API_KEY_NEVER_SHOW_ME_12345';
  const dialog={classList:{remove:()=>{}}},notice={textContent:'',classList:{remove:()=>{},add:()=>{}}};
- const context={state:{apiKey:key},byId:id=>id==='apiKeyModal'?dialog:id==='rvisGeminiAuthNotice'?notice:null,
+ const context={AbortSignal,state:{apiKey:key},byId:id=>id==='apiKeyModal'?dialog:id==='rvisGeminiAuthNotice'?notice:null,
   fetch:async()=>({status:401,ok:false,json:async()=>({error:{message:'API invalid '+key+'?key='+key}})})};
  const api=vm.runInNewContext(source.slice(start,end)+'\nrivisGeminiApiOnce',context);
  await assert.rejects(()=>api('gemini-3-flash-preview',{contents:[]}),error=>{
@@ -1182,7 +1190,7 @@ test('Gemini invalid custom key 401 is redacted and no HTML is displayed',async(
 test('Gemini request keeps retry signal on HTTP 429 even for non-JSON responses',async()=>{
  const source=fs.readFileSync(path.join(root,'hybrid/rivis.ai.js'),'utf8');
  const start=source.indexOf('function rivisGeminiAuthError('),end=source.indexOf('\n/* RIVIS 3.1.56:',start);
- const run=vm.runInNewContext(source.slice(start,end)+'\nrivisGeminiApiOnce',{
+ const run=vm.runInNewContext(source.slice(start,end)+'\nrivisGeminiApiOnce',{AbortSignal,
   state:{apiKey:''},byId:()=>null,
   fetch:async()=>({status:429,ok:false,json:async()=>{throw Error('rate limited HTML');}})
  });
@@ -1205,7 +1213,7 @@ test('Gemini Canvas automatic authentication uses blank-key first, then legacy b
  const ai=fs.readFileSync(path.join(root,'hybrid/rivis.ai.js'),'utf8');
  const start=ai.indexOf('function rivisGeminiAuthError('),end=ai.indexOf('\n/* RIVIS 3.1.56:',start);
  const requests=[];
- const context={state:{apiKey:''},byId:()=>null,fetch:async url=>{
+ const context={AbortSignal,state:{apiKey:''},byId:()=>null,fetch:async url=>{
   requests.push(String(url));
   if(requests.length===1)return{status:401,ok:false,json:async()=>{throw Error('Canvas login HTML');}};
   return{status:200,ok:true,json:async()=>({candidates:[{content:{parts:[{text:'OK'}]}}]})};
@@ -1223,7 +1231,7 @@ test('Gemini Canvas automatic blank-key authentication succeeds without promptin
  const start=ai.indexOf('function rivisGeminiAuthError('),end=ai.indexOf('\n/* RIVIS 3.1.56:',start);
  const requests=[];let prompted=false;
  const run=vm.runInNewContext(ai.slice(start,end)+'\nrivisGeminiApiOnce',{
-  state:{apiKey:''},byId:()=>({classList:{remove:()=>{prompted=true;},add:()=>{}}}),
+  AbortSignal,state:{apiKey:''},byId:()=>({classList:{remove:()=>{prompted=true;},add:()=>{}}}),
   fetch:async url=>{requests.push(String(url));return{status:200,ok:true,json:async()=>({candidates:[{content:{parts:[{text:'OK'}]}}]})};}
  });
  const result=await run('gemini-3-flash-preview',{contents:[]});
@@ -1238,7 +1246,7 @@ test('Gemini Canvas automatic mode retries a denied model request without insert
  const start=ai.indexOf('function rivisGeminiAuthError('),end=ai.indexOf('\n/* RIVIS 3.1.56:',start);
  const requests=[];
  const run=vm.runInNewContext(ai.slice(start,end)+'\nrivisGeminiApiOnce',{
-  state:{apiKey:''},byId:()=>null,fetch:async url=>{
+  AbortSignal,state:{apiKey:''},byId:()=>null,fetch:async url=>{
    requests.push(String(url));
    if(requests.length===1)return{status:403,ok:false,json:async()=>({error:{message:'Unregistered caller'}})};
    return{status:200,ok:true,json:async()=>({candidates:[{content:{parts:[{text:'OK'}]}}]})};
@@ -1363,4 +1371,105 @@ test('RIVIS UI access gate is enabled only by admin-managed Gateway mode',()=>{
  assert.match(support,/config\.multiUserEnabled===true/);
  assert.match(support,/gatewayVerified\)\{accessGate\.hidden=true/);
  assert.match(support,/Hanya Gmail yang didaftarkan admin/);
+});
+
+test('Read-only catalog list and state never initialize a Drive file',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();
+ global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session)};
+  for(const action of ['list','state'])assert.equal((await handler({httpMethod:'GET',headers,queryStringParameters:{action}})).statusCode,200);
+  assert.equal(mock.files.size,0);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Catalog entry cannot read JSON moved outside the personal Drive folder',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'audit_fixture',conceptName:'test'}})});
+  assert.equal(saved.statusCode,200,saved.body);
+  mock.files.get(JSON.parse(saved.body).fileId).parents=['foreign_folder'];
+  const read=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'load',ideaId:'audit_fixture'}});
+  assert.notEqual(read.statusCode,200);
+  assert.match(read.body,/ownership|filename/i);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Library write acknowledgement waits for the account-bound transaction and reports failure',async()=>{
+ const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const start=source.indexOf('function persistSavedIdeas(){'),end=source.indexOf('let libraryDeleteBusy',start);
+ let complete,fail,key,record;
+ const env={offlineTestMode:false,libraryAccount:'alice@gmail.com',libraryReady:true,state:{savedIdeas:[{ideaId:'one',nested:{value:1}}]},libraryPaintDirty:false,
+  ensureConceptBlueprint(){},refreshStorageStatus(){},structuredClone,showToast(){},isOfflineDemo:()=>false,
+  libraryPersistQueue:Promise.resolve(),accountLibraryKey:account=>'library:'+account,
+  idbSet:(k,v)=>{key=k;record=v;return new Promise((r,j)=>{complete=r;fail=j;});}};
+ const run=vm.runInNewContext(source.slice(start,end)+'\npersistSavedIdeas',env);
+ let acknowledged=false;const result=run().then(v=>{acknowledged=true;return v;});
+ env.libraryAccount='bob@gmail.com';env.state.savedIdeas[0].nested.value=2;
+ await new Promise(r=>setImmediate(r));assert.equal(acknowledged,false);
+ assert.equal(key,'library:alice@gmail.com');assert.equal(record[0].nested.value,1);
+ complete(true);assert.equal(await result,true);
+ const bad=run();await new Promise(r=>setImmediate(r));fail(new Error('quota'));assert.equal(await bad,false);
+});
+
+test('Spreadsheet CSV escapes formula-starting values including minus and preserves normal cells',()=>{
+ const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const start=source.indexOf('function adobeCsvCell('),end=source.indexOf('\n',start);
+ const cell=vm.runInNewContext(source.slice(start,end)+'\nadobeCsvCell',{});
+ for(const v of ['=2+2','  +1','-1','\t@test'])assert.ok(cell(v).startsWith("\"'"));
+ assert.equal(cell('red, blue'),'"red, blue"');assert.equal(cell('a"b'),'"a""b"');
+});
+
+test('Drive save retries an orphan without creating a duplicate and preserves its assets',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000}),orig=global.fetch;
+ let failCatalog=true;
+ const mock=driveJsonMock({rejectUpdate:file=>failCatalog&&file.name==='RIVIS_CLOUD_CATALOG.json'});
+ global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const save=body=>handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',...body})});
+  const ideaId='orphan_fixture';
+  const first=await save({idea:{ideaId,conceptName:'first'},assets:[{assetId:'fixture_asset',driveFileId:'fixture_drive',assetType:'generated'}]});
+  assert.equal(first.statusCode,502,first.body);assert.equal(mock.files.size,2);
+  failCatalog=false;
+  const retry=await save({idea:{ideaId,conceptName:'retry'}});
+  assert.equal(retry.statusCode,200,retry.body);assert.equal(mock.files.size,2);
+  const doc=mock.files.get(JSON.parse(retry.body).fileId).doc;
+  assert.equal(doc.idea.conceptName,'retry');assert.equal(doc.assets.length,1);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Drive refuses an update without the ETag from the document read and rejects duplicate catalogs',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000}),orig=global.fetch;
+ let omit=false;
+ const mock=driveJsonMock({missingEtag:file=>omit&&file.name.startsWith('RIVIS_IDEA_')});global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const save=name=>handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'etag_fixture',conceptName:name}})});
+  const initial=await save('initial');assert.equal(initial.statusCode,200,initial.body);
+  omit=true;
+  const rejected=await save('rejected');assert.equal(rejected.statusCode,409,rejected.body);
+  assert.equal(mock.files.get(JSON.parse(initial.body).fileId).doc.idea.conceptName,'initial');
+  const catalog=[...mock.files.values()].find(f=>f.name==='RIVIS_CLOUD_CATALOG.json');
+  mock.files.set('duplicate_catalog',{...catalog,id:'duplicate_catalog'});
+  const listed=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}});
+  assert.equal(listed.statusCode,409,listed.body);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Library deletion waits for persistence, restores failed cards and does not restore data into a switched account',async()=>{
+ const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ let settle;const messages=[];
+ const env={offlineTestMode:false,libraryAccount:'alice@gmail.com',libraryReady:true,state:{savedIdeas:[{ideaId:'one'},{ideaId:'two'}]},
+  persistSavedIdeas:()=>new Promise(resolve=>settle=resolve),showToast:(msg,type)=>messages.push([msg,type]),updateBadges(){},renderSavedIdeasGrid(){},refreshStorageStatus(){}};
+ const remove=vm.runInNewContext(source.slice(source.indexOf('let libraryDeleteBusy'),source.indexOf('let clearAllSavedArmed'))+'\nremoveSavedIdea',env);
+ const first=remove('one');assert.equal(messages.length,0);assert.equal(env.state.savedIdeas.length,1);
+ settle(false);assert.equal(await first,false);assert.equal(env.state.savedIdeas.length,2);assert.equal(messages.at(-1)[1],'error');
+ const second=remove('one');settle(true);assert.equal(await second,true);assert.equal(messages.at(-1)[1],'success');
+ const third=remove('two');env.libraryAccount='bob@gmail.com';env.state.savedIdeas=[{ideaId:'bob'}];settle(false);assert.equal(await third,false);assert.equal(env.state.savedIdeas[0].ideaId,'bob');
 });

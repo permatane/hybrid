@@ -26,9 +26,9 @@ exports.handler=async(event)=>{
  try{
   const {clientId,clientSecret}=h.tokenEnv();
   stage='token_exchange';
-  const tokens=await h.googleToken({client_id:clientId,client_secret:clientSecret,redirect_uri:h.redirectUri(),code,grant_type:'authorization_code'});
+  const tokens=await h.googleToken({client_id:clientId,client_secret:clientSecret,redirect_uri:h.redirectUri(),code,code_verifier:h.pkceVerifier(state),grant_type:'authorization_code'});
   if(!tokens.access_token)return reject('no_access_token');
-  const session={access_token:tokens.access_token,refresh_token:tokens.refresh_token||'',expires_at:Date.now()+(Number(tokens.expires_in)||3600)*1000};
+  let session={access_token:tokens.access_token,refresh_token:tokens.refresh_token||'',expires_at:Date.now()+(Number(tokens.expires_in)||3600)*1000};
   if(process.env.RIVIS_MULTI_USER_ENABLED==='true'||process.env.RIVIS_DB){
    stage='google_identity';
    const identity=await h.googleIdentity(tokens.access_token);
@@ -38,6 +38,7 @@ exports.handler=async(event)=>{
    if(authorized.error)return reject(authorized.error);
    // activeSession resolves the current role and private folder from D1 on every request.
    session.email=authorized.user.email;
+   session=await h.registerSession(session);
   }
   stage='session_encryption';
   const savedSession=await h.sessionCookie(session);
