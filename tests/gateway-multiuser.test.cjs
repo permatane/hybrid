@@ -15,12 +15,13 @@ test('Cloudflare gateway with independent Google identities',async t=>{
  db.exec(`CREATE TABLE rivis_users(email TEXT PRIMARY KEY COLLATE NOCASE,name TEXT,role TEXT,status TEXT,drive_folder_id TEXT,created_at TEXT,updated_at TEXT,last_seen_at TEXT);
 `);
  const env={GOOGLE_CLIENT_ID:'test',GOOGLE_CLIENT_SECRET:'test',RIVIS_SESSION_SECRET:Buffer.alloc(32,1).toString('base64'),
-  RIVIS_ADMIN_EMAIL:'admin@gmail.com',RIVIS_DRIVE_FOLDER_ID:'folder_admin',RIVIS_DB:{prepare(sql){
+  RIVIS_ADMIN_EMAIL:'admin@gmail.com',RIVIS_DRIVE_FOLDER_ID:'folder_admin',RIVIS_CLOUD_QUEUE_WAIT_MS:'1000',RIVIS_DB:{prepare(sql){
    const stmt=db.prepare(sql);
    return {first:()=>stmt.get(),all:()=>({results:stmt.all()}),bind:(...args)=>({first:()=>stmt.get(...args),run:()=>({meta:stmt.run(...args)})})};
   }}};
  db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0003_session_registry.sql'),'utf8'));
  db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0004_cloud_mutation_locks.sql'),'utf8'));
+ db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0006_cloud_mutation_queue.sql'),'utf8'));
  db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0005_canvas_sessions.sql'),'utf8')); let scope=drive,denyFolder=false;
  const created=[];
  // Drive v3 fixture with real Response headers and no ETag on either
@@ -289,9 +290,23 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   insert.run('folder_bob','lease_busy',Date.now()+60000);
   const blocked=await api('cloud-data',bob,{action:'compact'});
   assert.equal(blocked.status,409,await blocked.text());
-  assert.equal((await api('cloud-data',alice,{action:'compact'})).status,200);
+  assert.equal((await api('cloud-data',alice,{action:'compact'})).status,200,'different user folders must not wait behind Bob');
+   assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_queue').get().n,0,'timed-out queue tickets must be removed');
   db.prepare('UPDATE rivis_cloud_locks SET expires_at=? WHERE folder_id=?').run(Date.now()-1,'folder_bob');
   assert.equal((await api('cloud-data',bob,{action:'compact'})).status,200);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_locks').get().n,0);
+  // Two same-folder mutations wait in FIFO order, then both complete after the active lease clears.
+  insert.run('folder_bob','lease_queue_fixture',Date.now()+60000);
+  const first=api('cloud-data',bob,{action:'compact'});
+  await new Promise(resolve=>setTimeout(resolve,100));
+  const second=api('cloud-data',bob,{action:'compact'});
+  await new Promise(resolve=>setTimeout(resolve,200));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_queue WHERE folder_id=?').get('folder_bob').n,2);
+  db.prepare('UPDATE rivis_cloud_locks SET expires_at=? WHERE folder_id=?').run(Date.now()-1,'folder_bob');
+  const [firstResult,secondResult]=await Promise.all([first,second]);
+  assert.equal(firstResult.status,200,await firstResult.clone().text());
+  assert.equal(secondResult.status,200,await secondResult.clone().text());
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_queue').get().n,0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_locks').get().n,0);
  });
  await t.test('Drive v3 without ETags saves under version checks and rejects stale or unverifiable snapshots',async()=>{

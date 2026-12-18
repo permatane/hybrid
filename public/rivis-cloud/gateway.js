@@ -160,11 +160,20 @@ function createRivisGateway(options={}) {
       const raw=await response.text();
       let body={};try{body=raw?JSON.parse(raw):{};}catch(_){body={raw:raw.slice(0,500)};}
       if(response.status===401||response.status===403&&body.error==='account_changed'){closePair();canvasToken='';signedIn=false;verifiedSelection=false;currentUser=null;render();}
-      if(!response.ok)throw new Error(body.error||body.raw||('HTTP '+response.status+' di '+path));
+      if(!response.ok)throw new Error((response.status===409&&String(body.error||'').startsWith('DRIVE_JSON_QUEUE_WAIT:')?'RIVIS_QUEUE_WAIT: ':'')+(body.error||body.raw||('HTTP '+response.status+' di '+path)));
       return body;
     }finally{clearTimeout(timer);}
   }
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  async function cloudMutation(payload,timeoutMs=90000){
+    for(let attempt=0;attempt<4;attempt++){
+      try{return await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)},timeoutMs);}
+      catch(error){
+        if(!String(error?.message||'').startsWith('RIVIS_QUEUE_WAIT:')||attempt===3)throw error;
+        await delay(300*(attempt+1));
+      }
+    }
+  }
   function progress(requestId,stage,completed,total,messageText){
     const percent=total>0?Math.min(100,Math.round(completed/total*100)):0;
     emit('RIVIS_CLOUD_PROGRESS',{requestId,stage,completed,total,percent,message:messageText||''});
@@ -337,7 +346,7 @@ function createRivisGateway(options={}) {
       let state=await request('cloud-data?action=state');let batches=0;
       while(state.migrationRequired){
         if(++batches>500)throw new Error('Migrasi Cloud lama melewati batas batch pengaman. Silakan ulangi dari Cloud Gallery.');
-        const migrated=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'migrate',limit:8})},90000),migration=migrated.migration||{};
+        const migrated=await cloudMutation({action:'migrate',limit:8},90000),migration=migrated.migration||{};
         progress(requestId,'migration',Number(migration.offset)||0,Number(migration.total)||0,'Migrasi data lama ke Drive JSON: '+(Number(migration.offset)||0)+' / '+(Number(migration.total)||0));
         if(!migration.done&&!migration.migrated&&Number(migration.total)>0)throw new Error('Migrasi tidak menghasilkan kemajuan. Periksa akses Spreadsheet lama dan folder Drive.');
         state=await request('cloud-data?action=state');
@@ -374,7 +383,7 @@ function createRivisGateway(options={}) {
         const payload = d.payload || {};
         if (!payload.idea || typeof payload.idea !== 'object') throw new Error('Data idea tidak ditemukan.');
         await ensureCloudMigration(d.requestId);
-        result = await request('cloud-data', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'save', idea:payload.idea, prompts:payload.prompts||[], assets:payload.assets||[], groups:payload.groups||[], groupItems:payload.groupItems||[], generationLogs:payload.generationLogs||[]})});
+        result = await cloudMutation({action:'save', idea:payload.idea, prompts:payload.prompts||[], assets:payload.assets||[], groups:payload.groups||[], groupItems:payload.groupItems||[], generationLogs:payload.generationLogs||[]});
       } else if (d.command === 'list') {
         result = await ensureCloudMigration(d.requestId,d.payload||{});
       } else if (d.command === 'load') {
@@ -465,22 +474,22 @@ function createRivisGateway(options={}) {
         const payload=d.payload||{},ideaId=String(payload.ideaId||'');
         if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))throw new Error('Idea ID tidak valid.');
         await ensureCloudMigration(d.requestId);
-        result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+        result=await cloudMutation({
           action:'metadata',ideaId,metadata:payload.metadata||null,
           metadataOutdated:payload.metadataOutdated,
           seriesScenes:Array.isArray(payload.seriesScenes)?payload.seriesScenes:[]
-        })});
+        });
       } else if (d.command === 'archive' || d.command === 'delete') {
         if(d.command==='archive'){
           await ensureCloudMigration(d.requestId);
-          result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'archive',ideaId:d.payload?.ideaId})},45000);
+          result=await cloudMutation({action:'archive',ideaId:d.payload?.ideaId},45000);
         }else{
           // Each Worker request performs a bounded scan or trash batch. Keep
           // the Canvas operation alive across confirmed partial responses.
           const body=JSON.stringify({action:'delete',ideaId:d.payload?.ideaId,batchId:d.payload?.batchId});
           for(let step=0;step<600;step++){
             if(bridgePort!==port||pairedEmail!==account)throw new Error('Canvas terputus saat penghapusan.');
-            result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body},120000);
+            result=await cloudMutation(JSON.parse(body),120000);
             if(result?.pending!==true)break;
             const done=Number(result.completed)||0,total=Number(result.total)||0;
             const label=result.phase==='scan'?'Memeriksa referensi gambar':'Memindahkan gambar ke Trash';
