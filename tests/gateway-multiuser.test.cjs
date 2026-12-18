@@ -22,6 +22,9 @@ test('Cloudflare gateway with independent Google identities',async t=>{
  db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0003_session_registry.sql'),'utf8'));
  db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0004_cloud_mutation_locks.sql'),'utf8')); let scope=drive,denyFolder=false;
  const created=[];
+ // Drive v3 fixture with real Response headers and no ETag on either
+ // metadata or media. Versions can exceed JS safe integer precision.
+ let jsonFiles=null,seq=0,conflictAt='',withoutVersion=false,ideaMetadataReads=0,patches=0;
  t.mock.method(globalThis,'fetch',async (url,opts)=>{
   const u=new URL(url);
   if(u.hostname==='oauth2.googleapis.com')return Response.json({access_token:opts.body.get('code'),scope});
@@ -33,7 +36,41 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    return Response.json({id:'folder_'+id});
   }
   if(u.pathname==='/drive/v3/files/folder_'+id)return Response.json({name:id,mimeType:folderType,capabilities:{canAddChildren:true}});
-  if(u.pathname==='/drive/v3/files'&&u.searchParams.get('q').includes("'folder_"+id+"'"))return Response.json({files:[]});
+  if(jsonFiles&&id==='bob'){
+   const q=u.searchParams.get('q')||'';
+   if(u.pathname==='/drive/v3/files'&&q.includes("'folder_bob'")){
+    const name=q.match(/name = '([^']+)'/)?.[1];
+    return Response.json({files:[...jsonFiles.values()].filter(f=>f.name===name).map(({doc,...meta})=>meta)});
+   }
+   if(u.pathname==='/upload/drive/v3/files'&&opts.method==='POST'){
+    const boundary=opts.headers['Content-Type'].split('boundary=')[1];
+    const parts=opts.body.split('--'+boundary),part=raw=>JSON.parse(raw.slice(raw.indexOf('\r\n\r\n')+4).trim());
+    const meta=part(parts[1]),doc=part(parts[2]);
+    assert.deepEqual(meta.parents,['folder_bob']);
+    const file={...meta,doc,id:'json_fixture_'+String(++seq).padStart(8,'0'),version:'9007199254740993'};
+    jsonFiles.set(file.id,file);
+    return Response.json({id:file.id});
+   }
+   const match=u.pathname.match(/^(\/upload)?\/drive\/v3\/files\/([^/]+)$/);
+   if(match&&jsonFiles.has(match[2])){
+    const file=jsonFiles.get(match[2]),isIdea=file.name.startsWith('RIVIS_IDEA_');
+    if(match[1]&&opts.method==='PATCH'){
+     assert.equal(opts.headers['If-Match'],undefined,'Do not manufacture an ETag');
+     const lease=db.prepare('SELECT * FROM rivis_cloud_locks WHERE folder_id=?').get('folder_bob');
+     assert.ok(lease?.expires_at>Date.now(),'Version fallback must hold an active D1 lease');
+     file.doc=JSON.parse(opts.body);file.version=String(BigInt(file.version)+1n);patches++;
+     return Response.json({id:file.id,version:file.version});
+    }
+    if(u.searchParams.get('alt')==='media')return Response.json(file.doc);
+    if(isIdea&&++ideaMetadataReads===(conflictAt==='read'?2:conflictAt==='save'?3:-1)){
+     file.version=String(BigInt(file.version)+1n);file.doc.idea.conceptName='external edit';
+    }
+    const {doc,...meta}=file;
+    if(withoutVersion&&isIdea)delete meta.version;
+    return Response.json(meta);
+   }
+  }
+  if(u.pathname==='/drive/v3/files'&&(u.searchParams.get('q')||'').includes("'folder_"+id+"'"))return Response.json({files:[]});
   if(u.pathname==='/upload/drive/v3/files'&&opts.body.includes('"parents":["folder_'+id+'"]'))return Response.json({id:'catalog_'+id});
   throw Error('Unexpected API or cross-account access '+u.pathname);
  });
@@ -221,6 +258,31 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   db.prepare('UPDATE rivis_cloud_locks SET expires_at=? WHERE folder_id=?').run(Date.now()-1,'folder_bob');
   assert.equal((await api('cloud-data',bob,{action:'compact'})).status,200);
   assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_locks').get().n,0);
+ });
+ await t.test('Drive v3 without ETags saves under version checks and rejects stale or unverifiable snapshots',async()=>{
+  jsonFiles=new Map();
+  const save=name=>api('cloud-data',bob,{action:'save',idea:{ideaId:'version_fixture',conceptName:name}});
+  const initial=await save('initial');assert.equal(initial.status,200,await initial.clone().text());
+  const file=jsonFiles.get((await initial.json()).fileId);
+  const catalog=[...jsonFiles.values()].find(f=>f.name==='RIVIS_CLOUD_CATALOG.json');
+  assert.equal(catalog.doc.ideas.length,1);assert.equal(patches,1);
+  const update=await save('updated');assert.equal(update.status,200,await update.clone().text());
+  assert.equal(file.doc.idea.conceptName,'updated');assert.equal(patches,3);
+  const meta=await api('cloud-data',bob,{action:'metadata',ideaId:'version_fixture',metadata:{title:'new title'}});
+  assert.equal(meta.status,200,await meta.clone().text());assert.equal(file.doc.idea.metadata.title,'new title');
+  for(const stage of ['read','save']){
+   const before=patches;conflictAt=stage;ideaMetadataReads=0;
+   const rejected=await save('stale');assert.equal(rejected.status,409,await rejected.clone().text());
+   assert.equal(file.doc.idea.conceptName,'external edit');assert.equal(patches,before);
+  }
+  conflictAt='';withoutVersion=true;
+  const before=patches,rejected=await save('no version');assert.equal(rejected.status,409,await rejected.clone().text());
+  assert.equal(patches,before);assert.equal(file.doc.idea.conceptName,'external edit');
+  withoutVersion=false;
+  const archive=await api('cloud-data',bob,{action:'archive',ideaId:'version_fixture'});
+  assert.equal(archive.status,200,await archive.clone().text());assert.equal(file.doc.idea.status,'Archived');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_locks').get().n,0);
+  jsonFiles=null;
  });
  await t.test('disabled account loses access immediately',async()=>{
   db.exec("UPDATE rivis_users SET status='disabled' WHERE email='alice@gmail.com'");

@@ -2,6 +2,12 @@
 
 See [Cloudflare Gateway deployment](cloudflare-gateway/README.md). The former Netlify picker token endpoint is retired. Historical release instructions remain recoverable from Git history; do not redeploy them.
 
+## Gateway 1.6.3 — Google Drive JSON compatibility
+
+- Canvas/runtime remains 3.4.171. No schema, OAuth, or binding changes.
+- Retain the original media ETag and conditional PATCH when available. If the media response omits ETag, capture the same Drive v3 file version before and after reading, then verify that original version immediately before the update, under the existing per-folder D1 mutation lease.
+- Missing/unverifiable versions or version changes reject the operation. The fallback serializes RIVIS writers but is not an atomic conditional update against external direct Drive edits.
+
 ## Hotfix 3.4.171 / Gateway 1.6.2
 - Open Google sign-in in a separate tab when a Canvas Gateway pairing is pending; primary Gateway keeps its opener and verifies the resulting authenticated session. A fresh reconnect uses a distinct popup and channel; the pairing consent is visible above the user directory. No new OAuth, D1 migration or credentials required.
 - Existing Canvas 3.4.170 is pinned to its old runtime: replace with the 3.4.171 production HTML. OAuth/session and Google Drive integration still require device testing.

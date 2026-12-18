@@ -221,22 +221,42 @@ async function validateJsonOwnership(ctx,fileId,name){
  const file=await meta.json().catch(()=>({}));
  if(!meta.ok)throw driveError('Drive JSON read failed',meta,file);
  if(file.trashed||file.name!==name||file.mimeType!=='application/json'||!file.parents?.includes(ctx.folderId))throw new Error('Drive JSON ownership or filename mismatch');
- return meta;
+ return file;
+}
+function driveFileVersion(file){
+ const value=file?.version;
+ if(typeof value==='number'&&!Number.isSafeInteger(value))return '';
+ const version=String(value??'');
+ return /^[0-9]{1,20}$/.test(version)?version:'';
 }
 async function driveReadJson(ctx,fileId,name){
- await validateJsonOwnership(ctx,fileId,name);
+ const before=await validateJsonOwnership(ctx,fileId,name);
  const res=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?alt=media&supportsAllDrives=true');
  if(!res.ok){const data=await res.json().catch(()=>({}));throw driveError('Drive JSON read failed',res,data);}
  const raw=await boundedJsonText(res);let document;try{document=JSON.parse(raw);}catch(_){throw new Error('JSON file in Google Drive is invalid: '+fileId);}
- return {document,etag:res.headers?.get?.('etag')||''};
+ const etag=res.headers?.get?.('etag')||'';
+ // Drive v3 may omit ETag on media downloads. A stable file version across
+ // the read is the alternative snapshot marker; never infer it at write time.
+ if(etag)return {document,etag,version:''};
+ const after=await validateJsonOwnership(ctx,fileId,name);
+ const version=driveFileVersion(before),afterVersion=driveFileVersion(after);
+ if(version&&afterVersion&&version!==afterVersion)throw new Error('DRIVE_JSON_CONFLICT: File changed during read. Retry the operation.');
+ return {document,etag:'',version:version&&version===afterVersion?version:''};
 }
-async function driveWriteJson(ctx,{fileId=null,name,document,etag=''}){
+async function driveWriteJson(ctx,{fileId=null,name,document,etag='',version=''}){
  const payload=JSON.stringify(document);if(Buffer.byteLength(payload,'utf8')>8*1024*1024)throw new Error('JSON document exceeds the 8 MB safety limit.');
  if(fileId){
-  await validateJsonOwnership(ctx,fileId,name);
-  const currentEtag=etag;
-  if(!currentEtag)throw new Error('DRIVE_JSON_CONFLICT: Missing ETag from the original document read; refusing unversioned update.');
-  const headers={'Content-Type':'application/json; charset=UTF-8','If-Match':currentEtag};
+  // Fallback is only safe for serialized RIVIS mutations with a verified
+  // original version. Drive has no atomic version precondition on this upload;
+  // direct external Drive edits between the check and PATCH remain possible.
+  if(!etag){
+   if(!version||!ctx.leaseId||!process.env.RIVIS_DB)throw new Error('DRIVE_JSON_CONFLICT: Missing original ETag or verifiable Drive version with write lease; refusing unversioned update.');
+   await renewMutationLease(ctx);
+  }
+  const current=await validateJsonOwnership(ctx,fileId,name);
+  if(!etag&&driveFileVersion(current)!==version)throw new Error('DRIVE_JSON_CONFLICT: File version changed during save. Retry the operation.');
+  const headers={'Content-Type':'application/json; charset=UTF-8'};
+  if(etag)headers['If-Match']=etag;
   const url='https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(fileId)+'?uploadType=media&supportsAllDrives=true&fields=id,name,mimeType,modifiedTime,version';
   const res=await driveFetch(ctx,url,{method:'PATCH',headers,body:payload}),data=await res.json().catch(()=>({}));
   if(res.status===412)throw new Error('DRIVE_JSON_CONFLICT: File changed during save. Retry the operation.');
@@ -257,7 +277,7 @@ async function getCatalog(ctx){
 }
 function emptyCatalog(){return {schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:'complete',offset:0,total:0,source:'new'},ideas:[]};}
 async function createCatalog(ctx,catalog){const saved=await driveWriteJson(ctx,{name:CATALOG_NAME,document:catalog});return {fileId:saved.fileId,...await driveReadJson(ctx,saved.fileId,CATALOG_NAME)};}
-async function saveCatalog(ctx,catalog,fileId,etag=''){catalog.revision=Number(catalog.revision||0)+1;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag});return saved;}
+async function saveCatalog(ctx,catalog,fileId,etag='',version=''){catalog.revision=Number(catalog.revision||0)+1;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag,version});return saved;}
 function assetFromRow(r){return {assetId:r[0],ideaId:r[1],sceneId:r[2]||'',assetType:r[3]||'reference',driveFileId:r[4]||'',fileName:r[5]||'',mimeType:r[6]||'',format:r[7]||'',width:r[8]||'',height:r[9]||'',megapixels:r[10]||'',fileSizeBytes:r[11]||'',version:r[12]||1,isActive:r[13]??'true',createdAt:r[14]||'',sourceAssetId:r[15]||''};}
 function promptFromRow(r){return {...jsonObject(r[11]),promptId:r[0],ideaId:r[1],promptType:r[2],version:r[3],simplePrompt:r[4],visualPrompt:r[5],finalPrompt:r[6],referenceAssetId:r[7],activeVersion:r[8],createdAt:r[9],updatedAt:r[10]};}
 function groupFromRow(r){return {groupId:r[0],ideaId:r[1],groupType:r[2],groupTitle:r[3],seriesBible:r[4],continuityLock:r[5],visualStyle:r[6],colorPalette:r[7],characterDescription:r[8],location:r[9],sceneCount:r[10],createdAt:r[11],updatedAt:r[12]};}
@@ -318,13 +338,13 @@ async function readExistingIdea(ctx,ideaId,fileId=''){
  if(String(loaded.document?.idea?.ideaId)!==ideaId)throw new Error('DRIVE_JSON_CONFLICT: Idea JSON identity mismatch.');
  return {fileId:found,...loaded};
 }
-async function writeIdeaDocument(ctx,doc,fileId='',etag=''){
+async function writeIdeaDocument(ctx,doc,fileId='',etag='',version=''){
  const safeId=String(doc.idea?.ideaId||'');if(!/^[A-Za-z0-9_-]{1,128}$/.test(safeId))throw new Error('Invalid ideaId for Drive JSON document.');
  const name='RIVIS_IDEA_'+safeId+'.json';
  // Callers must read existing documents before updating; never discover a newer
  // revision and patch it using an older snapshot.
  if(!fileId&&(await driveFindJson(ctx,name)))throw new Error('DRIVE_JSON_CONFLICT: Idea already exists; retry the save.');
- return (await driveWriteJson(ctx,{fileId:fileId||null,name,document:cleanJsonValue(doc),etag})).fileId;
+ return (await driveWriteJson(ctx,{fileId:fileId||null,name,document:cleanJsonValue(doc),etag,version})).fileId;
 }
 async function initializeCatalog(ctx){
  const current=await getCatalog(ctx);if(current)return current;
@@ -340,7 +360,7 @@ async function migrateLegacyBatch(ctx,limit=8){
  const latest=await getCatalog(ctx);if(!latest)throw new Error('Cloud JSON catalog disappeared during migration.');
  for(const result of results){const index=latest.document.ideas.findIndex(x=>String(x.ideaId)===String(result.ideaId));if(index>=0)latest.document.ideas[index]=result.summary;else latest.document.ideas.push(result.summary);}
  const nextOffset=Math.min(total,offset+batch.length);latest.document.migration={status:nextOffset>=total?'complete':'pending',offset:nextOffset,total,source:'Google Sheets',completedAt:nextOffset>=total?now():null};
- await saveCatalog(ctx,latest.document,latest.fileId,latest.etag);return {done:nextOffset>=total,migrated:batch.length,total,offset:nextOffset};
+ await saveCatalog(ctx,latest.document,latest.fileId,latest.etag,latest.version);return {done:nextOffset>=total,migrated:batch.length,total,offset:nextOffset};
 }
 function compactCatalogEntry(entry){
  const assets=Array.isArray(entry.cloudAssets)?entry.cloudAssets:[];
@@ -378,7 +398,7 @@ async function compactCatalogIfNeeded(ctx,current){
   const catalog=latest.document;
   catalog.ideas=(Array.isArray(catalog.ideas)?catalog.ideas:[]).map(compactCatalogEntry);
   catalog.schemaVersion=5;
-  try{const saved=await saveCatalog(ctx,catalog,latest.fileId,latest.etag);return {fileId:latest.fileId,document:catalog,etag:saved.etag};}
+  try{await saveCatalog(ctx,catalog,latest.fileId,latest.etag,latest.version);return {fileId:latest.fileId,...await driveReadJson(ctx,latest.fileId,CATALOG_NAME)};}
   catch(error){if(!String(error.message).includes('DRIVE_JSON_CONFLICT')||attempt===4)throw error;latest=await getCatalog(ctx);if(!latest)throw new Error('Cloud JSON catalog disappeared during compaction.');}
  }
  return latest;
@@ -391,7 +411,7 @@ async function updateCatalogEntry(ctx,summary,initialCurrent=null){
   const catalog=current.document,index=catalog.ideas.findIndex(x=>String(x.ideaId)===String(summary.ideaId));
   if(index>=0)catalog.ideas[index]=summary;else catalog.ideas.push(summary);
   catalog.schemaVersion=5;
-  try{await saveCatalog(ctx,catalog,current.fileId,current.etag);return;}
+  try{await saveCatalog(ctx,catalog,current.fileId,current.etag,current.version);return;}
   catch(error){
    if(!String(error.message).includes('DRIVE_JSON_CONFLICT')||attempt===6)throw error;
    await new Promise(resolve=>setTimeout(resolve,Math.min(900,80*Math.pow(2,attempt))));
@@ -403,7 +423,7 @@ async function updateCatalogEntry(ctx,summary,initialCurrent=null){
 async function updateIdeaStatus(ctx,ideaId,status){
  const catalog=await ensureJsonCatalog(ctx);if(!catalog)return {migrationRequired:true};const entry=catalog.document.ideas.find(x=>String(x.ideaId)===String(ideaId));if(!entry||!entry.fileId)return null;
  const loaded=await driveReadJson(ctx,entry.fileId,'RIVIS_IDEA_'+ideaId+'.json'),doc=loaded.document;doc.idea=doc.idea||{};doc.idea.status=status;doc.idea.updatedAt=now();
- const saved=await driveWriteJson(ctx,{fileId:entry.fileId,name:'RIVIS_IDEA_'+String(ideaId)+'.json',document:cleanJsonValue(doc),etag:loaded.etag});await updateCatalogEntry(ctx,catalogSummary(doc,saved.fileId),catalog);return {ideaId,status,retainedDriveAssets:true};
+ const saved=await driveWriteJson(ctx,{fileId:entry.fileId,name:'RIVIS_IDEA_'+String(ideaId)+'.json',document:cleanJsonValue(doc),etag:loaded.etag,version:loaded.version});await updateCatalogEntry(ctx,catalogSummary(doc,saved.fileId),catalog);return {ideaId,status,retainedDriveAssets:true};
 }
 
 
@@ -467,7 +487,7 @@ async function removeIdeaFromCatalog(ctx,ideaId,initial){
   if(!current)current=await getCatalog(ctx);
   if(!current)throw new Error('Drive catalog unavailable');
   current.document.ideas=(current.document.ideas||[]).filter(x=>String(x.ideaId)!==ideaId);
-  try{await saveCatalog(ctx,current.document,current.fileId,current.etag);return;}
+  try{await saveCatalog(ctx,current.document,current.fileId,current.etag,current.version);return;}
   catch(e){
    if(!String(e.message).includes('DRIVE_JSON_CONFLICT')||attempt===6)throw e;
    await new Promise(r=>setTimeout(r,120*(attempt+1)));current=await getCatalog(ctx);
@@ -578,7 +598,7 @@ exports.handler=async(event)=>{
    const generationLogs=Array.isArray(body.generationLogs)&&body.generationLogs.length?body.generationLogs:(Array.isArray(idea.cloudGenerationLogs)?idea.cloudGenerationLogs:(existingDoc?.generationLogs||[]));
    idea.cloudAssets=assets;idea.cloudPrompts=prompts;idea.cloudGroups=groups;idea.cloudGroupItems=groupItems;idea.cloudGenerationLogs=generationLogs;
    const doc=cleanJsonValue({schemaVersion:2,idea,prompts,assets,groups,groupItems,generationLogs,updatedAt:idea.updatedAt});
-   const fileId=await writeIdeaDocument(ctx,doc,existingLoaded?.fileId||'',existingLoaded?.etag||'');await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
+   const fileId=await writeIdeaDocument(ctx,doc,existingLoaded?.fileId||'',existingLoaded?.etag||'',existingLoaded?.version||'');await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
    return h.json(200,{ok:true,storageMode:'drive-json',ideaId,result:{idea:existing?'updated':'created',prompts:prompts.length,assets:assets.length,groups:groups.length,groupItems:groupItems.length,generationLogs:generationLogs.length},fileId},headers);
   }
   if(body.action==='metadata'){
@@ -607,7 +627,7 @@ exports.handler=async(event)=>{
     }
     doc.idea.updatedAt=now();doc.updatedAt=doc.idea.updatedAt;
     try{
-     const fileId=await writeIdeaDocument(ctx,doc,entry.fileId,loaded.etag||'');
+     const fileId=await writeIdeaDocument(ctx,doc,entry.fileId,loaded.etag||'',loaded.version||'');
      await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
      return h.json(200,{ok:true,storageMode:'drive-json',ideaId,metadataUpdated:Boolean(metadata),scenesUpdated:sceneUpdates.length},headers);
     }catch(error){
