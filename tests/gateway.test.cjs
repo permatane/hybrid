@@ -1537,3 +1537,24 @@ test('Hosted Canvas package serves hashed runtime and permits only same-origin G
  assert.match(template,/const raw='\/app\/runtime\/';/);
  assert.match(template,/actual!==files\[name\]/);
 });
+
+test('Verified admin Gateway stays open; ordinary users advance once and reopened panels stay open',async()=>{
+ const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const fragment=source.slice(source.indexOf('async function handleGatewayMessage(d){'),source.indexOf('\n\nconst cfg=()=>',source.indexOf('async function handleGatewayMessage(d){')));
+ for(const role of ['admin','user']){
+  const ctx={gatewayChannel:'fixture',gatewayConnected:false,gatewayVerified:false,libraryAccount:'fixture@example.test',libraryReady:true,gatewayPanel:{hidden:false},gatewayClose:{hidden:true},
+    invalidateGateway(){throw Error('Unexpected invalidation');},updateRivisAccessGate(){},updateCloudControls(){},closeGatewayPanel(){ctx.gatewayPanel.hidden=true;},status(){},refreshCloudGallery(){}};
+  const handler=vm.runInNewContext(fragment+'\nhandleGatewayMessage',ctx);
+  const message={type:'RIVIS_CLOUD_STATUS',channel:'fixture',connected:true,verified:true,accountId:'fixture@example.test',accountRole:role};
+  await handler(message);
+  assert.equal(ctx.gatewayVerified,true);
+  assert.equal(ctx.gatewayClose.hidden,false);
+  assert.equal(ctx.gatewayPanel.hidden,role==='user');
+  ctx.gatewayPanel.hidden=false;
+  await handler(message);
+  assert.equal(ctx.gatewayPanel.hidden,false,'A manually reopened panel must not close on repeated verification');
+  ctx.gatewayPanel.hidden=true;
+  await handler(message);
+  assert.equal(ctx.gatewayPanel.hidden,true,'A closed panel must not reopen on repeated verification');
+ }
+});

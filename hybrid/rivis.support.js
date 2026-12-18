@@ -2167,9 +2167,16 @@ async function handleGatewayMessage(d){
   const account=String(d.accountId).trim().toLowerCase();
   if(libraryAccount&&account!==libraryAccount){invalidateGateway();return;}
   if(!libraryAccount||!libraryReady){libraryAccount=account;await initializePersistentLibrary();if(account!==libraryAccount)return;restoreIdeaStudioDraft();offerLegacyLibraryClaim().catch(()=>{});}
+  const wasVerified=gatewayVerified;
   gatewayConnected=true;gatewayVerified=libraryReady;accessGateMessage='';
   updateRivisAccessGate();updateCloudControls();
-  if(gatewayVerified){closeGatewayPanel();status('CLOUD CONNECTED · Library akun aktif.','success');refreshCloudGallery(1,true);}
+  if(gatewayVerified){
+   if(gatewayClose)gatewayClose.hidden=false;
+   // Admins manage users inside the panel; never auto-dismiss their workspace.
+   // Repeated verified status must not close a manually opened account panel.
+   if(!wasVerified&&d.accountRole!=='admin')closeGatewayPanel();
+   status('CLOUD CONNECTED · Library akun aktif.','success');refreshCloudGallery(1,true);
+  }
  }
 }
 

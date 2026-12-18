@@ -4,10 +4,11 @@ const root=path.resolve(__dirname,'../cloudflare-gateway/dist');
 let account='',next='alice@example.test',logouts=0,starts=0;
 const server=http.createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost'); const send=v=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(v))};
- if(u.pathname==='/api/gateway-config')return send({gatewayVersion:'1.6.4',oauthConfigured:true,storageConfigured:true,multiUserEnabled:true,adminConfigured:true});
- if(u.pathname==='/api/session')return send(account?{connected:true,user:{email:account,role:'user',name:account}}:{connected:false,reason:'not_connected'});
+ if(u.pathname==='/api/gateway-config')return send({gatewayVersion:'1.6.6',oauthConfigured:true,storageConfigured:true,multiUserEnabled:true,adminConfigured:true});
+ if(u.pathname==='/api/session')return send(account?{connected:true,user:{email:account,role:account==='bob@example.test'?'admin':'user',name:account}}:{connected:false,reason:'not_connected'});
  if(u.pathname==='/api/cloud-test')return send({ok:!!account,storageMode:'drive-json',folder:{name:account}});
  if(u.pathname==='/api/cloud-data')return send({ok:true,storageMode:'drive-json',migrationRequired:false,ideas:[],total:0});
+ if(u.pathname==='/api/admin-users')return send({users:[{email:'alice@example.test',role:'user',status:'active'}],superAdmin:true});
  if(u.pathname==='/api/user-heartbeat')return send({ok:true});
  if(u.pathname==='/api/auth-start'){starts++;return send({url:'https://accounts.google.com/test-only',state:'test-state',proof:'test-proof'})}
  if(u.pathname==='/api/logout'){logouts++;account='';return send({ok:true})}
@@ -44,6 +45,9 @@ const server=http.createServer((req,res)=>{
   assert.equal(logouts,1);assert.equal(account,'');
   next='bob@example.test';await f.locator('#loginBtn').click();
   await page.waitForFunction(()=>window.RIVIS_CLOUD_STATUS?.().verified===true,null,{timeout:10000}).catch(async e=>{console.log('DEBUG',page.url(),account,starts,errors,await page.evaluate(()=>({build:window.RIVIS_BUILD,status:window.RIVIS_CLOUD_STATUS?.(),body:document.body.innerText.slice(0,800)}))); console.log('FRAMES',page.frames().map(f=>f.url())); for(const fr of page.frames().slice(1))console.log('FRAME',await fr.locator('body').innerText());throw e;});
+  assert.equal(await page.locator('#rivisIntegratedGateway').isVisible(),true);
+  await page.getByRole('button',{name:'Kembali ke RIVIS'}).click();
+  assert.equal(await page.locator('#rivisIntegratedGateway').isVisible(),false);
   await page.locator('#rivisIntegratedAccount').click();
   assert.equal(await page.frameLocator('#rivisIntegratedGateway iframe').locator('#accountInfo').innerText(),'bob@example.test');
   assert.equal(popups,0);assert.equal(starts,2);assert.deepEqual(errors,[]);
