@@ -295,6 +295,19 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   db.prepare('UPDATE rivis_cloud_locks SET expires_at=? WHERE folder_id=?').run(Date.now()-1,'folder_bob');
   assert.equal((await api('cloud-data',bob,{action:'compact'})).status,200);
   assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_locks').get().n,0);
+  // Two same-folder mutations wait in FIFO order, then both complete after the active lease clears.
+  insert.run('folder_bob','lease_queue_fixture',Date.now()+60000);
+  const first=api('cloud-data',bob,{action:'compact'});
+  await new Promise(resolve=>setTimeout(resolve,100));
+  const second=api('cloud-data',bob,{action:'compact'});
+  await new Promise(resolve=>setTimeout(resolve,200));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_queue WHERE folder_id=?').get('folder_bob').n,2);
+  db.prepare('UPDATE rivis_cloud_locks SET expires_at=? WHERE folder_id=?').run(Date.now()-1,'folder_bob');
+  const [firstResult,secondResult]=await Promise.all([first,second]);
+  assert.equal(firstResult.status,200,await firstResult.clone().text());
+  assert.equal(secondResult.status,200,await secondResult.clone().text());
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_queue').get().n,0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_locks').get().n,0);
  });
  await t.test('Drive v3 without ETags saves under version checks and rejects stale or unverifiable snapshots',async()=>{
   jsonFiles=new Map();
