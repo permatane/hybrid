@@ -204,9 +204,12 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    assert.equal(port.onmessage,undefined);
    if(cookie)elements.pairCanvasBtn.click();
    const pairedStatus=messages.at(-1);
+   assert.equal(elements.loginBtn.hidden,!!cookie);
+   assert.equal(elements.logoutBtn.hidden,!cookie);
+   assert.equal(elements.loginBtn.textContent,'Login');
    await elements.loginBtn.click({preventDefault(){}});
-   assert.equal(new URL(redirect).searchParams.get('state'),pending.state);
-   assert.ok(pending.proof);
+   if(cookie){assert.equal(redirect,undefined);assert.equal(pending,undefined);}
+   else{assert.equal(new URL(redirect).searchParams.get('state'),pending.state);assert.ok(pending.proof);}
    return {elements,window,status:pairedStatus};
   }
   await ui.test('admin can cancel or confirm removal of a typo and refresh the list',async()=>{
