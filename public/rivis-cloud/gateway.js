@@ -588,7 +588,7 @@ function createRivisGateway(options={}) {
     });
 
     if(direct){
-      $('gatewayVersion').textContent='v1.6.7';
+      $('gatewayVersion').textContent='v1.6.8';
       render();status('');
       return;
     }
