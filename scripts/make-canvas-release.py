@@ -60,7 +60,7 @@ Object.defineProperty(window,'RIVIS_GATEWAY_ORIGIN',{value:RELEASE.gateway,writa
    if(!ok)throw Error('Runtime initialization incomplete. Reload required: '+modules[i]);
   }
   window.RIVIS_BUILD=Object.freeze({version:RELEASE.version,canvasVersion:'3.4.68',supportVersion:RELEASE.version,verified:true,source:'SHA-256 pinned Git commit',commit:RELEASE.commit});
-  const setBadge=()=>{const h=document.querySelector('header h1');if(!h)return false;const b=document.createElement('span');b.className='text-xs font-mono text-emerald-400';b.textContent='v'+RELEASE.version;for(const s of h.querySelectorAll('span'))if(/^v(?:\d+\.\d+\.\d+|…|\.{3})/.test((s.textContent||'').trim()))s.remove();h.append(b);return true;};
+  const setBadge=()=>{const h=document.querySelector('header h1');if(!h)return false;const b=document.createElement('span');b.className='rivis-version';b.textContent='v'+RELEASE.version;for(const s of h.querySelectorAll('span'))if(/^v(?:\d+\.\d+\.\d+|…|\.{3})/.test((s.textContent||'').trim()))s.remove();h.append(b);return true;};
   if(!setBadge()){const observer=new MutationObserver(()=>{if(setBadge())observer.disconnect();});observer.observe(document.body,{childList:true,subtree:true});}
   overlay.remove();
  }catch(e){msg.textContent='RIVIS tidak dapat dimuat dengan aman. '+String(e.message||e);retry.hidden=false;}
@@ -73,5 +73,6 @@ match=re.search(r'<script id="rivis-core-loader">[\s\S]*?</script>',source)
 assert match, 'Original loader not found'
 result=source[:match.start()]+loader.replace('__RELEASE__',release)+source[match.end():]
 result=result.replace('RIVIS Canvas Lite · v3.4.68 · GitHub Runtime','RIVIS Canvas · '+version+' · Verified Runtime',1)
+result=re.sub(r'<title>RIVIS Canvas · [0-9.]+ · Verified Runtime</title>', '<title>RIVIS Canvas · '+version+' · Verified Runtime</title>',result)
 pathlib.Path(output).write_text(result)
 print('Canvas release',version,commit,origin,output)

@@ -82,7 +82,7 @@ function driveJsonMock(options={}){
     if(patch.trashed===true){file.trashed=true;return response({id:file.id,trashed:true},200,file.etag);}
    }
    if(uri.includes('alt=media'))return response(JSON.stringify(file.doc),200,options.missingEtag?.(file)?'':file.etag);
-   return response({id:file.id,name:file.name,mimeType:file.mimeType,parents:file.parents,description:file.description||'',trashed:file.trashed===true,version:1},200,file.etag);
+   return response({id:file.id,name:file.name,mimeType:file.mimeType,parents:file.parents,description:file.description||'',trashed:file.trashed===true,version:options.metaVersion?.(file)??1},200,file.etag);
   }
   throw Error('Unexpected Drive mock URL '+uri+' '+method);
  };
@@ -1563,7 +1563,11 @@ test('Verified admin Gateway stays open; ordinary users advance once and reopene
 
 test('Large Cloud Gallery deletion scans and trashes in bounded resumable requests; bulk reuses a signed scan',async()=>{
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
- const session=h.seal({access_token:'test-token',refresh_token:'refresh-token',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();
+ const session=h.seal({access_token:'test-token',refresh_token:'refresh-token',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock({
+  missingEtag:f=>measuring&&f.name==='RIVIS_IDEA_large_target.json',
+  metaVersion:f=>measuring&&f.name==='RIVIS_IDEA_large_target.json'?Math.min(++reads,2):1
+ });
+ let reads=0;
  let requests=0,measuring=false,max=0;
  global.fetch=async(url,opts={})=>{
   if(measuring&&++requests>26)throw Error('Simulated subrequest limit');
@@ -1593,7 +1597,7 @@ test('Large Cloud Gallery deletion scans and trashes in bounded resumable reques
    measuring=false;return {result,steps,scan};
   };
   const first=await run(ideaId);
-  assert.ok(first.scan>=6);assert.ok(first.steps>=8);
+  assert.ok(reads>=3);assert.ok(first.scan>=6);assert.ok(first.steps>=8);
   assert.equal(first.result.permanent,true);assert.equal(first.result.trashedDriveFiles,11);
   assert.equal(first.result.skippedSharedAssets,1);
   assert.notEqual(mock.files.get(assetIds[0]).trashed,true,'Even a non-cover inactive shared reference must stay');

@@ -217,7 +217,7 @@ async function driveFindJson(ctx,name){
 }
 async function validateJsonOwnership(ctx,fileId,name){
  if(!h.validFileId(fileId))throw new Error('Invalid Drive JSON ID');
- const meta=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed,version');
+ const meta=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed,version,sha256Checksum');
  const file=await meta.json().catch(()=>({}));
  if(!meta.ok)throw driveError('Drive JSON read failed',meta,file);
  if(file.trashed||file.name!==name||file.mimeType!=='application/json'||!file.parents?.includes(ctx.folderId))throw new Error('Drive JSON ownership or filename mismatch');
@@ -229,8 +229,8 @@ function driveFileVersion(file){
  const version=String(value??'');
  return /^[0-9]{1,20}$/.test(version)?version:'';
 }
-async function driveReadJson(ctx,fileId,name){
- const before=await validateJsonOwnership(ctx,fileId,name);
+async function driveReadJson(ctx,fileId,name,previous=null,attempt=0){
+ const before=previous||await validateJsonOwnership(ctx,fileId,name);
  const res=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?alt=media&supportsAllDrives=true');
  if(!res.ok){const data=await res.json().catch(()=>({}));throw driveError('Drive JSON read failed',res,data);}
  const raw=await boundedJsonText(res);let document;try{document=JSON.parse(raw);}catch(_){throw new Error('JSON file in Google Drive is invalid: '+fileId);}
@@ -240,6 +240,17 @@ async function driveReadJson(ctx,fileId,name){
  if(etag)return {document,etag,version:''};
  const after=await validateJsonOwnership(ctx,fileId,name);
  const version=driveFileVersion(before),afterVersion=driveFileVersion(after);
+ if(ctx.deleteBatch&&!etag){
+  // Drive can advance metadata versions without changing the JSON bytes.
+  const digest=String(after.sha256Checksum||'').toLowerCase();
+  if(digest&&digest===crypto.createHash('sha256').update(raw,'utf8').digest('hex'))
+   return {document,etag:'',version:afterVersion};
+  if(digest||(version&&afterVersion&&version!==afterVersion)){
+   if(attempt>=2||ctx.deleteFetches>22)throw new Error('DRIVE_JSON_CONFLICT: Data Drive masih berubah. Coba hapus lagi setelah sinkronisasi selesai.');
+   await new Promise(resolve=>setTimeout(resolve,150*(attempt+1)));
+   return driveReadJson(ctx,fileId,name,after,attempt+1);
+  }
+ }
  if(version&&afterVersion&&version!==afterVersion)throw new Error('DRIVE_JSON_CONFLICT: File changed during read. Retry the operation.');
  return {document,etag:'',version:version&&version===afterVersion?version:''};
 }
@@ -549,7 +560,7 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
  // external Drive edit did not update the catalog revision.
  let scanReads=0;
  const scanEnd=Math.min(entries.length,plan.rows.length+DELETE_SCAN_BATCH);
- for(let i=plan.rows.length;i<scanEnd;i++){
+ for(let i=plan.rows.length;i<scanEnd&&ctx.deleteFetches<=17;i++){
   const other=entries[i],same=String(other.ideaId)===ideaId;
   const otherDoc=same?doc:(other.fileId?await readDeletionDocument(ctx,other):null);
   if(!same)scanReads++;
@@ -559,7 +570,7 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
  // protects other cards; shared assets are always retained.
  const targetRow=plan.rows.find(x=>x.ideaId===ideaId);
  if(targetRow)targetRow.refs=deletionRefs(doc,entry);
- if(plan.rows.length<entries.length||scanReads>2){
+ if(plan.rows.length<entries.length||scanReads>2||ctx.deleteFetches>14){
   await persistDeletionPlan(ctx,catalog,plan);
   return {ideaId,pending:true,phase:'scan',completed:plan.rows.length,total:entries.length};
  }
