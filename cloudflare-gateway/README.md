@@ -5,7 +5,7 @@ Cloudflare Pages serves the Gateway, OAuth callback and API. Cloudflare D1 store
 ## Deployment
 
 - Use the repository root directory setting `cloudflare-gateway` in Cloudflare Pages.
-- Run `npm run build` and publish `dist`.
+- Install dependencies using `npm ci`, run `npm run build` and publish `dist`.
 - Bind production D1 `rivis-multi-user` as `RIVIS_DB`. Preview uses separate empty D1 `rivis-users-staging`. Configure distinct preview OAuth and secrets.
 - For a new database, run migrations 0001, 0002, 0003 and 0004 in order. For an existing 0001–0002 production database, apply 0003 and 0004 after a backup, explicit production approval and before deployment.
 - Existing directories retain their users and Drive folder IDs. Migration 0003 creates a session registry and revocation triggers; users must sign in again. Historical invitation records are ignored. Migration 0004 creates expiring per-folder Cloud Gallery mutation leases; apply to staging before deploying.
@@ -25,4 +25,4 @@ The bootstrap administrator can use `RIVIS_DRIVE_FOLDER_ID` to keep an existing 
 
 Run `npm test` at the repository root. The Pages build bundles `handlers/*.cjs` into the generated runtime and exposes `/api/*` and `/rivis-cloud/callback`. The updated Canvas must use protocol 2 MessageChannel and explicit Gateway confirmation. The RIVIS client checks Gateway readiness and Drive verification. The backend validates the account on each protected request.
 
-The root public page redirects to the separate Vectorich QC deployment at `https://vectorichqc-prv.pages.dev/`.
+The Pages root redirects to the integrated RIVIS Canvas at `/app/`. Standalone Gateway remains at `/rivis-cloud/`. The hosted app is top-level only; local storage from an external Gemini Canvas origin is not automatically transferred.

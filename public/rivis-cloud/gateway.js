@@ -5,6 +5,15 @@
   const STORAGE = 'rivis.gateway.selection.v1';
   const params = new URL(location.href).searchParams;
   const incomingChannel = params.get('channel') || '';
+  const embedded=params.get('embedded')==='1'&&window.parent&&window.parent!==window&&window.parent===window.top;
+  const peer=embedded?window.parent:window.opener;
+  // The hosted app and Gateway share the same origin. Neither session nor Drive tokens leave this frame.
+  if(params.has('auth')&&!embedded&&window.top===window&&sessionStorage.getItem('rivis.oauth.returnToApp')==='1'){
+    sessionStorage.removeItem('rivis.oauth.returnToApp');
+    const returned=new URLSearchParams({auth:params.get('auth')});
+    if(params.has('reason'))returned.set('reason',params.get('reason'));
+    location.replace('/app/?'+returned);return;
+  }
   // A separate OAuth tab must never inherit the primary tab's Canvas channel.
   const explicitChannel=/^[A-Za-z0-9_-]{16,128}$/.test(incomingChannel);
   const oauthOnly=params.get('oauth-only')==='1'||(!explicitChannel&&sessionStorage.getItem('rivis.oauth.only')==='1');
@@ -119,7 +128,8 @@
     badge.dataset.state=ready?'success':signedIn?'error':'idle';
     $('accountTitle').textContent=signedIn?(currentUser?.name||'Akun Google'):'Akun Google';
     $('accountInfo').textContent=signedIn?(currentUser?.email||'Sesi aktif'):'Gunakan Gmail yang didaftarkan admin.';
-    $('loginBtn').textContent=signedIn?'Ganti akun':'Hubungkan Google';
+    $('loginBtn').textContent='Login';
+    $('loginBtn').hidden=signedIn;
     $('loginBtn').dataset.state=signedIn?'active':'idle';
     $('logoutBtn').hidden=!signedIn;
     $('logoutBtn').disabled=!signedIn;
@@ -210,21 +220,22 @@
     panel.hidden=!channel||!signedIn||!verifiedSelection||!!bridgePort;
     if(panel.hidden)return;
     if(pendingPair)message.textContent='Login dan Drive siap. Konfirmasi koneksi Canvas untuk membuka halaman utama RIVIS.';
-    else if(!window.opener)message.textContent='Google sudah terhubung, tetapi jendela Canvas terpisah. Kembali ke RIVIS dan tekan Periksa kembali untuk membuka Gateway baru.';
+    else if(!peer)message.textContent='Google sudah terhubung, tetapi jendela Canvas terpisah. Kembali ke RIVIS dan tekan Periksa kembali untuk membuka Gateway baru.';
     else message.textContent='Menunggu permintaan Canvas. Jika tidak muncul, kembali ke RIVIS dan tekan Periksa kembali.';
     $('pairCanvasBtn').hidden=!pendingPair;
   }
   function notifyReady() {
     updatePairingUI();
-    if (!channel || !window.opener || !signedIn || !verifiedSelection || pendingPair || bridgePort) return;
-    try { window.opener.postMessage({type:'RIVIS_CLOUD_HELLO', channel,helloId}, '*'); } catch (_) {}
+    if (!channel || !peer || !signedIn || !verifiedSelection || pendingPair || bridgePort) return;
+    try { peer.postMessage({type:'RIVIS_CLOUD_HELLO', channel,helloId}, embedded?location.origin:'*'); } catch (_) {}
   }
   async function beginGoogleLogin(){
     const {url,state,proof}=await request('auth-start',{method:'POST'});
     if(new URL(url).origin!=='https://accounts.google.com')throw new Error('Alamat login Google tidak valid.');
     try{sessionStorage.setItem('rivis.oauth.pending',JSON.stringify({state,proof}));}catch{}
     closePair();
-    location.assign(url);
+    if(embedded){sessionStorage.setItem('rivis.oauth.returnToApp','1');window.top.location.assign(url);}
+    else location.assign(url);
   }
   function stopOAuthWatch(){
     if(oauthWatch){clearInterval(oauthWatch.timer);oauthWatch=null;}
@@ -462,18 +473,20 @@
   // Only the bootstrap message uses window.postMessage. A transferred port never
   // sends private payloads to a wildcard or a navigated opener.
   window.addEventListener('message', event => {
-    if (!channel || !window.opener || event.source !== window.opener || event.data?.channel!==channel) return;
+    if (!channel || !peer || event.source !== peer || event.data?.channel!==channel) return;
+    if(embedded&&event.origin!==location.origin)return;
     if(event.data.type!=='RIVIS_CLOUD_ACK'||event.data.protocol!==2||event.ports?.length!==1)return;
-    if(event.origin!=='null'&&!/^https:\/\//.test(event.origin))return;
+    if(!embedded&&event.origin!=='null'&&!/^https:\/\//.test(event.origin))return;
     if(bridgePort||pendingPair||inFlight.size){event.ports[0].close();return;}
     if(!signedIn||!verifiedSelection||!currentUser?.email){event.ports[0].close();return;}
     pendingPair={port:event.ports[0],origin:event.origin,email:currentUser.email};
     $('bridgeStatus').textContent='Permintaan koneksi dari '+(event.origin==='null'?'Canvas sandbox (origin tidak diketahui)':event.origin)+' · '+currentUser.email;
     updatePairingUI();
+    if(embedded)approvePair();
   });
   function approvePair(){
     if(!pendingPair||!signedIn||!verifiedSelection||pendingPair.email!==currentUser?.email)return;
-    if(!window.confirm('Izinkan '+(pendingPair.origin==='null'?'Canvas sandbox yang baru Anda buka':pendingPair.origin)+' membaca dan mengubah Library Google Drive untuk '+pendingPair.email+'? Lanjut hanya jika Anda sendiri membuka RIVIS.'))return;
+    if(!embedded&&!window.confirm('Izinkan '+(pendingPair.origin==='null'?'Canvas sandbox yang baru Anda buka':pendingPair.origin)+' membaca dan mengubah Library Google Drive untuk '+pendingPair.email+'? Lanjut hanya jika Anda sendiri membuka RIVIS.'))return;
     bridgePort=pendingPair.port;pairedEmail=pendingPair.email;pendingPair=null;
     const port=bridgePort;
     port.onmessage=event=>{
@@ -509,17 +522,17 @@
       no_access_token:'Google tidak mengirim token akses.'
     };
     if (auth && auth !== 'connected') message(Object.hasOwn(errors,reason) ? errors[reason] : 'Login gagal ('+(reason||'unknown')+'). Coba lagi.');
-    if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
+    if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel)+(embedded?'&embedded=1':'') : ''));
     if(auth)sessionStorage.removeItem?.('rivis.oauth.pending');
     $('pairCanvasBtn').hidden=true;
     $('pairCanvasBtn').addEventListener('click',approvePair);
     $('loginBtn').addEventListener('click',async event=>{
       event.preventDefault();
       const link=$('loginBtn');
-      if(link.dataset.busy)return;
+      if(link.dataset.busy||signedIn)return;
       link.dataset.busy='1';
       try{
-        if(!oauthOnly&&channel&&window.opener&&beginSeparateOAuth())return;
+        if(!embedded&&!oauthOnly&&channel&&window.opener&&beginSeparateOAuth())return;
         await beginGoogleLogin();
       }catch(error){status(error.message,'error');}
       finally{delete link.dataset.busy;}

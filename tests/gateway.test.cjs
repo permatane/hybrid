@@ -1511,13 +1511,29 @@ test('Gateway retains Canvas opener during OAuth in a separate tab, then display
  assert.equal(messages.at(-1).type,'RIVIS_CLOUD_STATUS');assert.equal(messages.at(-1).verified,true);assert.equal(elements.get('pairCanvasPanel').hidden,true);
 });
 
-test('Canvas reconnect uses fresh channel and popup rather than reused disconnected window',()=>{
+test('Hosted Canvas opens a same-origin Gateway panel and reuses its frame',()=>{
  const s=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
- const fragment=s.slice(s.indexOf('function openCloudGateway(){'),s.indexOf("window.addEventListener('message',event=>",s.indexOf('function openCloudGateway(){')));
- let calls=[],n=0;
- const ctx={window:{crypto:{getRandomValues:bytes=>bytes.fill(++n)},open:(url,name)=>{const p={closed:false};calls.push({url,name,p});return p;}},
-  GATEWAY_ORIGIN:'https://rivis-cloud.pages.dev',gatewayPopup:null,gatewayChannel:'',gatewayPort:null,gatewayVerified:false,gatewayConnected:false,gatewayHelloId:'',gatewayHelloAt:0,accessGateMessage:'',cloudPending:new Map(),updateRivisAccessGate(){},status(){}};
+ const fragment=s.slice(s.indexOf('function showGatewayPanel(){'),s.indexOf("window.addEventListener('message',event=>",s.indexOf('function openCloudGateway(){')));
+ const fakeElement=tag=>({tag,style:{},children:[],contentWindow:tag==='iframe'?{}:undefined,setAttribute(){},addEventListener(){},append(...children){this.children.push(...children);}});
+ const document={createElement:fakeElement,body:fakeElement('body'),head:fakeElement('head')};
+ const ctx={embeddedGateway:true,document,URL,URLSearchParams,location:new URL('https://rivis-cloud.pages.dev/app/?auth=failed&reason=not_registered'),history:{replaceState(){}},
+  window:{crypto:{getRandomValues:bytes=>bytes.fill(5)},open(){throw Error('Gateway popup forbidden');}},
+  GATEWAY_ORIGIN:'https://rivis-cloud.pages.dev',gatewayFrame:null,gatewayPanel:null,gatewayClose:null,gatewayPopup:null,gatewayChannel:'',gatewayPort:null,gatewayVerified:false,gatewayConnected:false,gatewayHelloId:'',gatewayHelloAt:0,accessGateMessage:'',cloudPending:new Map(),updateRivisAccessGate(){},status(){}};
  const open=vm.runInNewContext(fragment+'\nopenCloudGateway',ctx);
- open();open();assert.equal(calls.length,2);assert.notEqual(calls[0].name,calls[1].name);assert.notEqual(calls[0].url,calls[1].url);assert.equal(ctx.gatewayPopup,calls[1].p);
- assert.match(s,/rivisAccessGateRetry'\)\.addEventListener\('click',\(\)=>\{if\(multiUserConfigured\)openCloudGateway\(\)/);
+ open();const frame=ctx.gatewayFrame;
+ assert.match(frame.src,/^https:\/\/rivis-cloud.pages.dev\/rivis-cloud\/\?channel=[a-f0-9]{48}&embedded=1&auth=failed&reason=not_registered$/);
+ open();assert.equal(ctx.gatewayFrame,frame);assert.equal(ctx.gatewayPopup,frame.contentWindow);
+ assert.equal(document.body.children.length,1);
+ assert.equal(ctx.gatewayClose.hidden,true);
+ ctx.gatewayVerified=true;open();assert.equal(ctx.gatewayClose.hidden,false);
+ vm.runInNewContext(fragment+'\ncloseGatewayPanel()',ctx);assert.equal(ctx.gatewayPanel.hidden,true);
+});
+test('Hosted Canvas package serves hashed runtime and permits only same-origin Gateway framing',()=>{
+ const build=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
+ const template=fs.readFileSync(path.join(root,'public/app/index.html'),'utf8');
+ assert.match(build,/createHash\('sha256'\)/);
+ assert.match(build,/X-Frame-Options: SAMEORIGIN/);
+ assert.match(build,/X-Frame-Options: DENY/);
+ assert.match(template,/const raw='\/app\/runtime\/';/);
+ assert.match(template,/actual!==files\[name\]/);
 });

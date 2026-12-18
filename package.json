@@ -1,6 +1,6 @@
 {
   "name": "rivis-cloud-workspace",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "private": true,
   "description": "RIVIS Drive JSON database: Google Drive catalog, per-idea documents and legacy Sheets migration",
   "scripts": {

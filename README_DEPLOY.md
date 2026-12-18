@@ -2,6 +2,14 @@
 
 See [Cloudflare Gateway deployment](cloudflare-gateway/README.md). The former Netlify picker token endpoint is retired. Historical release instructions remain recoverable from Git history; do not redeploy them.
 
+## Integrated Gateway candidate — Canvas 3.4.172 / Gateway 1.6.4
+
+- Open the hosted Canvas at `/app/` (the Pages root redirects there). The account panel is an inline same-origin Gateway frame; Google sign-in uses the same top-level tab and returns to the hosted Canvas. The only account actions are Login and Logout. Google offers account selection on the next login. Standalone `/rivis-cloud/` and legacy pinned releases retain their explicit pairing protocol.
+- No OAuth redirect URI, secret, session schema, D1 migration or Drive configuration change. Same-origin frame messaging checks source, origin and fresh channel. Legacy cross-origin pairing still requires user consent. The hosted app is intentionally not embeddable cross-site; browser storage isolation prevents the old Gemini Canvas origin from sharing its local drafts/IndexedDB. Existing cloud data stays in Drive; sync or export unsaved local cards from the old Canvas before moving.
+- Tailwind CSS is compiled at build time; JSZip is served locally from locked dependencies. Runtime SHA-256 hashes are generated from the deployed bytes. Hosted app and Gateway reject third-party framing; CSP blocks external scripts.
+- Install dependencies with `npm ci --prefix cloudflare-gateway` before running `npm test` or `npm run build`. Optional Chromium smoke test uses Playwright installed in your test environment: `node tests/hosted-browser-smoke.cjs` (set `CHROMIUM_EXECUTABLE` to use an existing Chromium). It mocks Google redirect and API sessions; no live secrets, account records or Drive mutation.
+- Stage with distinct preview OAuth secrets and D1; verify real Google login, logout/relogin, account isolation and Drive read/write before deploying to main. Retain prior production deployment for rollback.
+
 ## Gateway 1.6.3 — Google Drive JSON compatibility
 
 - Canvas/runtime remains 3.4.171. No schema, OAuth, or binding changes.

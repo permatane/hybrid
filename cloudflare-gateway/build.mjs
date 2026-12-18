@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
@@ -23,7 +24,23 @@ for(const name of ['index.html','gateway.css','gateway.js']){
  let c=read(path.join(publicDir,name));
  fs.writeFileSync(path.join(dist,'rivis-cloud',name),c);
 }
-fs.writeFileSync(path.join(dist,'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/rivis-cloud/"><title>RIVIS Cloud Gateway</title><a href="/rivis-cloud/">Open RIVIS Gateway</a></html>');
+// Serve the complete Canvas and Gateway from the same trusted origin. Runtime hashes
+// are generated from the exact deployment bytes, rather than fetching mutable GitHub branches.
+const runtimeNames=['rivis.ai.js','rivis.ai-vector.js','rivis.support.js','rivis.meta-gen.html'];
+const runtimeDir=path.join(dist,'app','runtime');fs.mkdirSync(runtimeDir,{recursive:true});
+const appAssets=path.join(dist,'app','assets');fs.mkdirSync(appAssets,{recursive:true});
+const tailwindInput=path.join(here,'tailwind.input.css');
+execFileSync(process.execPath,[path.join(here,'node_modules','tailwindcss','lib','cli.js'),'-i',tailwindInput,'-o',path.join(appAssets,'tailwind.css'),'--content',path.join(root,'hybrid','*.{js,html}'),'--minify'],{stdio:'inherit',cwd:root});
+fs.copyFileSync(path.join(here,'node_modules','jszip','dist','jszip.min.js'),path.join(appAssets,'jszip.min.js'));
+const release={version:JSON.parse(read(path.join(root,'hybrid','version.json'))).version,hashes:{}};
+for(const name of runtimeNames){
+ const bytes=fs.readFileSync(path.join(root,'hybrid',name));
+ release.hashes[name]=createHash('sha256').update(bytes).digest('hex');
+ fs.writeFileSync(path.join(runtimeDir,name),bytes);
+}
+const appHtml=read(path.join(root,'public','app','index.html')).replace('__RIVIS_RELEASE__',JSON.stringify(release)).replace('__RIVIS_VERSION__',release.version);
+fs.writeFileSync(path.join(dist,'app','index.html'),appHtml);
+fs.writeFileSync(path.join(dist,'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/app/"><title>RIVIS</title><a href="/app/">Open RIVIS</a></html>');
 fs.mkdirSync(path.join(functions,'api'),{recursive:true});
 fs.mkdirSync(path.join(functions,'rivis-cloud'),{recursive:true});
 
@@ -125,6 +142,6 @@ fs.writeFileSync(path.join(functions,'api','[endpoint].js'),
 fs.writeFileSync(path.join(functions,'rivis-cloud','callback.js'),
  "import {dispatch} from '../../legacy-runtime.generated.js';\nexport const onRequest=ctx=>dispatch(ctx,'auth-callback');\n");
 fs.writeFileSync(path.join(dist,'_headers'),
- '/rivis-cloud/*\n  Cache-Control: no-store\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  X-Frame-Options: DENY\n');
+ '/rivis-cloud/*\n  Cache-Control: no-store\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  X-Frame-Options: SAMEORIGIN\n  Content-Security-Policy: frame-ancestors \'self\'; script-src \'self\'; object-src \'none\'; base-uri \'self\'\n/app/*\n  Cache-Control: no-store\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Content-Security-Policy: frame-ancestors \'none\'; script-src \'self\' \'unsafe-inline\'; object-src \'none\'; base-uri \'self\'\n');
 for (const file of [path.join(here,'legacy-runtime.generated.js'),path.join(functions,'api','[endpoint].js'),path.join(functions,'rivis-cloud','callback.js')]) execFileSync(process.execPath,['--check',file],{stdio:'inherit'});
 console.log('Cloudflare Pages Gateway built and syntax-checked with '+names.length+' API endpoints');
