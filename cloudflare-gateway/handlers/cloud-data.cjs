@@ -376,7 +376,7 @@ async function migrateLegacyBatch(ctx,limit=8){
  const latest=await getCatalog(ctx);if(!latest)throw new Error('Cloud JSON catalog disappeared during migration.');
  for(const result of results){const index=latest.document.ideas.findIndex(x=>String(x.ideaId)===String(result.ideaId));if(index>=0)latest.document.ideas[index]=result.summary;else latest.document.ideas.push(result.summary);}
  const nextOffset=Math.min(total,offset+batch.length);latest.document.migration={status:nextOffset>=total?'complete':'pending',offset:nextOffset,total,source:'Google Sheets',completedAt:nextOffset>=total?now():null};
- await saveCatalog(ctx,latest.document,latest.fileId,latest.etag,latest.version);return {done:nextOffset>=total,migrated:batch.length,total,offset:nextOffset};
+ await saveCatalog(ctx,latest.document,latest.fileId,latest.etag,latest.version,latest.checksum);return {done:nextOffset>=total,migrated:batch.length,total,offset:nextOffset};
 }
 function compactCatalogEntry(entry){
  const assets=Array.isArray(entry.cloudAssets)?entry.cloudAssets:[];
@@ -414,7 +414,7 @@ async function compactCatalogIfNeeded(ctx,current){
   const catalog=latest.document;
   catalog.ideas=(Array.isArray(catalog.ideas)?catalog.ideas:[]).map(compactCatalogEntry);
   catalog.schemaVersion=5;
-  try{await saveCatalog(ctx,catalog,latest.fileId,latest.etag,latest.version);return {fileId:latest.fileId,...await driveReadJson(ctx,latest.fileId,CATALOG_NAME)};}
+  try{await saveCatalog(ctx,catalog,latest.fileId,latest.etag,latest.version,latest.checksum);return {fileId:latest.fileId,...await driveReadJson(ctx,latest.fileId,CATALOG_NAME)};}
   catch(error){if(!String(error.message).includes('DRIVE_JSON_CONFLICT')||attempt===4)throw error;latest=await getCatalog(ctx);if(!latest)throw new Error('Cloud JSON catalog disappeared during compaction.');}
  }
  return latest;
@@ -427,7 +427,7 @@ async function updateCatalogEntry(ctx,summary,initialCurrent=null){
   const catalog=current.document,index=catalog.ideas.findIndex(x=>String(x.ideaId)===String(summary.ideaId));
   if(index>=0)catalog.ideas[index]=summary;else catalog.ideas.push(summary);
   catalog.schemaVersion=5;
-  try{await saveCatalog(ctx,catalog,current.fileId,current.etag,current.version);return;}
+  try{await saveCatalog(ctx,catalog,current.fileId,current.etag,current.version,current.checksum);return;}
   catch(error){
    if(!String(error.message).includes('DRIVE_JSON_CONFLICT')||attempt===6)throw error;
    await new Promise(resolve=>setTimeout(resolve,Math.min(900,80*Math.pow(2,attempt))));
