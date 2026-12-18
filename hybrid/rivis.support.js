@@ -63,9 +63,14 @@ function byId(id){return document.getElementById(id);}
 const uiClasses=["text-center py-12 text-slate-500 text-xs space-y-2","px-2.5 py-1 bg-amber-950/90 border border-amber-800/80 rounded-lg text-[10px] text-amber-300 font-bold flex items-center justify-between",
 "text-[9px] font-mono text-slate-400","px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-purple-300 font-bold rounded text-[10px] flex items-center gap-1 border border-slate-700 transition-all active:scale-95",
 "w-2.5 h-2.5 text-emerald-400","font-bold text-purple-300 flex items-center gap-1","text-[10px] font-bold text-slate-400 block"];
-function safeStorageGet(key,fallback=''){try{return localStorage.getItem(key)||fallback;}catch(e){return fallback;}}
+function safeStorageGet(key,fallback=''){try{
+ const scope=/draft|history|manual_directions/i.test(key);
+ if(scope){if(!libraryAccount)return fallback;key+=':'+encodeURIComponent((window.RIVIS_GATEWAY_ORIGIN||'https://rivis-cloud.pages.dev')+'|'+libraryAccount);}
+ return localStorage.getItem(key)||fallback;
+ }catch(e){return fallback;}}
+
 function safeStorageSet(key,
-val){try{localStorage.setItem(key,val);return true;}catch(e){return false;}}
+val){try{if(/draft|history|manual_directions/i.test(key)){if(!libraryAccount)return false;key+=':'+encodeURIComponent((window.RIVIS_GATEWAY_ORIGIN||'https://rivis-cloud.pages.dev')+'|'+libraryAccount);}localStorage.setItem(key,val);return true;}catch(e){return false;}}
 function validImageResolution(value){return['1K',
 '2K','4K'].includes(value)?value:'2K';}
 const IDEA_STUDIO_SIZES=[{id:'1:1',label:'Square (1:1)',ratio:'1:1',defaultDims:'5000 × 5000 px',
@@ -172,6 +177,8 @@ GRADIENT_ENABLED:'rvis_gradient_enabled',IMAGE_RESOLUTION:'rvis_image_resolution
 const IDB_NAME='rich_vector_idea_studio_db';
 const IDB_STORE='app_data';
 const IDB_LIBRARY_KEY='saved_ideas_library_v1';
+let libraryAccount='',libraryReady=false;
+const accountLibraryKey=account=>IDB_LIBRARY_KEY+':'+encodeURIComponent((window.RIVIS_GATEWAY_ORIGIN||'https://rivis-cloud.pages.dev')+'|'+account);
 let idbAvailable=typeof indexedDB!=='undefined';
 let idbReadyPromise=null;
 function openStudioDB(){if(!idbAvailable)return Promise.reject(new Error('IndexedDB tidak tersedia di browser ini.'));
@@ -190,11 +197,61 @@ function readStoredIdeas(){try{const v=JSON.parse(safeStorageGet(STORAGE_KEYS.SA
 function compactLibraryBackup(ideas){return ideas.map(idea=>{const slim={...idea};
 delete slim.generatedImageUrl;delete slim.generatedImagePreviewUrl;delete slim.refImageUrl;delete slim.referenceImage;delete slim.referenceImageUrl;delete slim.referenceImageDataUrl;delete slim.seriesAnchorImageUrl;delete slim.imageBase64;delete slim.visualPreflightPending;if(Array.isArray(slim.seriesScenes))slim.seriesScenes=slim.seriesScenes.map(scene=>{const copy={...scene};delete copy.generatedImageUrl;delete copy.generatedImagePreviewUrl;return copy;});
 return slim;});}
-async function initializePersistentLibrary(){try{const stored=await idbGet(IDB_LIBRARY_KEY);if(Array.isArray(stored)){state.savedIdeas=stored;
-}else{const legacy=readStoredIdeas();await idbSet(IDB_LIBRARY_KEY,legacy);state.savedIdeas=legacy;}state.savedIdeas.forEach(ensureConceptBlueprint);
-safeStorageSet(STORAGE_KEYS.SAVED_IDEAS,JSON.stringify(compactLibraryBackup(state.savedIdeas)));renderSavedIdeasGrid();updateBadges();
-}catch(err){idbAvailable=false;console.warn('IndexedDB initialization failed:',err);state.savedIdeas=readStoredIdeas();state.savedIdeas.forEach(ensureConceptBlueprint);
-renderSavedIdeasGrid();updateBadges();}refreshStorageStatus();}
+async function initializePersistentLibrary(){
+ const account=libraryAccount;if(!account)return false;
+ try{
+  const stored=await idbGet(accountLibraryKey(account));
+  if(account!==libraryAccount)return false;
+  state.savedIdeas=Array.isArray(stored)?stored.filter(x=>!isOfflineDemo(x)):[];
+  libraryReady=true;state.savedIdeas.forEach(ensureConceptBlueprint);
+ }catch(err){
+  libraryReady=false;state.savedIdeas=[];
+  showToast('Library lokal gagal dimuat; data lama tetap dipertahankan. Sambungkan ulang.','error');
+ }
+ renderSavedIdeasGrid();updateBadges();refreshStorageStatus();
+ return libraryReady;
+}
+function isOfflineDemo(idea){return idea?.demoOnly===true||/^OFFLINE-/i.test(String(idea?.ideaId||''));}
+// Claim is deliberately explicit and atomic across same-origin tabs. Old bytes are retained.
+async function claimLegacyLibrary(){
+ const account=libraryAccount;
+ if(!account||!libraryReady)throw new Error('Login dan muat Library terlebih dahulu.');
+ const db=await openStudioDB(),legacyFallback=readStoredIdeas();
+ await libraryPersistQueue.catch(()=>{});
+ const count=await new Promise((resolve,reject)=>{
+  const tx=db.transaction(IDB_STORE,'readwrite'),store=tx.objectStore(IDB_STORE);
+  const claim=store.get('legacy_library_claim_v1'),legacy=store.get(IDB_LIBRARY_KEY),target=store.get(accountLibraryKey(account));let added=0;
+  target.onsuccess=()=>{
+   if(account!==libraryAccount||claim.result){tx.abort();return;}
+   const old=Array.isArray(legacy.result)?legacy.result:legacyFallback;
+   const current=Array.isArray(target.result)?target.result:[];
+   const ids=new Set(current.map(x=>String(x.ideaId)));
+   const append=old.filter(x=>x?.ideaId&&!isOfflineDemo(x)&&!ids.has(String(x.ideaId)));
+   added=append.length;store.put([...append,...current],accountLibraryKey(account));
+   store.put({account,claimedAt:Date.now(),count:added},'legacy_library_claim_v1');
+  };
+  tx.oncomplete=()=>resolve(added);tx.onabort=tx.onerror=()=>reject(new Error('Library lama sudah diklaim atau transaksi gagal; tidak ada data yang dihapus.'));
+ });
+ if(account===libraryAccount)await initializePersistentLibrary();
+ return count;
+}
+async function offerLegacyLibraryClaim(){
+ const account=libraryAccount;if(!account||!libraryReady||window.RIVIS_GATEWAY_ORIGIN&&window.RIVIS_GATEWAY_ORIGIN!=='https://rivis-cloud.pages.dev')return;
+ const old=await idbGet(IDB_LIBRARY_KEY),claim=await idbGet('legacy_library_claim_v1');
+ if(account!==libraryAccount||claim||!(old?.length||readStoredIdeas().length))return;
+ const target=byId('storageStatusText');if(!target||byId('rivisClaimLegacy'))return;
+ const button=document.createElement('button');button.id='rivisClaimLegacy';button.type='button';
+ button.textContent='Klaim Library lama (hanya pemilik)';
+ button.className='px-2 py-1 rounded border border-amber-600 text-amber-300 text-xs';
+ let armed=false;
+ button.addEventListener('click',async()=>{
+  if(!armed){armed=true;button.textContent='Saya pemilik Library lama — klaim ke '+account;return;}
+  button.disabled=true;
+  try{const n=await claimLegacyLibrary();button.remove();showToast(n+' kartu lama diklaim; cadangan lama tetap utuh.','success');}
+  catch(e){button.disabled=false;showToast(e.message,'error');}
+ });
+ target.insertAdjacentElement('afterend',button);
+}
 let sizeFrame=0,sizeDirty=false;
 // Avoid JSON-serializing multi-megabyte Series images to display Library size.
 function estimateSavedLibraryBytes(ideas){
@@ -221,12 +278,12 @@ if(state.activeTab!=='saved_ideas'||byId('tabSectionSavedIdeas')?.classList.cont
 if(!sizeDirty)return;sizeDirty=false;const status=byId('storageStatusText');if(!status)return;const bytes=estimateSavedLibraryBytes(state.savedIdeas);
 status.textContent=`${idbAvailable?'IndexedDB lokal':'Penyimpanan browser'} • ${state.savedIdeas.length} ide • ${(bytes/1048576).toFixed(2)} MB`;
 });}
-const state={activeTab:'idea_studio',apiKey:safeStorageGet(STORAGE_KEYS.API_KEY,''),refImageUrl:null,refImageFile:null,refMode:REFERENCE_MODES[0].id,
+const state={activeTab:'idea_studio',apiKey:'',refImageUrl:null,refImageFile:null,refMode:REFERENCE_MODES[0].id,
 refModInstruction:'',refSuggestions:null,referenceFingerprint:null,referenceAnalysis:null,productionType:'single',collectionItemCount:'',seriesLength:5,seriesCreationMode:'auto',seriesManualScenes:[],seriesContinuityLock:true,seriesAnchorReference:true,noTextChecked:true,svgFriendly:true,gradientEnabled:safeStorageGet(STORAGE_KEYS.GRADIENT_ENABLED,
 'false')==='true',outputMode:'vector',selectedCategory:STOCK_CATEGORIES.find(c=>c.id==='custom'),customCategory:'',selectedSubcategory:'',
 customSubcategory:'',autoSelectBest:true,selectedStyle:VISUAL_STYLES[0],selectedPurpose:COMMERCIAL_PURPOSES[0],selectedPalette:COLOR_PALETTES[0],
 paletteMode:'auto',manualPaletteHex:[],selectedComposition:COMPOSITIONS[0],selectedAssetType:ASSET_TYPES[0],ideaStudioSizeId:'1:1',
-imageResolution:'1K',ideaCustomWidth:2048,ideaCustomHeight:2048,discoveredIdeas:[],selectedIdea:null,savedIdeas:readStoredIdeas()};
+imageResolution:'1K',ideaCustomWidth:2048,ideaCustomHeight:2048,discoveredIdeas:[],selectedIdea:null,savedIdeas:[]};
 function getCardUniqueCode(idea){if(!idea)return Math.random().toString(36).substring(2,6).toLowerCase();if(!idea.shortCode){const cleanId=(idea.ideaId||'').replace(/[^a-zA-Z0-9]/g,
 '');if(cleanId.length>=4){idea.shortCode=cleanId.slice(-4).toLowerCase();}else{idea.shortCode=Math.random().toString(36).substring(2,
 6).toLowerCase();}}return idea.shortCode;}
@@ -242,7 +299,7 @@ const ADOBE_STOCK_CATEGORIES=Object.freeze({1:'Animals',2:'Buildings and Archite
 21:'Travel'});
 function adobeCsvText(value,maxLength=Infinity){return String(value??'').replace(/[\r\n\t]+/g,' ').replace(/\s+/g,
 ' ').trim().slice(0,maxLength);}
-function adobeCsvCell(value){return`"${String(value??'').replace(/"/g,'""')}"`;}
+function adobeCsvCell(value){if(/^[\s\uFEFF]*[=+@-]/.test(String(value??'')))value="'"+String(value);return`"${String(value??'').replace(/"/g,'""')}"`;}
 function normalizeAdobeKeywords(value,
 idea={},meta={}){const source=Array.isArray(value)?value:String(value||'').split(/[,;\n]+/);const seen=new Set();const title=String(meta.stockTitle||idea.conceptName||'').toLowerCase();
 const subject=String(idea.mainSubject||'').toLowerCase();const concept=String(idea.conceptName||'').toLowerCase();const anchored=(text,
@@ -288,6 +345,7 @@ function getMetadataAssetFilename(idea,exportedFilename=''){
   return`${base}-edt.${ext}`;
 }
 function buildAdobeStockCsvRow(idea,metaInput=idea?.metadata||{},filenameOverride=''){
+  if(isOfflineDemo(idea))throw new Error('Metadata simulasi tidak dapat diekspor.');
   const meta=normalizeAdobeStockMetadata(idea,metaInput);
   const filename=getMetadataAssetFilename(idea,filenameOverride);
   return[adobeCsvCell(filename),adobeCsvCell(meta.stockTitle),adobeCsvCell(meta.keywords.join(', ')),
@@ -589,7 +647,7 @@ status.classList.toggle('text-amber-300',!next.trim()||hasIpRisk);}return true;}
 async function copyCardPrompt(btn){const root=btn?.closest('[data-card-prompt]');
 const txt=root?.querySelector('[data-role="visual"]')?.value||'';const ok=await safeCopyToClipboard(txt);if(!ok)showToast('Prompt kosong atau gagal disalin.',
 'error');else showToast('Prompt copied.','success');}
-function markPromptChanged(idea,previousPrompt){if(previousPrompt!==idea.finalGenerationPrompt){idea.imagePromptOutdated=Boolean(idea.generatedImageUrl);
+function markPromptChanged(idea,previousPrompt){if(previousPrompt!==idea.finalGenerationPrompt){bumpCardRevision(idea.ideaId);idea.imagePromptOutdated=Boolean(idea.generatedImageUrl);
 idea.metadataOutdated=Boolean(idea.metadata);if(idea.productionType==='collection'){idea.collectionItems=undefined;idea.collectionCheck=null;}}}
 function sniffImageMime(bytes){if(bytes.length>=3&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return'image/jpeg';
 if(bytes.length>=8&&bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71&&bytes[4]===13&&bytes[5]===10&&bytes[6]===26&&bytes[7]===10)return'image/png';
@@ -713,7 +771,7 @@ async function rivisCutoutPngBlob(imageUrl,settings,progress=()=>{}){
   img.src='';URL.revokeObjectURL(source);
  }
 }
-async function getExportedAsset(idea){if(!idea?.generatedImageUrl)throw new Error('Gambar belum tersedia.');const mode=ideaOutputMode(idea),p=rasterSnapshot(idea);if(mode==='png-transparent'&&p.autoCutout&&idea.cutoutProcessed!==true)throw new Error('PNG Alpha belum berhasil diproses. Periksa PNG Alpha Processing dan Cutout QC sebelum mengunduh.');const format=mode==='vector'||mode==='png-transparent'?'png':(p.format==='png'?'png':'jpg');const mime=format==='jpg'?'image/jpeg':'image/png';
+async function getExportedAsset(idea){if(isOfflineDemo(idea))throw new Error('Aset simulasi tidak dapat diekspor sebagai hasil produksi.');if(!idea?.generatedImageUrl)throw new Error('Gambar belum tersedia.');const mode=ideaOutputMode(idea),p=rasterSnapshot(idea);if(mode==='png-transparent'&&p.autoCutout&&idea.cutoutProcessed!==true)throw new Error('PNG Alpha belum berhasil diproses. Periksa PNG Alpha Processing dan Cutout QC sebelum mengunduh.');const format=mode==='vector'||mode==='png-transparent'?'png':(p.format==='png'?'png':'jpg');const mime=format==='jpg'?'image/jpeg':'image/png';
 const filename=`${getCardBaseFilename(idea)}.${format}`;const original=await imageDataUrlToVerifiedBlob(idea.generatedImageUrl);
 if(original.mimeType===mime)return{filename,mimeType:mime,data:original.blob};const source=URL.createObjectURL(original.blob);
 let canvas=null,img=null;try{img=new Image();img.src=source;await img.decode();if(!img.naturalWidth||!img.naturalHeight)throw new Error('Resolusi gambar tidak terbaca.');
@@ -959,7 +1017,7 @@ async function saveSimplePromptIdea(btnEl){
  }
 }
 
-function saveGeneratedIdeasToLibrary(ideas){
+async function saveGeneratedIdeasToLibrary(ideas){
  if(!Array.isArray(ideas)||!ideas.length)throw new Error('Tidak ada konsep baru yang valid untuk disimpan.');
  const existing=state.savedIdeas;
  const existingIds=new Set(existing.map(x=>String(x.ideaId)));
@@ -975,7 +1033,7 @@ function saveGeneratedIdeasToLibrary(ideas){
  }
  if(!newIdeas.length)throw new Error('Semua konsep hasil generate sudah ada dalam Library.');
  state.savedIdeas=[...newIdeas,...existing];
- if(!persistSavedIdeas()){
+ if(!await persistSavedIdeas()){
   state.savedIdeas=existing;
   throw new Error('Gagal menyimpan konsep ke Library lokal. Tidak ada hasil baru yang diganti.');
  }
@@ -1056,7 +1114,9 @@ idea.metadata||{});return['RICH VECTOR IDEA STUDIO - ADOBE STOCK METADATA',`Card
 meta.stockTitle,'',`Adobe Stock Category (${meta.adobeCategoryCode}): ${meta.adobeCategory}`,`Adobe Stock Releases: ${meta.releases||'(none)'}`,
 `Adobe Stock AI Disclosure: ${meta.aiDisclosure!==false?'Yes (Generative AI)':'No'}`,'',`Adobe Stock Keywords (${meta.keywords.length}/40):`,
 meta.keywords.join(', ')].join('\r\n');}
-async function helperCreateCardZipContent(zip,idea,folderName="",includeBlueprint=true){const baseName=getCardBaseFilename(idea);const metadataFilename=getMetadataAssetFilename(idea);
+async function helperCreateCardZipContent(zip,idea,folderName="",includeBlueprint=true){
+if(isOfflineDemo(idea))throw new Error('Demo offline bukan aset produksi.');
+zip.file((folderName?folderName+'/':'')+'WORKBENCH.txt','DRAFT ONLY — edit source externally. CSV Filename refers to the future -edt asset, not the included raster. Review metadata against the edited final asset.');const baseName=getCardBaseFilename(idea);const metadataFilename=getMetadataAssetFilename(idea);
 const prefix=folderName?`${folderName}/`:"";const promptContent=`RICH VECTOR IDEA STUDIO - ASSET BRIEF
 --------------------------------------------------
 Card Code: ${getCardUniqueCode(idea).toUpperCase()}
@@ -1110,6 +1170,7 @@ async function createFourFileCardZip(idea){
   zip.file(exported.filename,exported.data,{compression:'STORE'});
   zip.file(base+'_prompt.txt',String(idea.finalGenerationPrompt||''));
   zip.file(base+'_blueprint.json',readonlyBlueprintText(idea));
+  zip.file('WORKBENCH.txt','DRAFT ONLY — edit source externally, then name final asset exactly as Filename in CSV. Metadata must be reviewed against edited asset before submission.');
   zip.file(base+'_metadata.csv','Filename,Title,Keywords,Category,Releases\r\n'+buildAdobeStockCsvRow(idea,idea.metadata,exported.filename));
 
   return zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});
@@ -1163,7 +1224,7 @@ async function confirmIncompleteLibraryExport(kind,ideas){
 }
 async function handleDownloadAllCardsZip(btnEl){
   if(typeof JSZip==='undefined'){showToast('JSZip library failed to load.','error');return;}
-  const all=state.savedIdeas;
+  const all=state.savedIdeas.filter(i=>!isOfflineDemo(i));
   if(!all.length){showToast('Library is empty. Nothing to download.','error');return;}
   const complete=all.filter(i=>seriesIsComplete(i,true));
   const skipped=all.length-complete.length;
@@ -1193,7 +1254,7 @@ downloaded===complete.length?'success':'info');
 function getResultZipFilename(idea,count){const date=new Date().toISOString().slice(0,10);const theme=idea?.metadata?.stockTitle||idea?.conceptName||idea?.mainSubject||'rich_vector_results';
 return`${sanitizeTitleForFilename(theme)}${count>1?`_dan_${count-1}_lainnya`:''}_${date}.zip`;}
 async function handleDownloadResultsZip(btnEl){
-  const all=state.savedIdeas;
+  const all=state.savedIdeas.filter(i=>!isOfflineDemo(i));
   if(!all.length){showToast('Library kosong. Tidak ada hasil yang dapat diunduh.','error');return;}
   const generated=all.filter(i=>i.generatedImageUrl||i.metadata||(i.productionType==='series'&&i.seriesScenes?.some(scene=>scene.generatedImageUrl||scene.metadata)));
   if(!generated.length){showToast('Belum ada gambar atau metadata yang digenerate. Tidak ada hasil yang dapat diunduh.','error');return;}
@@ -1213,10 +1274,11 @@ async function handleDownloadResultsZip(btnEl){
         if(idea.metadata)metadataRows.push(buildAdobeStockCsvRow(idea,idea.metadata,exported?.filename||''));
       }
     }
+    zip.file('WORKBENCH.txt','DRAFT ONLY — source images are not final -edt files. Edit externally and rename to CSV Filename; verify metadata against final asset.');
     if(metadataRows.length)zip.file('metadata.csv','Filename,Title,Keywords,Category,Releases\r\n'+metadataRows.join('\r\n'));
 
     const blob=await zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});
-    await executeDownloadManager({data:blob,filename:getResultZipFilename(generated[0],generated.length),mimeType:'application/zip'});
+    await executeDownloadManager({data:blob,filename:'WORKBENCH_'+getResultZipFilename(generated[0],generated.length),mimeType:'application/zip'});
 
   }catch(err){console.error('Download Result ZIP error:',err);showToast('Failed to build ZIP: '+err.message,'error');}
   finally{if(btn){btn.disabled=false;btn.innerHTML=old||'Download Result';}}
@@ -1251,13 +1313,17 @@ const ok=await safeCopyToClipboard(hexArray.join(', '));if(ok){showToast(`Copied
 if(btnEl){const origHTML=btnEl.innerHTML;btnEl.innerHTML=` Copied!`;setTimeout(()=>{btnEl.innerHTML=origHTML;},1500);}}}
 async function copySingleHexCode(hex){const ok=await safeCopyToClipboard(hex);
 if(ok)showToast(`Copied color ${hex}`,"success");}
-function persistSavedIdeas(){try{libraryPaintDirty=true;state.savedIdeas.forEach(ensureConceptBlueprint);
-const backupOk=safeStorageSet(STORAGE_KEYS.SAVED_IDEAS,JSON.stringify(compactLibraryBackup(state.savedIdeas)));refreshStorageStatus();
-if(idbAvailable){const generation=++writeRev;libraryPersistQueue=libraryPersistQueue.catch(()=>{}).then(async()=>{if(generation!==writeRev)return;
-// Shallow snapshot avoids an extra deep copy of every 4K Base64 image string.
-const latest=state.savedIdeas.map(i=>({...i}));await idbSet(IDB_LIBRARY_KEY,latest);}).catch(err=>{console.warn('IndexedDB save issue:',
-err?.message||err);showToast('IndexedDB gagal menyimpan gambar. Simpan card ke Cloud atau unduh ZIP sebelum menutup RIVIS; cadangan lokal hanya berisi metadata.','error');});}else if(!backupOk){showToast('Penyimpanan penuh. Unduh ZIP Library sebagai cadangan.',
-'error');return false;}return true;}catch(err){console.warn('Library save failed',err?.message||err);return false;}}
+function persistSavedIdeas(){
+ if(offlineTestMode)return Promise.resolve(true);
+ if(!libraryAccount||!libraryReady){showToast('Library belum siap; tidak ada data baru disimpan.','error');return Promise.resolve(false);}
+ libraryPaintDirty=true;state.savedIdeas.forEach(ensureConceptBlueprint);refreshStorageStatus();
+ const account=libraryAccount;
+ // Structured clone snapshots all nested changes before the queued transaction.
+ const snapshot=structuredClone(state.savedIdeas.filter(x=>!isOfflineDemo(x)));
+ const task=libraryPersistQueue.catch(()=>{}).then(()=>idbSet(accountLibraryKey(account),snapshot));
+ libraryPersistQueue=task.catch(()=>{});
+ return task.then(()=>true,error=>{showToast('IndexedDB gagal menyimpan perubahan. Jangan tutup RIVIS sebelum membuat cadangan.','error');return false;});
+}
 function removeSavedIdea(ideaId){state.savedIdeas=state.savedIdeas.filter(i=>i.ideaId!==ideaId);
 persistSavedIdeas();updateBadges();renderSavedIdeasGrid();showToast("Idea removed from Library.","info");}
 let clearAllSavedArmed=false;
@@ -1531,12 +1597,17 @@ outputMode:'3d',rasterSettings:{people:'none',shot:'auto',lighting:'studio',colo
 format:'jpg',jpegQuality:0.95},gradientEnabled:false,svgFriendly:false,noTextChecked:true,aspectRatio:'3:2',finalGenerationPrompt:'Original premium commercial 3D-rendered scene: Modular isometric geometric vault shield linked to translucent cloud storage blocks on a clean studio stage with soft rim lighting and copy space on the left. Maintain plausible physical materials, coherent geometry, accurate surfaces and grounded shadows. No text, lettering, numbers or typography.',
 conceptReview:{buyer:{points:5,reason:'Spesifik untuk tim produk SaaS dan keamanan cloud.'},use:{points:4,reason:'Ideal untuk hero banner halaman arahan.'},
 difference:{points:4,reason:'Material kaca matte dan logam terstruktur rapi.'},execution:{points:4,reason:'Geometri bersih tanpa teks.'}}}];
-list.forEach(item=>{const sc=calculateOpportunityScore(item);item.opportunityScore=sc.totalScore;item.scoreBreakdown=sc.breakdown;
+list.forEach(item=>{item.demoOnly=true;const sc=calculateOpportunityScore(item);item.opportunityScore=sc.totalScore;item.scoreBreakdown=sc.breakdown;
 item.scoreReasoning=sc.reasoning;ensureConceptBlueprint(item);});return list;}
 function seedOfflineSampleCards(){const existingTitles=new Set(state.savedIdeas.map(i=>String(i.conceptName||'').toLowerCase().trim()));
 const samples=offlineSampleIdeas().filter(s=>!existingTitles.has(s.conceptName.toLowerCase().trim()));if(!samples.length)return 0;
 state.savedIdeas.unshift(...samples);persistSavedIdeas();updateBadges();renderSavedIdeasGrid();return samples.length;}
-function toggleImageTestOffline(){offlineTestMode=!offlineTestMode;
+let preDemoLibrary=null;
+function toggleImageTestOffline(){
+ if(!libraryReady)return;
+ if(activeCardJobs.size||batchState.images||batchState.meta){showToast('Tunggu pekerjaan aktif selesai sebelum berpindah mode.','warning');return;}
+ if(!offlineTestMode){preDemoLibrary=state.savedIdeas;state.savedIdeas=[];}else{state.savedIdeas=preDemoLibrary||[];preDemoLibrary=null;updateBadges();renderSavedIdeasGrid();}
+ offlineTestMode=!offlineTestMode;
 syncImageTestOfflineButton();if(offlineTestMode){const added=seedOfflineSampleCards();showToast(added>0?`Image Test Offline aktif • ${added} kartu contoh ditambahkan ke Library.`:'Image Test Offline aktif • Klik Image, Meta, Image All, atau Meta All untuk uji alur.',
 'info');}else{showToast('Image Test Offline dimatikan • Kembali ke mode API Gemini.','info');}}
 function offlineRatioDimensions(ratio){const resScale={'1K':1,
@@ -1661,7 +1732,7 @@ jpegQuality:'rasterJpegQualitySelect',autoCutout:'rasterAutoCutoutCheckbox'}[k];
 if(apiInput&&state.apiKey){apiInput.value=state.apiKey;saveApiKey(state.apiKey);}
  const discoverAutoCheckbox=byId('discoverAutoGenerateCheckbox');
  if(discoverAutoCheckbox)discoverAutoCheckbox.checked=safeStorageGet(DISCOVER_AUTO_GENERATE_KEY,'false')==='true';
- initializePersistentLibrary();try{const sp=JSON.parse(safeStorageGet('rvis_series_automation_v1','{}'));state.seriesContinuityLock=sp.continuity!==false;state.seriesAnchorReference=sp.anchor!==false;const c=byId('seriesContinuityLockCheckbox'),a=byId('seriesAnchorReferenceCheckbox');if(c)c.checked=state.seriesContinuityLock;if(a)a.checked=state.seriesAnchorReference;}catch(_){}try{const savedMode=safeStorageGet('rvis_series_creation_mode_v1','auto');const raw=JSON.parse(safeStorageGet('rvis_series_manual_directions_v1','[]'));state.seriesManualScenes=Array.isArray(raw)?raw.slice(0,12).map(v=>String(v||'').slice(0,1600)):[];setSeriesCreationMode(savedMode);}catch(_){setSeriesCreationMode('auto');}updateSeriesEstimate();updateAutoPromptMode();
+ try{localStorage.removeItem(STORAGE_KEYS.API_KEY);}catch(_){}try{const sp=JSON.parse(safeStorageGet('rvis_series_automation_v1','{}'));state.seriesContinuityLock=sp.continuity!==false;state.seriesAnchorReference=sp.anchor!==false;const c=byId('seriesContinuityLockCheckbox'),a=byId('seriesAnchorReferenceCheckbox');if(c)c.checked=state.seriesContinuityLock;if(a)a.checked=state.seriesAnchorReference;}catch(_){}try{const savedMode=safeStorageGet('rvis_series_creation_mode_v1','auto');const raw=JSON.parse(safeStorageGet('rvis_series_manual_directions_v1','[]'));state.seriesManualScenes=Array.isArray(raw)?raw.slice(0,12).map(v=>String(v||'').slice(0,1600)):[];setSeriesCreationMode(savedMode);}catch(_){setSeriesCreationMode('auto');}updateSeriesEstimate();updateAutoPromptMode();
 syncImageTestOfflineButton();installIdeaStudioDraftPersistence();restoreIdeaStudioDraft();});
 const activeCardUpdates=new Set();
 const cardPromptRevisions=new Map();
@@ -1747,9 +1818,10 @@ function create(){if(el('rivisVectorModal'))return;const div=document.createElem
 el('rvClose').onclick=close;div.onclick=e=>{if(e.target===div)close()};el('rvProvider').onchange=async()=>{const p=el('rvProvider').value;el('rvKeyBox').style.display=p==='gemini'?'none':'grid';el('rvModel').placeholder=p==='gemini'?'gemini-3-flash-preview':p==='openrouter'?'Memuat daftar model Vision…':'masukkan model vision Groq';el('rvModel').value='';el('rvModelOptions').replaceChildren();if(p==='openrouter'){try{const models=await window.RIVIS_AI_VECTOR.listOpenRouterModels();if(el('rvProvider').value!=='openrouter')return;for(const m of models){const o=document.createElement('option');o.value=m.id;o.label=(m.free?'GRATIS · ':'Berbayar · ')+m.name;el('rvModelOptions').appendChild(o)}const first=models.find(m=>m.free);el('rvModel').value=first?.id||'';el('rvModel').placeholder='Pilih model Vision';report(models.length+' model vision ditemukan. '+(models.filter(m=>m.free).length)+' gratis. Model otomatis dipilih.');}catch(err){el('rvModel').placeholder='Masukkan ID model vision';report('Katalog OpenRouter gagal: '+err.message+'. Isi model Vision secara manual.',true)}}};el('rvConvert').onclick=convert;el('rvOriginal').onclick=()=>{if(div.dataset.idea)downloadGeneratedImage(div.dataset.idea)};el('rvDownload').onclick=downloadSvg;document.addEventListener('keydown',e=>{if(e.key==='Escape'&&div.style.display!=='none')close()});}
 function report(msg,error){el('rvMessage').textContent=msg;el('rvMessage').style.color=error?'#fca5a5':'#a5b4fc'}
 function open(id){create();const idea=ideaById(id);if(!idea?.generatedImageUrl){if(typeof showToast==='function')showToast('Generate image dahulu.','error');return;}const modal=el('rivisVectorModal');modal.dataset.idea=String(id);modal.style.display='flex';el('rvSource').src=idea.generatedImageUrl;el('rvPreview').textContent='Belum dibuat';el('rvStats').textContent='';el('rvDownload').disabled=true;el('rvDownload').style.opacity='.5';report('Pilih AI Provider, atur detail jika perlu, lalu klik Generate AI SVG.');}
-function close(){if(el('rivisVectorModal'))el('rivisVectorModal').style.display='none';}
-async function convert(){if(busy)return;const id=el('rivisVectorModal').dataset.idea,idea=ideaById(id);if(!idea?.generatedImageUrl)return;const bridge=window.RIVIS_AI_VECTOR;if(!bridge?.generate){report('AI Vector API Canvas tidak tersedia. Perbarui HTML Canvas agar mendukung AI Vector.',true);return;}busy=true;const btn=el('rvConvert');btn.disabled=true;btn.textContent='AI memproses…';el('rvDownload').disabled=true;el('rvDownload').style.opacity='.5';try{report('AI Vision sedang membangun ulang objek menjadi SVG…');const result=await bridge.generate({imageUrl:idea.generatedImageUrl,idea,provider:el('rvProvider').value,apiKey:el('rvKey').value,model:el('rvModel').value,detail:el('rvDetail').value});const svg=result.svg,info=result.info;
-cache.set(id,{svg,source:idea.generatedImageUrl,filename:(typeof getCardBaseFilename==='function'?getCardBaseFilename(idea):'rivis_vector')+'.svg'});const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));const img=new Image();img.alt='SVG AI preview';img.style.cssText='max-width:100%;max-height:100%;object-fit:contain';img.onload=()=>URL.revokeObjectURL(url);img.onerror=()=>URL.revokeObjectURL(url);img.src=url;el('rvPreview').replaceChildren(img);el('rvStats').textContent=`Provider: ${info.provider} · Objek: ${info.vectorCount} · Path: ${info.paths} · Gradien: ${info.gradients} · Ukuran: ${(info.bytes/1024).toFixed(1)} KB · Status: SVG valid`;el('rvDownload').disabled=false;el('rvDownload').style.opacity='1';report('SVG AI siap. Bandingkan preview dengan raster asli sebelum digunakan.');}
+function close(){if(el('rivisVectorModal'))el('rivisVectorModal').style.display='none';if(el('rvKey'))el('rvKey').value='';}
+async function convert(){if(busy)return;const id=el('rivisVectorModal').dataset.idea,idea=ideaById(id);if(!idea?.generatedImageUrl)return;const bridge=window.RIVIS_AI_VECTOR;if(!bridge?.generate){report('AI Vector API Canvas tidak tersedia. Perbarui HTML Canvas agar mendukung AI Vector.',true);return;}busy=true;const btn=el('rvConvert');btn.disabled=true;btn.textContent='AI memproses…';el('rvDownload').disabled=true;el('rvDownload').style.opacity='.5';try{report('AI Vision sedang membangun ulang objek menjadi SVG…');const original=idea.generatedImageUrl,revision=getCardRevision(id);const result=await bridge.generate({imageUrl:original,idea,provider:el('rvProvider').value,apiKey:el('rvKey').value,model:el('rvModel').value,detail:el('rvDetail').value});const svg=result.svg,info=result.info;
+if(idea.generatedImageUrl!==original||getCardRevision(id)!==revision||ideaById(id)!==idea)throw new Error('Sumber gambar berubah selama konversi.');
+cache.set(id,{svg,source:idea.generatedImageUrl,filename:(typeof getCardBaseFilename==='function'?getCardBaseFilename(idea):'rivis_vector')+'.svg'});const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));const img=new Image();img.alt='SVG AI preview';img.style.cssText='max-width:100%;max-height:100%;object-fit:contain';img.onload=()=>URL.revokeObjectURL(url);img.onerror=()=>URL.revokeObjectURL(url);img.src=url;el('rvPreview').replaceChildren(img);el('rvStats').textContent=`Provider: ${info.provider} · Objek: ${info.vectorCount} · Path: ${info.paths} · Gradien: ${info.gradients} · Ukuran: ${(info.bytes/1024).toFixed(1)} KB · Status: SVG valid`;el('rvDownload').disabled=false;el('rvDownload').style.opacity='1';report('SVG draft siap untuk diedit eksternal. Bukan file final yang sudah lolos QC.');}
 catch(e){console.error('RIVIS AI SVG',e);report('AI SVG gagal: '+String(e.message||e),true);}finally{btn.disabled=false;btn.textContent='Generate AI SVG';busy=false;}}
 async function downloadSvg(){const id=el('rivisVectorModal').dataset.idea,result=cache.get(id),idea=ideaById(id);if(!result||result.source!==idea?.generatedImageUrl){report('SVG belum tersedia atau gambar sudah berubah.',true);return;}const blob=new Blob([result.svg],{type:'image/svg+xml;charset=utf-8'});if(typeof executeDownloadManager==='function')await executeDownloadManager({data:blob,filename:result.filename,mimeType:'image/svg+xml'});else{const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=result.filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);}}
 window.RIVIS_VECTOR=Object.freeze({open,close,convert,downloadSVG:downloadSvg});
@@ -1801,23 +1873,10 @@ window.RIVIS_VECTOR=Object.freeze({open,close,convert,downloadSVG:downloadSvg});
  };
  let loadingPromise=null;
  async function getMetaGenHtml(){
-  const urls=[
-   'https://raw.githubusercontent.com/permatane/hybrid/main/hybrid/rivis.meta-gen.html',
-   'https://cdn.jsdelivr.net/gh/permatane/hybrid@main/hybrid/rivis.meta-gen.html'
-  ];
-  const errors=[];
-  for(const base of urls){
-   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
-   try{
-    const response=await fetch(base+'?rv=3.4.71',{cache:'no-store',signal:controller.signal,headers:{Accept:'text/html, text/plain, */*'}});
-    if(!response.ok)throw new Error('HTTP '+response.status);
-    const html=await response.text();
-    if(html.length<50000||!html.includes('RIVIS_META_GEN_API')||!html.includes('<title>METADATA Generator</title>'))throw new Error('File META GEN tidak lengkap atau belum diperbarui.');
-    return html;
-   }catch(error){errors.push(String(error?.message||error));}
-   finally{clearTimeout(timer);}
-  }
-  throw new Error('Modul META GEN tidak dapat dimuat: '+errors.join(' · '));
+  if(typeof window.RIVIS_VERIFIED_RUNTIME_FETCH!=='function')throw new Error('Perbarui HTML Canvas ke loader rilis terverifikasi.');
+  const html=await window.RIVIS_VERIFIED_RUNTIME_FETCH('rivis.meta-gen.html');
+  if(!html.includes('RIVIS_META_GEN_API')||!html.includes('<title>METADATA Generator</title>'))throw new Error('Modul META GEN tidak sesuai kontrak.');
+  return html;
  }
  window.RIVIS_INIT_META_GEN=async function(){
   const frame=byId('metaGenFrame'),loading=byId('metaGenLoading');
@@ -1843,7 +1902,7 @@ window.RIVIS_LIBRARY_BRIDGE=Object.freeze({
  // Cloud transfer consumes live source only; avoid duplicating every 4K Base64 image
  // and persist upload fingerprints back to the original IndexedDB record.
  getCloudSource:id=>state.savedIdeas.find(x=>String(x.ideaId)===String(id))||null,
- getCloudSourceIds:()=>state.savedIdeas.map(x=>String(x.ideaId)),
+ getCloudSourceIds:()=>state.savedIdeas.filter(x=>!isOfflineDemo(x)).map(x=>String(x.ideaId)),
  getIdea:id=>{const item=state.savedIdeas.find(x=>String(x.ideaId)===String(id));return item?JSON.parse(JSON.stringify(item)):null;},
  upsertIdea:idea=>{
   if(!idea||typeof idea!=='object'||!idea.ideaId)throw new Error('Data ide atau ideaId tidak valid.');
@@ -1898,8 +1957,8 @@ const $=id=>document.getElementById(id),KEY='rivis.cloud.foundation.v1';
 const DEFAULT={clientId:'',apiKey:'',appId:'',folderId:'',spreadsheetId:'',folderPicked:false,sheetPicked:false,oauthGranted:false};
 let token=null,expires=0,loadPromise=null;
 const cloudPending=new Map();
-const GATEWAY_ORIGIN='https://rivis-cloud.pages.dev';
-let gatewayPopup=null,gatewayChannel='',gatewayConnected=false,gatewayVerified=false;
+const GATEWAY_ORIGIN=window.RIVIS_GATEWAY_ORIGIN||'https://rivis-cloud.pages.dev';
+let gatewayPopup=null,gatewayChannel='',gatewayConnected=false,gatewayVerified=false,gatewayPort=null;
 let cloudGalleryItems=[],cloudGalleryPage=1,cloudGalleryTotal=0;
 let cloudGallerySelectedIds=new Set();
 let cloudBulkProgress=null;
@@ -1948,12 +2007,7 @@ async function checkRivisMultiUserMode(){
 
 const cloudGalleryPageCache=new Map(),cloudGalleryPageRequests=new Map();
 let cloudGalleryNavigationId=0,cloudGalleryMutationRevision=0,cloudGalleryPrefetchTimer=null;
-function readCloudGalleryCache(page=1){
- try{
-  const cached=JSON.parse(localStorage.getItem(CLOUD_GALLERY_CACHE_KEY)||'null');
-  return (Number(cached?.page)||1)===Number(page)&&Array.isArray(cached.items)?cached.items:[];
- }catch(_){return [];}
-}
+function readCloudGalleryCache(){return [];} // unscoped legacy cache quarantined
 function cloudRememberPage(page,items,total){
  if(!Array.isArray(items))return;
  const p=Math.max(1,Number(page)||1);
@@ -1961,13 +2015,9 @@ function cloudRememberPage(page,items,total){
  cloudGalleryPageCache.set(p,{ideas:items.slice(0,CLOUD_GALLERY_PAGE_SIZE),total:Math.max(0,Number(total)||0)});
  while(cloudGalleryPageCache.size>12)cloudGalleryPageCache.delete(cloudGalleryPageCache.keys().next().value);
 }
-function persistCloudGalleryCache(){
- if(!cloudGalleryItems.length)return;
- try{localStorage.setItem(CLOUD_GALLERY_CACHE_KEY,JSON.stringify({
-  page:cloudGalleryPage,total:cloudGalleryTotal,savedAt:Date.now(),items:cloudGalleryItems.slice(0,CLOUD_GALLERY_PAGE_SIZE)
- }));}catch(_){}
-}
+function persistCloudGalleryCache(){} // no private catalog persisted in localStorage
 function openCloudGateway(){
+ if(gatewayVerified&&gatewayPopup&&!gatewayPopup.closed){gatewayPopup.focus();return;}
  const bytes=new Uint8Array(24);
  if(!window.crypto?.getRandomValues){status('Browser tidak mendukung secure random generator.','error');return;}
  window.crypto.getRandomValues(bytes);
@@ -1975,6 +2025,8 @@ function openCloudGateway(){
  const url=GATEWAY_ORIGIN+'/rivis-cloud/?channel='+encodeURIComponent(nextChannel);
  const popup=window.open(url,'rivis_cloud_gateway','popup=yes,width=680,height=790,resizable=yes,scrollbars=yes');
  if(!popup){status('Browser memblokir popup. Izinkan popup Cloudflare atau buka '+GATEWAY_ORIGIN+'/rivis-cloud/','warning');return;}
+ if(libraryAccount){location.reload();return;}
+ gatewayPort?.close();gatewayPort=null;
  gatewayPopup=popup;
  gatewayChannel=nextChannel;
  gatewayConnected=false;
@@ -1983,9 +2035,21 @@ function openCloudGateway(){
  status('Cloud Gateway dibuka. Hubungkan akun Google; folder RIVIS sudah ditetapkan otomatis.','info');
 }
 window.addEventListener('message',event=>{
- if(event.origin!==GATEWAY_ORIGIN || event.source!==gatewayPopup || !gatewayChannel)return;
- const d=event.data;
- if(!d || d.channel!==gatewayChannel)return;
+ if(event.origin!==GATEWAY_ORIGIN||event.source!==gatewayPopup||event.data?.channel!==gatewayChannel||event.data?.type!=='RIVIS_CLOUD_HELLO')return;
+ gatewayPort?.close();
+ const pair=new MessageChannel();gatewayPort=pair.port1;
+ gatewayPort.onmessage=event=>handleGatewayMessage(event.data);
+ event.source.postMessage({type:'RIVIS_CLOUD_ACK',protocol:2,channel:gatewayChannel},GATEWAY_ORIGIN,[pair.port2]);
+ status('Konfirmasi Pairing Canvas pada jendela Gateway.','info');
+});
+function invalidateGateway(){
+ gatewayVerified=false;gatewayConnected=false;libraryReady=false;
+ for(const [id,pending] of cloudPending){cloudPending.delete(id);pending.reject(new Error('Gateway disconnected'));}
+ gatewayPort?.close();gatewayPort=null;updateRivisAccessGate();
+ if(libraryAccount){libraryAccount='';state.savedIdeas=[];state.discoveredIdeas=[];state.apiKey='';location.reload();}
+}
+async function handleGatewayMessage(d){
+ if(!d||d.channel!==gatewayChannel)return;
  if(d.type==='RIVIS_CLOUD_BLOB_REQUEST'){
   const pending=cloudPending.get(d.requestId);
   if(!pending?.blob)return;
@@ -1996,8 +2060,8 @@ window.addEventListener('message',event=>{
    const response={type:'RIVIS_CLOUD_BLOB_RESPONSE',channel:gatewayChannel,requestId:d.requestId,chunkId,start,end,error:error||null};
    if(buffer){
     response.buffer=buffer;
-    try{gatewayPopup.postMessage(response,GATEWAY_ORIGIN,[buffer]);return;}catch(_){gatewayPopup.postMessage(response,GATEWAY_ORIGIN);}
-   }else gatewayPopup.postMessage(response,GATEWAY_ORIGIN);
+    try{gatewayPort?.postMessage(response,[buffer]);return;}catch(_){gatewayPort?.postMessage(response);}
+   }else gatewayPort?.postMessage(response);
   };
   if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end>pending.blob.size||end-start>2*1024*1024||!/^\d{1,10}$/.test(chunkId)){
    reply('Rentang potongan gambar tidak valid.',null);return;
@@ -2020,28 +2084,17 @@ window.addEventListener('message',event=>{
   if(d.ok)pending.resolve(d.result);else pending.reject(new Error(d.error||'Cloud operation failed'));
   return;
  }
- if(d.type==='RIVIS_CLOUD_HELLO'){
-  event.source.postMessage({type:'RIVIS_CLOUD_ACK',channel:gatewayChannel},GATEWAY_ORIGIN);
-  status('Cloud Gateway aktif. Proses login dan akses Google Drive dilakukan di Cloudflare.','info');
- }else if(d.type==='RIVIS_CLOUD_STATUS'){
-  gatewayConnected=d.connected===true;
-  gatewayVerified=d.verified===true;
-  updateRivisAccessGate();
-  status(gatewayVerified?'CLOUD CONNECTED · Google Drive JSON siap digunakan.':gatewayConnected?'GOOGLE SIGNED IN · Penyimpanan sedang diverifikasi.':'CLOUD NOT CONNECTED · Klik Connect Google untuk memulai.',gatewayVerified?'success':gatewayConnected?'info':'warning');
-  updateCloudControls();
-  if(gatewayVerified)refreshCloudGallery();
- }else if(d.type==='RIVIS_CLOUD_SELECTED'){
-  if(d.verified!==true || !/^[A-Za-z0-9_-]{8,128}$/.test(d.folderId||'') || !/^[A-Za-z0-9_-]{8,128}$/.test(d.spreadsheetId||''))return;
-  gatewayConnected=true;gatewayVerified=true;
-  save({folderId:d.folderId,spreadsheetId:d.spreadsheetId,folderPicked:true,sheetPicked:true});
-  if($('rvCloudFolderId'))$('rvCloudFolderId').value=d.folderId;
-  if($('rvCloudSpreadsheetId'))$('rvCloudSpreadsheetId').value=d.spreadsheetId;
-  if($('rvCloudFolderPicked'))$('rvCloudFolderPicked').textContent='Dipilih via Cloud Gateway: '+(d.folderName||'Folder');
-  if($('rvCloudSheetPicked'))$('rvCloudSheetPicked').textContent='Dipilih via Cloud Gateway: '+(d.sheetName||'Spreadsheet');
-  status('CLOUD CONNECTED · Google Drive JSON siap digunakan. Save & Load siap.','success');
-  updateCloudControls();
+ if(d.type==='RIVIS_CLOUD_STATUS'){
+  if(!d.verified||!d.connected||!d.accountId){invalidateGateway();return;}
+  const account=String(d.accountId).trim().toLowerCase();
+  if(libraryAccount&&account!==libraryAccount){invalidateGateway();return;}
+  if(!libraryAccount){libraryAccount=account;await initializePersistentLibrary();if(account!==libraryAccount)return;restoreIdeaStudioDraft();offerLegacyLibraryClaim().catch(()=>{});}
+  gatewayConnected=true;gatewayVerified=libraryReady;
+  updateRivisAccessGate();updateCloudControls();
+  if(gatewayVerified){status('CLOUD CONNECTED · Library akun aktif.','success');refreshCloudGallery(1,true);}
  }
-});
+}
+
 
 const cfg=()=>{try{return Object.assign({},DEFAULT,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){return Object.assign({},DEFAULT);}};
 const save=o=>{const c=Object.assign(cfg(),o);try{localStorage.setItem(KEY,JSON.stringify(c));}catch(e){}return c;};
@@ -2178,7 +2231,7 @@ function cloudSafeIdea(idea){
 }
 function sendCloudCommand(command,payload){
  return new Promise((resolve,reject)=>{
-  if(!gatewayPopup||gatewayPopup.closed||!gatewayChannel){reject(new Error('Klik Reconnect Google dan biarkan jendela Gateway tetap terbuka.'));return;}
+  if(!gatewayPopup||gatewayPopup.closed||!gatewayChannel||!gatewayPort||!gatewayVerified){reject(new Error('Klik Reconnect Google dan biarkan jendela Gateway tetap terbuka.'));return;}
   const requestId='req_'+Math.random().toString(36).slice(2)+Date.now().toString(36);
   const uploadBlob=command==='upload'&&payload?.blob instanceof Blob?payload.blob:null;
   const outgoing=uploadBlob?{...payload,blob:undefined,streamedBlob:true,size:uploadBlob.size,mimeType:payload.mimeType||uploadBlob.type}:payload||{};
@@ -2197,7 +2250,7 @@ function sendCloudCommand(command,payload){
     if(!hasProgress){cleanup();reject(new Error('Gateway tidak menerima perintah upload dalam 20 detik. Di Chrome Android, buka ulang popup Google lalu coba 1 card.'));}
    },20000);
   }else renew();
-  try{gatewayPopup.postMessage({type:'RIVIS_CLOUD_COMMAND',channel:gatewayChannel,requestId,command,payload:outgoing},GATEWAY_ORIGIN);}
+  try{gatewayPort.postMessage({type:'RIVIS_CLOUD_COMMAND',channel:gatewayChannel,requestId,command,payload:outgoing});}
   catch(error){cleanup();reject(error);}
  });
 }
@@ -2282,6 +2335,7 @@ function updateCloudGalleryCache(idea){
 }
 
 async function saveIdeaToCloud(sourceIdea,referenceSourceOverride=null){
+ if(isOfflineDemo(sourceIdea)||offlineTestMode)throw new Error('Demo offline tidak dapat disimpan ke Cloud.');
  const referenceSource=referenceSourceOverride||sourceIdea.referenceImageBlob||sourceIdea.referenceImageFile||sourceIdea.referenceImageUrl||sourceIdea.refImageUrl||sourceIdea.referenceImageDataUrl||null;
  const idea={...sourceIdea,seriesScenes:Array.isArray(sourceIdea.seriesScenes)?sourceIdea.seriesScenes.map(scene=>({...scene})):sourceIdea.seriesScenes},old=idea.cloudAssetRefs||{};
  delete idea.referenceImageBlob;delete idea.referenceImageFile;
@@ -2550,7 +2604,8 @@ async function downloadSelectedCloudResultsZip(btnEl){
     completed++;progress('Preparing '+Math.min(completed,totalWork)+'/'+totalWork+'...');
    }
   }
-  if(metadataRows.length)zip.file('metadata.csv','Filename,Title,Keywords,Category,Releases\r\n'+metadataRows.join('\r\n'));
+  zip.file('WORKBENCH.txt','DRAFT ONLY — source images are not final -edt files. Edit externally and rename to CSV Filename; verify metadata against final asset.');
+    if(metadataRows.length)zip.file('metadata.csv','Filename,Title,Keywords,Category,Releases\r\n'+metadataRows.join('\r\n'));
   if(missingMetadata.length)zip.file('metadata_missing.txt','Metadata belum tersedia untuk item berikut:\r\n'+missingMetadata.join('\r\n')+'\r\n\r\nBuat atau perbarui metadata pada Library, lalu simpan kembali ke Cloud Gallery.');
   if(!metadataRows.length)zip.file('README_METADATA.txt','Tidak ada metadata yang tersedia untuk card terpilih. Periksa metadata_missing.txt. Metadata tidak dibuat otomatis agar judul dan keyword tidak direkayasa.');
   progress('Packaging ZIP...');
@@ -3045,7 +3100,7 @@ async function deleteCloudGalleryIdea(ideaId,button){
  // Discard stale page and prefetch results before optimistic removal.
  cloudGalleryNavigationId++;cloudGalleryMutationRevision++;
  clearTimeout(cloudGalleryPrefetchTimer);cloudGalleryPageRequests.clear();cloudGalleryPageCache.clear();
- try{localStorage.removeItem(CLOUD_GALLERY_CACHE_KEY);}catch(_){}
+ try{localStorage.removeItem(CLOUD_GALLERY_CACHE_KEY);}catch(_){} // evict obsolete transient cache
  cloudGallerySelectedIds.delete(id);
  cloudGalleryItems=cloudGalleryItems.filter(x=>String(x.ideaId)!==id);
  cloudGalleryTotal=Math.max(0,beforeTotal-1);
@@ -3176,6 +3231,10 @@ window.RIVIS_SAVE_IDEA_TO_CLOUD=async(idea,referenceSource)=>{
 };
 window.RIVIS_CLOUD_INIT=()=>{render();updateCloudControls();updateRivisAccessGate();status(gatewayVerified?'CLOUD CONNECTED · Google Drive JSON siap digunakan.':'CLOUD NOT CONNECTED · Klik Connect Google untuk mulai.',gatewayVerified?'success':'warning');if(gatewayVerified)refreshCloudGallery();};
 window.RIVIS_CLOUD_STATUS=()=>({connected:gatewayConnected,verified:gatewayVerified,gatewayUrl:GATEWAY_ORIGIN+'/rivis-cloud/'});
-window.addEventListener('focus',()=>{if(gatewayPopup&&gatewayPopup.closed){gatewayPopup=null;gatewayConnected=false;gatewayVerified=false;updateCloudControls();updateRivisAccessGate();status('CLOUD NOT CONNECTED · Jendela Gateway sudah ditutup. Hubungkan kembali untuk sinkronisasi.','info');}});
+window.addEventListener('focus',()=>{if(gatewayPopup&&gatewayPopup.closed)invalidateGateway();});
+setInterval(()=>{if(gatewayPopup&&gatewayPopup.closed)invalidateGateway();},3000);
+
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{render();ensureRivisAccessGate();checkRivisMultiUserMode();},{once:true});else{render();ensureRivisAccessGate();checkRivisMultiUserMode();}
 })();
+
+window.RIVIS_SUPPORT_MODULE_READY=true;

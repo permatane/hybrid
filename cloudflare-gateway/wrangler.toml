@@ -7,3 +7,9 @@ pages_build_output_dir = "./dist"
 binding = "RIVIS_DB"
 database_name = "rivis-multi-user"
 database_id = "f980022a-3977-434e-9724-7b78e08b4380"
+
+# Preview must NEVER share the production user database.
+[[env.preview.d1_databases]]
+binding = "RIVIS_DB"
+database_name = "rivis-users-staging"
+database_id = "3b88f4e3-cbb9-4550-87a6-4e4e92fb5fc5"

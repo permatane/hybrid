@@ -34,7 +34,8 @@ exports.handler=async(event)=>{
    return h.json(200,{ok:true,action,email});
   }
   if(action==='status'){
-   const status=body.status==='active'?'active':'disabled';
+   if(!['active','disabled'].includes(body.status))return h.json(400,{error:'Invalid status'});
+   const status=body.status;
    const target=await db.prepare('SELECT role FROM rivis_users WHERE email=?').bind(email).first();
    if(!target)return h.json(404,{error:'User not found'});
    if(target.role==='admin'&&status==='disabled')return h.json(409,{error:'Administrator cannot be disabled from this screen.'});
@@ -42,7 +43,9 @@ exports.handler=async(event)=>{
    return h.json(200,{ok:true,action,email,status});
   }
   if(action==='role'){
-   const role=body.role==='admin'?'admin':'user';
+   if(!superAdmin)return h.json(403,{error:'super_admin_required'});
+   if(!['admin','user'].includes(body.role))return h.json(400,{error:'Invalid role'});
+   const role=body.role;
    if(role==='user'&&email===String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase())return h.json(409,{error:'The bootstrap administrator must remain an administrator.'});
    const target=await db.prepare('SELECT role,status FROM rivis_users WHERE email=?').bind(email).first();
    if(!target)return h.json(404,{error:'User not found'});

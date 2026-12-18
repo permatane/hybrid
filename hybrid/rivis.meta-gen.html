@@ -875,7 +875,7 @@ function csvCell(value){
   let text=String(value??'');
   // Excel interprets cells beginning with formulas as active expressions.
   // Guard formula-like values without changing normal filenames or keywords.
-  if(/^[\t\r\n ]*[=+@]/.test(text))text="'"+text;
+  if(/^[\t\r\n ]*[=+@-]/.test(text))text="'"+text;
   return '"'+text.replace(/"/g,'""')+'"';
 }
 function csvRow(e,mappedNames){
@@ -894,7 +894,7 @@ function validatePlatformEntry(e,mappedNames){
  const m=e.metadata,filename=csvRasterFilename(mappedNames?.get(e)||targetFilename(e)),title=(m.title||'').trim(),keywords=platformKeywords(e),p=rule();
  if(!filename)errors.push('Original input filename is required.');
  if(/[\/\\\x00-\x1f]/.test(filename))errors.push('Filename contains forbidden path characters.');
- if(/^[ \t]*[=+@]/.test(filename))errors.push('Unsafe filename for spreadsheet CSV. Rename the original source file before uploading it here.');
+ if(/^[ \t]*[=+@-]/.test(filename))errors.push('Unsafe filename for spreadsheet CSV. Rename the original source file before uploading it here.');
  if(!/\.[a-z0-9]{2,6}$/i.test(filename))warnings.push('The original filename has an uncommon or missing extension. Check marketplace compatibility.');
  if(platform==='adobe'&&filename.length>30)warnings.push('Adobe Filename exceeds 30 characters. Use ZIP + Images + CSV for automatic matching 30-character filenames.');
  if(e.isSvg&&platform!=='adobe'&&platform!=='vecteezy'&&/\.svg$/i.test(filename))warnings.push('Confirm this platform accepts SVG uploads. Adobe Stock does accept SVG vectors.');
@@ -903,12 +903,12 @@ function validatePlatformEntry(e,mappedNames){
  if(!title)errors.push('Title is required.');
  if(title.length>p.maxTitle)errors.push('Title exceeds '+p.maxTitle+' characters for '+p.name+'.');
  if(platform==='adobe'&&/[,，]/.test(title))errors.push('Remove commas from Adobe Stock titles.');
- if(/^[ \t]*[=+@]/.test(title))errors.push('Title must not begin with spreadsheet formula characters.');
+ if(/^[ \t]*[=+@-]/.test(title))errors.push('Title must not begin with spreadsheet formula characters.');
  if(title.includes('\n'))errors.push('Title cannot contain line breaks.');
  if(keywords.length<p.minTags)errors.push(p.name+' requires at least '+p.minTags+' keywords.');
  if(keywords.length>p.maxTags)errors.push(p.name+' supports at most '+p.maxTags+' keywords.');
  if(uniqueTags(keywords).length!==keywords.length)warnings.push('Remove duplicated keywords.');
- if(keywords.some(t=>/^[ \t]*[=+@]/.test(t)&&t!=='_ai_generated'))errors.push('Keyword starts with a spreadsheet formula character.');
+ if(keywords.some(t=>/^[ \t]*[=+@-]/.test(t)&&t!=='_ai_generated'))errors.push('Keyword starts with a spreadsheet formula character.');
  if(platform==='adobe'){
    if(e.category&&!/^([1-9]|1\d|2[01])$/.test(e.category))errors.push('Adobe category must be 1–21.');
    if(e.release&&e.release.length>30)errors.push('Release exceeds 30 characters.');

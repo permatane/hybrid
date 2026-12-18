@@ -17,8 +17,9 @@ test('Cloudflare gateway with independent Google identities',async t=>{
  const env={GOOGLE_CLIENT_ID:'test',GOOGLE_CLIENT_SECRET:'test',RIVIS_SESSION_SECRET:Buffer.alloc(32,1).toString('base64'),
   RIVIS_ADMIN_EMAIL:'admin@gmail.com',RIVIS_DRIVE_FOLDER_ID:'folder_admin',RIVIS_DB:{prepare(sql){
    const stmt=db.prepare(sql);
-   return {all:()=>({results:stmt.all()}),bind:(...args)=>({first:()=>stmt.get(...args),run:()=>({meta:stmt.run(...args)})})};
+   return {first:()=>stmt.get(),all:()=>({results:stmt.all()}),bind:(...args)=>({first:()=>stmt.get(...args),run:()=>({meta:stmt.run(...args)})})};
   }}};
+ db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0003_session_registry.sql'),'utf8'));
  let scope=drive,denyFolder=false;
  const created=[];
  t.mock.method(globalThis,'fetch',async (url,opts)=>{
@@ -41,6 +42,8 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   const start=await api('auth-start');
   const params=new URL(start.headers.get('location')).searchParams;
   assert.match(params.get('prompt'),/select_account/);
+  assert.equal(params.get('code_challenge_method'),'S256');
+  assert.match(params.get('code_challenge'),/^[A-Za-z0-9_-]{43}$/);
   const state=start.headers.getSetCookie()[0].split(';')[0];
   const result=await api('auth-callback',state,undefined,'?state='+params.get('state')+'&code='+id);
   const out=new URL(result.headers.get('location')).searchParams;
@@ -130,6 +133,18 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   await login('alice');
   assert.deepEqual(created.sort(),['alice','bob']);
  });
+ await t.test('role escalation, session revocation, and absolute expiration',async()=>{
+  assert.equal((await api('admin-users',admin,{action:'role',email:'alice@gmail.com',role:'admin'})).status,200);
+  assert.equal((await api('admin-users',alice,{action:'role',email:'bob@gmail.com',role:'admin'})).status,403);
+  assert.equal((await api('admin-users',admin,{action:'role',email:'alice@gmail.com',role:'user'})).status,200);
+  const copy=await login('bob');
+  assert.equal((await api('cloud-test',copy)).status,200);
+  assert.equal((await api('logout',copy,{})).status,200);
+  assert.equal((await api('cloud-test',copy)).status,401);
+  const old=Date.now;
+  try{Date.now=()=>old()+31*86400000;assert.equal((await api('cloud-test',bob)).status,401);}
+  finally{Date.now=old;}
+ });
  await t.test('gateway notifies RIVIS after OAuth and displays rejected accounts',async ui=>{
   const script=require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/dist/rivis-cloud/gateway.js'),'utf8');
   async function open(cookie,query){
@@ -138,7 +153,7 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    const document={getElementById:id=>elements[id]??={addEventListener(type,fn){this[type]=fn;},dataset:{},lastElementChild:{}}};
    const opener={postMessage:data=>messages.push(data)};
    let listener;
-   const window={opener,addEventListener:(name,fn)=>{listener=fn;}};
+   const window={opener,confirm:()=>true,addEventListener:(name,fn)=>{listener=fn;}};
    require('node:vm').runInNewContext(script,{
     document,window,location:Object.assign(new URL(origin+'/rivis-cloud/?'+query),{assign:url=>{redirect=url;}}),history:{replaceState(){}},
     sessionStorage:{getItem:()=>channel,setItem:(key,value)=>{if(key==='rivis.oauth.pending')pending=JSON.parse(value);}},URL,AbortController,setTimeout,clearTimeout,setInterval:()=>1,
@@ -146,11 +161,15 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    });
    for(let i=0;i<100&&!messages.length;i++)await new Promise(resolve=>setTimeout(resolve,2));
    assert.equal(messages[0]?.type,'RIVIS_CLOUD_HELLO');
-   listener({source:opener,origin:'https://studio.example',data:{type:'RIVIS_CLOUD_ACK',channel}});
+   const port={postMessage:data=>messages.push(data),close(){}};
+   listener({source:opener,origin:'https://studio.example',data:{type:'RIVIS_CLOUD_ACK',channel,protocol:2},ports:[port]});
+   assert.equal(port.onmessage,undefined);
+   if(cookie)elements.pairCanvasBtn.click();
+   const pairedStatus=messages.at(-1);
    await elements.loginBtn.click({preventDefault(){}});
    assert.equal(new URL(redirect).searchParams.get('state'),pending.state);
    assert.ok(pending.proof);
-   return {elements,window,status:messages.at(-1)};
+   return {elements,window,status:pairedStatus};
   }
   await ui.test('admin can cancel or confirm removal of a typo and refresh the list',async()=>{
    const email='typo@gmail.com';
@@ -179,7 +198,8 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.equal(ok.status.verified,true);
   assert.equal(ok.elements.adminCard.hidden,true);
   const denied=await open('','auth=failed&reason=not_registered');
-  assert.equal(denied.status.connected,false);
+  assert.equal(denied.status.type,'RIVIS_CLOUD_HELLO');
+  assert.equal(denied.elements.pairCanvasBtn.hidden,true);
   assert.equal(denied.elements.connectionBadge.textContent,'Belum masuk');
   assert.equal(denied.elements.storageState.textContent,'Menunggu');
   assert.equal(denied.elements.adminCard.hidden,true);
@@ -195,6 +215,8 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   db.exec("UPDATE rivis_users SET status='disabled' WHERE email='alice@gmail.com'");
   assert.equal((await api('cloud-test',alice)).status,401);
   await login('alice','account_disabled');
+  db.exec("UPDATE rivis_users SET status='active' WHERE email='alice@gmail.com'");
+  assert.equal((await api('cloud-test',alice)).status,401);
   assert.equal((await api('cloud-test',bob)).status,200);
  });
  await t.test('delete protects admins and denies non-admin or cross-origin calls',async()=>{

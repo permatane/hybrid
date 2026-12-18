@@ -8,7 +8,8 @@
   if (/^[A-Za-z0-9_-]{16,128}$/.test(incomingChannel)) sessionStorage.setItem('rivis.cloud.bridge.channel', incomingChannel);
   const previousChannel = sessionStorage.getItem('rivis.cloud.bridge.channel') || '';
   const channel = /^[A-Za-z0-9_-]{16,128}$/.test(previousChannel) ? previousChannel : '';
-  let targetOrigin = '';
+  let bridgePort=null, pendingPair=null, pairedEmail='';
+  const inFlight=new Set();
   let config = null;
   let signedIn = false;
   let verifiedSelection = false;
@@ -23,7 +24,7 @@
       return Promise.reject(new Error('Invalid RIVIS image chunk range'));
     }
     return new Promise((resolve,reject)=>{
-      if (!channel || !targetOrigin || !window.opener) { reject(new Error('RIVIS source window disconnected')); return; }
+      if (!channel || !bridgePort || !pairedEmail) { reject(new Error('RIVIS source window disconnected')); return; }
       const chunkId = String(++chunkSequence);
       const key = requestId+':'+chunkId;
       const timer = setTimeout(()=>{
@@ -32,7 +33,7 @@
       },20000);
       chunkPending.set(key,{resolve:buffer=>{clearTimeout(timer);resolve(new Blob([buffer]));},reject:error=>{clearTimeout(timer);reject(error);}});
       try {
-        window.opener.postMessage({type:'RIVIS_CLOUD_BLOB_REQUEST',channel,requestId,chunkId,start,end},targetOrigin);
+        bridgePort.postMessage({type:'RIVIS_CLOUD_BLOB_REQUEST',channel,requestId,chunkId,start,end});
       } catch(error){
         clearTimeout(timer);chunkPending.delete(key);reject(error);
       }
@@ -119,17 +120,19 @@
     if(currentUser?.role!=='admin')$('adminUsers').textContent='';
   }
   async function request(path, options={}, timeoutMs=90000) {
+    if(pairedEmail&&!bridgePort&&inFlight.size)throw new Error('Canvas disconnected');
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),timeoutMs);
     try {
       let response;
-      try {response=await fetch(API+path,{...options,credentials:'same-origin',cache:'no-store',signal:controller.signal});}
+      try {response=await fetch(API+path,{...options,headers:{...options.headers,...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{})},credentials:'same-origin',cache:'no-store',signal:controller.signal});}
       catch(error){
         if(error?.name==='AbortError')throw new Error(path+': koneksi tidak merespons dalam '+Math.ceil(timeoutMs/1000)+' detik.');
         throw new Error(path+': '+(error?.message||'Koneksi ke Cloudflare gagal.'));
       }
       const raw=await response.text();
       let body={};try{body=raw?JSON.parse(raw):{};}catch(_){body={raw:raw.slice(0,500)};}
+      if(response.status===401||response.status===403&&body.error==='account_changed'){closePair();signedIn=false;verifiedSelection=false;currentUser=null;render();}
       if(!response.ok)throw new Error(body.error||body.raw||('HTTP '+response.status+' di '+path));
       return body;
     }finally{clearTimeout(timer);}
@@ -141,6 +144,7 @@
     status(messageText||('Mengunggah gambar '+percent+'%...'), 'info');
   }
   async function sendBinaryChunk(init,blob,start,end,timeoutMs=48000){
+    if(!bridgePort)throw new Error('Canvas disconnected');
     const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeoutMs);
     try {
       let response;
@@ -149,7 +153,7 @@
         if(!(part instanceof Blob) || part.size!==end-start+1)throw new Error('Data potongan gambar tidak lengkap.');
         response=await fetch(API+'cloud-upload-chunk',{
           method:'PUT',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-          headers:{'Content-Type':'application/octet-stream','X-RIVIS-Upload-Url':init.uploadUrl,
+          headers:{'Content-Type':'application/octet-stream',...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{}),'X-RIVIS-Upload-Url':init.uploadUrl,
             'X-RIVIS-Mime-Type':init.mimeType,'Content-Range':`bytes ${start}-${end}/${blob.size}`},
           body:part
         });
@@ -165,13 +169,29 @@
   }
   async function queryUploadStatus(init,total){
     return request('cloud-upload-chunk',{
-      method:'PUT',headers:{'X-RIVIS-Upload-Url':init.uploadUrl,'X-RIVIS-Mime-Type':init.mimeType,
+      method:'PUT',headers:{...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{}),'X-RIVIS-Upload-Url':init.uploadUrl,'X-RIVIS-Mime-Type':init.mimeType,
         'X-RIVIS-Query-Status':'1','X-RIVIS-Total-Bytes':String(total)}
     },21000);
   }
   function emit(type, payload={}) {
-    if (!channel || !window.opener || !targetOrigin) return;
-    try { window.opener.postMessage({type, channel, ...payload}, targetOrigin); } catch (_) {}
+    if (!channel || !bridgePort) return;
+    try { bridgePort.postMessage({type, channel, ...payload,accountId:pairedEmail}); } catch (_) {}
+  }
+  function closePair(){
+    emit('RIVIS_CLOUD_STATUS',{connected:false,verified:false});
+    bridgePort?.close();bridgePort=null;if(!inFlight.size)pairedEmail='';
+    pendingPair?.port.close();pendingPair=null;
+    $('pairCanvasBtn').hidden=true;
+    $('bridgeStatus').textContent='Belum terhubung';
+    for(const [key,entry] of chunkPending){chunkPending.delete(key);entry.reject(new Error('Canvas disconnected'));}
+  }
+  async function validatePair(){
+    if(!bridgePort||!pairedEmail||!signedIn||!verifiedSelection)return false;
+    try{
+      const session=await request('session');
+      if(session.connected===true&&session.user?.email===pairedEmail)return true;
+    }catch(_){}
+    closePair();signedIn=false;verifiedSelection=false;currentUser=null;render();return false;
   }
   function notifyReady() {
     if (!channel || !window.opener) return;
@@ -202,6 +222,7 @@
   async function disconnect() {
     try {
       await request('logout', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+      closePair();
       signedIn = false;
       if(activityPulse!==null){clearInterval(activityPulse);activityPulse=null;}
       currentUser = null;
@@ -238,14 +259,16 @@
   }
   async function handleCanvasCommand(event) {
     const d = event.data || {};
-    if (!channel || !window.opener || event.source !== window.opener || d.type !== 'RIVIS_CLOUD_COMMAND' || d.channel !== channel) return;
-    if (event.origin !== 'null' && targetOrigin && targetOrigin !== '*' && event.origin !== targetOrigin) return;
+    if (!bridgePort || !pairedEmail || d.type !== 'RIVIS_CLOUD_COMMAND' || d.channel !== channel || !/^[A-Za-z0-9_-]{1,128}$/.test(d.requestId||'') || inFlight.has(d.requestId) || inFlight.size>=8) return;
+    const port=bridgePort,account=pairedEmail;
     const reply = (ok, result, error) => {
-      try { event.source.postMessage({type:'RIVIS_CLOUD_RESULT', channel, requestId:d.requestId, ok, result, error}, targetOrigin || '*'); } catch (_) {}
+      if(bridgePort!==port||pairedEmail!==account)return;
+      try { port.postMessage({type:'RIVIS_CLOUD_RESULT', channel, requestId:d.requestId, ok, result, error}); } catch (_) {}
     };
+    inFlight.add(d.requestId);
     let heartbeat=null;
     try {
-      if (!signedIn || !verifiedSelection) throw new Error('Hubungkan Google terlebih dahulu.');
+      if (!await validatePair()) throw new Error('Hubungkan Google terlebih dahulu.');
       let result;
       if(d.command==='upload'||d.command==='delete'){
         // Heartbeats prevent the UI from timing out on multi-file Drive deletes.
@@ -362,28 +385,39 @@
       status('Operasi Cloud gagal · '+String(error?.message||error).slice(0,250),'error');
       reply(false, null, error.message || 'Cloud operation failed');
     } finally {
+      inFlight.delete(d.requestId);if(!bridgePort&&!inFlight.size)pairedEmail='';
       if(heartbeat!==null)clearInterval(heartbeat);
       for(const [key,pending] of chunkPending){
         if(key.startsWith(d.requestId+':')){chunkPending.delete(key);pending.reject(new Error('Upload request ended'));}
       }
     }
   }
+  // Only the bootstrap message uses window.postMessage. A transferred port never
+  // sends private payloads to a wildcard or a navigated opener.
   window.addEventListener('message', event => {
-    if (!channel || !window.opener || event.source !== window.opener) return;
-    if (event.data?.type === 'RIVIS_CLOUD_BLOB_RESPONSE' && event.data?.channel === channel) {
-      if(event.origin !== 'null' && targetOrigin && targetOrigin !== '*' && event.origin !== targetOrigin)return;
-      acceptRemoteChunk(event);
-      return;
-    }
-    if (event.data?.type === 'RIVIS_CLOUD_ACK' && event.data?.channel === channel) {
-      if (event.origin !== 'null' && !/^https?:\/\//.test(event.origin)) return;
-      targetOrigin = event.origin === 'null' ? '*' : event.origin;
-      $('bridgeStatus').textContent = 'Terhubung ke RIVIS';
-      emit('RIVIS_CLOUD_STATUS', {connected:signedIn, verified:verifiedSelection, folderName:storageInfo?.folder?.name, sheetName:storageInfo?.spreadsheet?.name});
-      return;
-    }
-    handleCanvasCommand(event);
+    if (!channel || !window.opener || event.source !== window.opener || event.data?.channel!==channel) return;
+    if(event.data.type!=='RIVIS_CLOUD_ACK'||event.data.protocol!==2||event.ports?.length!==1)return;
+    if(event.origin!=='null'&&!/^https:\/\//.test(event.origin))return;
+    if(bridgePort||pendingPair||inFlight.size){event.ports[0].close();return;}
+    if(!signedIn||!verifiedSelection||!currentUser?.email){event.ports[0].close();return;}
+    pendingPair={port:event.ports[0],origin:event.origin,email:currentUser.email};
+    $('bridgeStatus').textContent='Permintaan koneksi dari '+(event.origin==='null'?'Canvas sandbox (origin tidak diketahui)':event.origin)+' · '+currentUser.email;
+    $('pairCanvasBtn').hidden=false;
   });
+  function approvePair(){
+    if(!pendingPair||!signedIn||!verifiedSelection||pendingPair.email!==currentUser?.email)return;
+    if(!window.confirm('Izinkan '+(pendingPair.origin==='null'?'Canvas sandbox yang baru Anda buka':pendingPair.origin)+' membaca dan mengubah Library Google Drive untuk '+pendingPair.email+'? Lanjut hanya jika Anda sendiri membuka RIVIS.'))return;
+    bridgePort=pendingPair.port;pairedEmail=pendingPair.email;pendingPair=null;
+    const port=bridgePort;
+    port.onmessage=event=>{
+      if(bridgePort!==port||event.data?.channel!==channel)return;
+      if(event.data.type==='RIVIS_CLOUD_BLOB_RESPONSE')acceptRemoteChunk(event);
+      else if(event.data.type==='RIVIS_CLOUD_COMMAND')handleCanvasCommand(event);
+    };
+    $('pairCanvasBtn').hidden=true;
+    $('bridgeStatus').textContent='Canvas terhubung · '+pairedEmail;
+    emit('RIVIS_CLOUD_STATUS',{connected:true,verified:true,folderName:storageInfo?.folder?.name,storageMode:'drive-json'});
+  }
   async function init() {
     $('gatewayOrigin').textContent = location.origin;
     $('oauthRedirect').textContent = location.origin + '/rivis-cloud/callback';
@@ -409,6 +443,8 @@
     if (auth && auth !== 'connected') message(Object.hasOwn(errors,reason) ? errors[reason] : 'Login gagal ('+(reason||'unknown')+'). Coba lagi.');
     if (auth) history.replaceState(null, '', location.pathname + (channel ? '?channel=' + encodeURIComponent(channel) : ''));
     if(auth)sessionStorage.removeItem?.('rivis.oauth.pending');
+    $('pairCanvasBtn').hidden=true;
+    $('pairCanvasBtn').addEventListener('click',approvePair);
     $('loginBtn').addEventListener('click',async event=>{
       event.preventDefault();
       const link=$('loginBtn');
@@ -418,6 +454,7 @@
         const {url,state,proof}=await request('auth-start',{method:'POST'});
         if(new URL(url).origin!=='https://accounts.google.com')throw new Error('Alamat login Google tidak valid.');
         try{sessionStorage.setItem('rivis.oauth.pending',JSON.stringify({state,proof}));}catch{}
+        closePair();
         location.assign(url);
       }catch(error){status(error.message,'error');}
       finally{delete link.dataset.busy;}
@@ -463,6 +500,7 @@
     if(activityPulse!==null)clearInterval(activityPulse);
     if(!signedIn)return;
     activityPulse=setInterval(()=>{
+      if(bridgePort)validatePair();
       if(document.visibilityState==='visible'){
         request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
           .then(()=>{if(currentUser?.role==='admin')loadAdminUsers();}).catch(()=>{});
@@ -472,6 +510,7 @@
   if(typeof document.addEventListener==='function'){
     document.addEventListener('visibilitychange',()=>{
       if(document.visibilityState==='visible'&&signedIn){
+        if(bridgePort)validatePair();
         request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
           .then(()=>{if(currentUser?.role==='admin')loadAdminUsers();}).catch(()=>{});
       }
