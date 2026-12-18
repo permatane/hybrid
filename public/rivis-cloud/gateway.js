@@ -471,10 +471,23 @@ function createRivisGateway(options={}) {
           seriesScenes:Array.isArray(payload.seriesScenes)?payload.seriesScenes:[]
         })});
       } else if (d.command === 'archive' || d.command === 'delete') {
-        // Gallery was already loaded: permanent delete validates catalog itself.
-        // Skip the separate migration-state GET to save a Drive round trip.
-        if(d.command==='archive')await ensureCloudMigration(d.requestId);
-        result = await request('cloud-data', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:d.command, ideaId:d.payload?.ideaId})},d.command==='delete'?120000:45000);
+        if(d.command==='archive'){
+          await ensureCloudMigration(d.requestId);
+          result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'archive',ideaId:d.payload?.ideaId})},45000);
+        }else{
+          // Each Worker request performs a bounded scan or trash batch. Keep
+          // the Canvas operation alive across confirmed partial responses.
+          const body=JSON.stringify({action:'delete',ideaId:d.payload?.ideaId,batchId:d.payload?.batchId});
+          for(let step=0;step<600;step++){
+            if(bridgePort!==port||pairedEmail!==account)throw new Error('Canvas terputus saat penghapusan.');
+            result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body},120000);
+            if(result?.pending!==true)break;
+            const done=Number(result.completed)||0,total=Number(result.total)||0;
+            const label=result.phase==='scan'?'Memeriksa referensi gambar':'Memindahkan gambar ke Trash';
+            progress(d.requestId,'delete-'+result.phase,done,total,label+' '+done+'/'+total+'…');
+          }
+          if(result?.pending===true)throw new Error('Penghapusan masih sebagian. Klik Hapus lagi untuk melanjutkan.');
+        }
       } else throw new Error('Perintah Cloud Gallery tidak dikenal.');
       reply(true, result, null);
     } catch (error) {
@@ -575,7 +588,7 @@ function createRivisGateway(options={}) {
     });
 
     if(direct){
-      $('gatewayVersion').textContent='v1.6.6';
+      $('gatewayVersion').textContent='v1.6.7';
       render();status('');
       return;
     }

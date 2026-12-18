@@ -4,7 +4,7 @@ const root=path.resolve(__dirname,'../cloudflare-gateway/dist');
 let account='',next='alice@example.test',logouts=0,starts=0;
 const server=http.createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost'); const send=v=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(v))};
- if(u.pathname==='/api/gateway-config')return send({gatewayVersion:'1.6.6',oauthConfigured:true,storageConfigured:true,multiUserEnabled:true,adminConfigured:true});
+ if(u.pathname==='/api/gateway-config')return send({gatewayVersion:'1.6.7',oauthConfigured:true,storageConfigured:true,multiUserEnabled:true,adminConfigured:true});
  if(u.pathname==='/api/session')return send(account?{connected:true,user:{email:account,role:account==='bob@example.test'?'admin':'user',name:account}}:{connected:false,reason:'not_connected'});
  if(u.pathname==='/api/cloud-test')return send({ok:!!account,storageMode:'drive-json',folder:{name:account}});
  if(u.pathname==='/api/cloud-data')return send({ok:true,storageMode:'drive-json',migrationRequired:false,ideas:[],total:0});

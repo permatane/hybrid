@@ -206,7 +206,7 @@ async function boundedJsonText(res){
  }finally{clearTimeout(timer);if(!finished)reader.cancel().catch(()=>{});}
 }
 function driveError(label,response,data){return new Error(label+' ('+response.status+'): '+String(data?.error?.message||data?.message||'Google Drive API error').slice(0,900));}
-async function driveFetch(ctx,url,options={},timeout=22000){if(options.method&&options.method!=='GET')await renewMutationLease(ctx);const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
+async function driveFetch(ctx,url,options={},timeout=22000){if(ctx.deleteBatch&&++ctx.deleteFetches>26)throw new Error('Batas aman batch Drive tercapai; ulangi penghapusan untuk melanjutkan.');if(options.method&&options.method!=='GET')await renewMutationLease(ctx);const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
 async function driveFindJson(ctx,name){
  const q="'"+ctx.folderId+"' in parents and name = '"+String(name).replace(/'/g,"\\'")+"' and trashed = false";
  const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,modifiedTime,version,parents)');
@@ -277,7 +277,7 @@ async function getCatalog(ctx){
 }
 function emptyCatalog(){return {schema:'rivis-drive-json',schemaVersion:5,revision:1,createdAt:now(),updatedAt:now(),migration:{status:'complete',offset:0,total:0,source:'new'},ideas:[]};}
 async function createCatalog(ctx,catalog){const saved=await driveWriteJson(ctx,{name:CATALOG_NAME,document:catalog});return {fileId:saved.fileId,...await driveReadJson(ctx,saved.fileId,CATALOG_NAME)};}
-async function saveCatalog(ctx,catalog,fileId,etag='',version=''){catalog.revision=Number(catalog.revision||0)+1;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag,version});return saved;}
+async function saveCatalog(ctx,catalog,fileId,etag='',version=''){const nextRevision=Number(catalog.revision||0)+1;if(catalog.deletePlan?.data?.revision!==nextRevision)delete catalog.deletePlan;catalog.revision=nextRevision;catalog.updatedAt=now();const saved=await driveWriteJson(ctx,{fileId,name:CATALOG_NAME,document:catalog,etag,version});return saved;}
 function assetFromRow(r){return {assetId:r[0],ideaId:r[1],sceneId:r[2]||'',assetType:r[3]||'reference',driveFileId:r[4]||'',fileName:r[5]||'',mimeType:r[6]||'',format:r[7]||'',width:r[8]||'',height:r[9]||'',megapixels:r[10]||'',fileSizeBytes:r[11]||'',version:r[12]||1,isActive:r[13]??'true',createdAt:r[14]||'',sourceAssetId:r[15]||''};}
 function promptFromRow(r){return {...jsonObject(r[11]),promptId:r[0],ideaId:r[1],promptType:r[2],version:r[3],simplePrompt:r[4],visualPrompt:r[5],finalPrompt:r[6],referenceAssetId:r[7],activeVersion:r[8],createdAt:r[9],updatedAt:r[10]};}
 function groupFromRow(r){return {groupId:r[0],ideaId:r[1],groupType:r[2],groupTitle:r[3],seriesBible:r[4],continuityLock:r[5],visualStyle:r[6],colorPalette:r[7],characterDescription:r[8],location:r[9],sceneCount:r[10],createdAt:r[11],updatedAt:r[12]};}
@@ -452,18 +452,19 @@ async function driveDeleteVerified(ctx,fileId,isOwned,disposition='delete'){
  const base='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId);
  const metadataUrl=base+'?supportsAllDrives=true&fields='+encodeURIComponent('id,name,mimeType,parents,description,trashed');
  const retryable=status=>[429,500,502,503,504].includes(status);
+ const attempts=ctx.deleteBatch?1:3;
  let metadata=null;
- for(let attempt=0;attempt<3;attempt++){
+ for(let attempt=0;attempt<attempts;attempt++){
   const res=await driveFetch(ctx,metadataUrl);
   if(res.status===404)return {kind:'missing'};
-  if(retryable(res.status)&&attempt<2){await new Promise(r=>setTimeout(r,180*(attempt+1)));continue;}
+  if(retryable(res.status)&&attempt<attempts-1){await new Promise(r=>setTimeout(r,180*(attempt+1)));continue;}
   const data=await res.json().catch(()=>({}));
   if(!res.ok)throw driveError('Drive metadata check failed',res,data);
   metadata=data;break;
  }
  if(!metadata?.parents?.includes(ctx.folderId)||!isOwned(metadata))return {kind:'skipped'};
  if(disposition==='trash'&&metadata.trashed===true)return {kind:'alreadyTrashed'};
- for(let attempt=0;attempt<3;attempt++){
+ for(let attempt=0;attempt<attempts;attempt++){
   const trash=disposition==='trash';
   const url=base+'?supportsAllDrives=true'+(trash?'&fields=id,trashed':'');
   const res=await driveFetch(ctx,url,trash?{
@@ -476,66 +477,129 @@ async function driveDeleteVerified(ctx,fileId,isOwned,disposition='delete'){
    if(body.trashed!==true)throw new Error('Google Drive did not confirm the image was moved to Trash');
    return {kind:'trashed'};
   }
-  if(retryable(res.status)&&attempt<2){await new Promise(r=>setTimeout(r,240*(attempt+1)));continue;}
+  if(retryable(res.status)&&attempt<attempts-1){await new Promise(r=>setTimeout(r,240*(attempt+1)));continue;}
   throw driveError(trash?'Drive Trash move failed':'Drive delete failed',res,await res.json().catch(()=>({})));
  }
  throw new Error('Drive file operation retry limit exceeded');
 }
-async function removeIdeaFromCatalog(ctx,ideaId,initial){
- let current=initial;
- for(let attempt=0;attempt<7;attempt++){
-  if(!current)current=await getCatalog(ctx);
-  if(!current)throw new Error('Drive catalog unavailable');
-  current.document.ideas=(current.document.ideas||[]).filter(x=>String(x.ideaId)!==ideaId);
-  try{await saveCatalog(ctx,current.document,current.fileId,current.etag,current.version);return;}
-  catch(e){
-   if(!String(e.message).includes('DRIVE_JSON_CONFLICT')||attempt===6)throw e;
-   await new Promise(r=>setTimeout(r,120*(attempt+1)));current=await getCatalog(ctx);
-  }
- }
+
+// Delete is resumable across HTTP requests. A short-lived, signed scan snapshot
+// lives in the user's existing catalog, not a new D1 table. Catalog mutations
+// advance the revision, invalidating stale scans. The same bulk job reuses its
+// scan after a confirmed removal; a fresh job scans again.
+const DELETE_SCAN_BATCH=4,DELETE_ASSET_BATCH=4,DELETE_PLAN_TTL=10*60*1000;
+function deletionCatalogFingerprint(entries){
+ return crypto.createHash('sha256').update(JSON.stringify(entries.map(x=>[String(x.ideaId),String(x.fileId||'')]))).digest('hex');
 }
-async function deleteIdeaPermanently(ctx,ideaId){
- const catalog=await ensureJsonCatalog(ctx);
- if(!catalog)return {migrationRequired:true};
- const entry=(catalog.document.ideas||[]).find(x=>String(x.ideaId)===ideaId);
- if(!entry)return null;
+function deletionPlanMac(folderId,data){
+ return crypto.createHmac('sha256',h.sessionKey()).update('rivis-delete-v1:'+folderId+':'+JSON.stringify(data)).digest('hex');
+}
+function validDeletionPlan(ctx,catalog,batchId,entries){
+ const stored=catalog.document.deletePlan,data=stored?.data;
+ if(!data||data.batchId!==batchId||data.revision!==Number(catalog.document.revision||0)||data.expiresAt<=Date.now()||
+    data.catalogFingerprint!==deletionCatalogFingerprint(entries)||!Array.isArray(data.rows)||data.rows.length>entries.length||
+    !/^[a-f0-9]{64}$/.test(stored.mac||''))return null;
+ const expected=deletionPlanMac(ctx.folderId,data);
+ if(!crypto.timingSafeEqual(Buffer.from(expected,'hex'),Buffer.from(stored.mac,'hex')))return null;
+ if(data.rows.some((row,i)=>row?.ideaId!==String(entries[i].ideaId)||row?.fileId!==String(entries[i].fileId||'')||!Array.isArray(row.refs)))return null;
+ return data;
+}
+function attachDeletionPlan(ctx,catalog,plan){
+ plan.revision=Number(catalog.document.revision||0)+1;
+ plan.catalogFingerprint=deletionCatalogFingerprint(catalog.document.ideas||[]);
+ plan.expiresAt=Date.now()+DELETE_PLAN_TTL;
+ if(Buffer.byteLength(JSON.stringify(plan),'utf8')>2*1024*1024)throw new Error('Indeks pemeriksaan terlalu besar untuk penghapusan aman.');
+ catalog.document.deletePlan={data:plan,mac:deletionPlanMac(ctx.folderId,plan)};
+}
+async function persistDeletionPlan(ctx,catalog,plan){
+ attachDeletionPlan(ctx,catalog,plan);
+ // Save once. If the version changed, the next call must load the latest
+ // catalog and rebuild its evidence rather than overwriting concurrent edits.
+ await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version);
+}
+function deletionRefs(doc,entry){
+ return [...new Set([...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry)].map(a=>String(a.driveFileId)))].sort();
+}
+async function readDeletionDocument(ctx,entry){
  if(!h.validFileId(String(entry.fileId||'')))throw new Error('Invalid idea JSON file ID; deletion cancelled');
  let doc=null;
- try{doc=(await driveReadJson(ctx,entry.fileId,'RIVIS_IDEA_'+ideaId+'.json')).document;}
+ try{doc=(await driveReadJson(ctx,entry.fileId,'RIVIS_IDEA_'+entry.ideaId+'.json')).document;}
  catch(e){if(!/Drive JSON read failed \(404\)/.test(String(e.message)))throw e;}
- if(doc?.idea&&String(doc.idea.ideaId)!==ideaId)throw new Error('Idea JSON identity mismatch');
+ if(doc&&String(doc.idea?.ideaId)!==String(entry.ideaId))throw new Error('Idea JSON identity mismatch; deletion cancelled');
+ return doc;
+}
+async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
+ ctx.deleteBatch=true;ctx.deleteFetches=0;
+ // Do not compact or initialize the catalog during destructive work.
+ const catalog=await getCatalog(ctx);
+ if(!catalog)return ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID())?{migrationRequired:true}:null;
+ if(catalog.document.migration?.status==='pending')return {migrationRequired:true};
+ const entries=catalog.document.ideas||[],entry=entries.find(x=>String(x.ideaId)===ideaId);
+ if(!entry)return null;
+ const bulk=typeof requestedBatchId==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(requestedBatchId);
+ const batchId=bulk?requestedBatchId:'single:'+ideaId;
+ const doc=await readDeletionDocument(ctx,entry);
  const all=[...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry)];
  const unique=new Map();
- for(const asset of all){const id=String(asset.driveFileId);if(!unique.has(id)||(!unique.get(id).assetId&&asset.assetId))unique.set(id,asset);}
- const shared=new Set();
- for(const other of catalog.document.ideas||[])if(String(other.ideaId)!==ideaId){
-  for(const ref of driveReferencedAssets(other))shared.add(String(ref.driveFileId));
-  if(other.fileId){const otherDoc=(await driveReadJson(ctx,other.fileId,'RIVIS_IDEA_'+other.ideaId+'.json')).document;if(String(otherDoc?.idea?.ideaId)!==String(other.ideaId))throw new Error('Other idea JSON identity mismatch; deletion cancelled');for(const ref of [...driveReferencedAssets(otherDoc),...driveReferencedAssets(otherDoc.idea)])shared.add(String(ref.driveFileId));}
+ for(const asset of all){const fileId=String(asset.driveFileId);if(!unique.has(fileId)||(!unique.get(fileId).assetId&&asset.assetId))unique.set(fileId,asset);}
+ const fingerprint=crypto.createHash('sha256').update(JSON.stringify([...unique].map(([fileId,a])=>[fileId,String(a.assetId||'')]).sort((a,b)=>a[0].localeCompare(b[0])))).digest('hex');
+ let plan=validDeletionPlan(ctx,catalog,batchId,entries);
+ if(!plan)plan={batchId,rows:[],current:null};
+ // A target whose manifest changed gets a fresh asset cursor, even if an
+ // external Drive edit did not update the catalog revision.
+ let scanReads=0;
+ const scanEnd=Math.min(entries.length,plan.rows.length+DELETE_SCAN_BATCH);
+ for(let i=plan.rows.length;i<scanEnd;i++){
+  const other=entries[i],same=String(other.ideaId)===ideaId;
+  const otherDoc=same?doc:(other.fileId?await readDeletionDocument(ctx,other):null);
+  if(!same)scanReads++;
+  plan.rows.push({ideaId:String(other.ideaId),fileId:String(other.fileId||''),refs:deletionRefs(otherDoc,other)});
  }
- const targets=[...unique].filter(([id])=>id!==entry.fileId&&!shared.has(id));
- const results=await boundedCloudWork(targets,4,([id,asset])=>driveDeleteVerified(ctx,id,meta=>{
+ // Update the target's evidence from its current manifest. The signed scan
+ // protects other cards; shared assets are always retained.
+ const targetRow=plan.rows.find(x=>x.ideaId===ideaId);
+ if(targetRow)targetRow.refs=deletionRefs(doc,entry);
+ if(plan.rows.length<entries.length||scanReads>2){
+  await persistDeletionPlan(ctx,catalog,plan);
+  return {ideaId,pending:true,phase:'scan',completed:plan.rows.length,total:entries.length};
+ }
+ const shared=new Set();
+ for(const row of plan.rows)if(row.ideaId!==ideaId)for(const ref of row.refs)shared.add(ref);
+ const targets=[...unique].filter(([fileId])=>fileId!==entry.fileId&&!shared.has(fileId)).sort((a,b)=>a[0].localeCompare(b[0]));
+ const targetFingerprint=crypto.createHash('sha256').update(fingerprint+JSON.stringify(targets.map(([fileId])=>fileId))).digest('hex');
+ let progress=plan.current;
+ if(!progress||progress.ideaId!==ideaId||progress.fingerprint!==targetFingerprint||!Number.isInteger(progress.cursor)||progress.cursor<0||progress.cursor>targets.length){
+  progress={ideaId,fingerprint:targetFingerprint,cursor:0,counts:{trashed:0,alreadyTrashed:0,missing:0,skipped:0}};plan.current=progress;
+ }
+ const batch=targets.slice(progress.cursor,progress.cursor+DELETE_ASSET_BATCH);
+ const results=await boundedCloudWork(batch,4,([fileId,asset])=>driveDeleteVerified(ctx,fileId,meta=>{
   const description=String(meta.description||''),assetId=String(asset.assetId||'');
   return description.includes('RIVIS Cloud Asset · Idea '+ideaId+' ·')||
    (assetId.length>=3&&String(meta.name||'').startsWith(assetId+'_')&&String(meta.mimeType||'').startsWith('image/'));
  },'trash'));
  const errors=results.filter(x=>x?.kind==='error');
  if(errors.length)throw new Error(errors.length+' file gambar gagal dipindahkan ke Trash; klik Hapus untuk mencoba lagi. '+errors[0].message);
- // Permanently delete the per-card JSON only after image/reference assets have
- // been moved to Trash. A retry recognizes already trashed assets.
- const json=await driveDeleteVerified(ctx,String(entry.fileId),meta=>
-  meta.name==='RIVIS_IDEA_'+ideaId+'.json'&&meta.mimeType==='application/json');
- if(json.kind!=='deleted'&&json.kind!=='missing')
-  throw new Error('JSON file outside the RIVIS folder or not owned by this card');
- // Remove catalog entry once. A conflict leaves it available for idempotent retry.
- await removeIdeaFromCatalog(ctx,ideaId,catalog);
- const skipped=results.filter(x=>x?.kind==='skipped').length;
+ for(const result of results)if(Object.hasOwn(progress.counts,result.kind))progress.counts[result.kind]++;
+ progress.cursor+=batch.length;
+ if(progress.cursor<targets.length){
+  await persistDeletionPlan(ctx,catalog,plan);
+  return {ideaId,pending:true,phase:'trash',completed:progress.cursor,total:targets.length};
+ }
+ // Never permanently remove the card JSON until every non-shared asset was
+ // verified, trashed, missing, or explicitly retained as unverified.
+ const json=await driveDeleteVerified(ctx,String(entry.fileId),meta=>meta.name==='RIVIS_IDEA_'+ideaId+'.json'&&meta.mimeType==='application/json');
+ if(json.kind!=='deleted'&&json.kind!=='missing')throw new Error('JSON file outside the RIVIS folder or not owned by this card');
+ catalog.document.ideas=entries.filter(x=>String(x.ideaId)!==ideaId);
+ if(bulk){
+  plan.rows=plan.rows.filter(row=>row.ideaId!==ideaId);plan.current=null;
+  attachDeletionPlan(ctx,catalog,plan);
+ }else delete catalog.document.deletePlan;
+ await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version);
+ const counts=progress.counts;
  return {ideaId,status:'RemovedWithTrashedAssets',permanent:true,assetDisposition:'trash',
-  trashedDriveFiles:results.filter(x=>x?.kind==='trashed').length,
-  alreadyTrashedFiles:results.filter(x=>x?.kind==='alreadyTrashed').length,
-  deletedDriveFiles:json.kind==='deleted'?1:0,
-  alreadyMissingFiles:results.filter(x=>x?.kind==='missing').length+(json.kind==='missing'?1:0),
-  skippedSharedAssets:unique.size-targets.length,
-  skippedUnverifiedAssets:skipped,
+  trashedDriveFiles:counts.trashed,alreadyTrashedFiles:counts.alreadyTrashed,
+  deletedDriveFiles:json.kind==='deleted'?1:0,alreadyMissingFiles:counts.missing+(json.kind==='missing'?1:0),
+  skippedSharedAssets:unique.size-targets.length,skippedUnverifiedAssets:counts.skipped,
   retainedDriveAssets:true,recoverableAssets:true};
 }
 
@@ -638,7 +702,7 @@ exports.handler=async(event)=>{
   }
   if(body.action==='delete'||body.action==='archive'){
    const ideaId=text(body.ideaId,128);if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))return h.json(400,{error:'Invalid ideaId'},headers);
-   const result=body.action==='delete'?await deleteIdeaPermanently(ctx,ideaId):await updateIdeaStatus(ctx,ideaId,'Archived');
+   const result=body.action==='delete'?await deleteIdeaPermanently(ctx,ideaId,body.batchId):await updateIdeaStatus(ctx,ideaId,'Archived');
    if(!result)return h.json(404,{error:'Idea not found'},headers);if(result.migrationRequired)return h.json(409,{error:'Legacy migration is required before changing this item.',migrationRequired:true},headers);
    return h.json(200,{ok:true,storageMode:'drive-json',...result},headers);
   }
