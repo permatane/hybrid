@@ -517,6 +517,7 @@ test('Browser Gateway upload end-to-end recovers interrupted chunk, advances pro
  vm.runInNewContext(source,sandbox,{timeout:3000});
  for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
  assert.ok(listeners.message);
+ assert.equal(elements.get('gatewayVersion').textContent,'v1.3.8','Gateway label must reflect the API version');
  const port={postMessage:data=>opener.postMessage(data),close(){}};
  listeners.message({source:opener,origin:'null',data:{type:'RIVIS_CLOUD_ACK',channel,protocol:2},ports:[port]});
  assert.equal(port.onmessage,undefined,'Unapproved pairing must not accept commands');

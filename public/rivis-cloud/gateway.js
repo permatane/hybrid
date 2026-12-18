@@ -480,6 +480,7 @@
     try {
       const [cfg, session] = await Promise.all([request('gateway-config'), request('session')]);
       config = cfg;
+      $('gatewayVersion').textContent = /^[0-9]+\.[0-9]+\.[0-9]+$/.test(String(cfg.gatewayVersion || '')) ? 'v' + cfg.gatewayVersion : '—';
       signedIn = !!session.connected;
       currentUser = session.user || null;
       if (config.oauthConfigured===false) throw new Error('Google OAuth Gateway belum dikonfigurasi (client dan session secret).');
