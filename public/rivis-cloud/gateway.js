@@ -1,12 +1,18 @@
 'use strict';
-(() => {
-  const $ = id => document.getElementById(id);
-  const API = '/api/';
+function createRivisGateway(options={}) {
+  const direct=options.direct===true;
+  const $ = id => (options.root||document).getElementById(id);
+  const origin=direct?options.origin:location.origin;
+  const API = direct?origin+'/api/canvas-bridge-':'/api/';
+  let canvasToken='',disposed=false;
+  const credentials=direct?'omit':'same-origin';
+  const authHeaders=()=>direct&&canvasToken?{Authorization:'Bearer '+canvasToken}:{};
   const STORAGE = 'rivis.gateway.selection.v1';
-  const params = new URL(location.href).searchParams;
+  const params = direct?new URLSearchParams():new URL(location.href).searchParams;
   const incomingChannel = params.get('channel') || '';
   const embedded=params.get('embedded')==='1'&&window.parent&&window.parent!==window&&window.parent===window.top;
-  const peer=embedded?window.parent:window.opener;
+  const peer=direct?null:embedded?window.parent:window.opener;
+  if(!direct&&params.has('auth')&&(sessionStorage.getItem('rivis.oauth.canvasLogin')||'').startsWith('{')){location.replace('/rivis-cloud/canvas-login/?'+params);return;}
   // The hosted app and Gateway share the same origin. Neither session nor Drive tokens leave this frame.
   if(params.has('auth')&&!embedded&&window.top===window&&sessionStorage.getItem('rivis.oauth.returnToApp')==='1'){
     sessionStorage.removeItem('rivis.oauth.returnToApp');
@@ -16,14 +22,14 @@
   }
   // A separate OAuth tab must never inherit the primary tab's Canvas channel.
   const explicitChannel=/^[A-Za-z0-9_-]{16,128}$/.test(incomingChannel);
-  const oauthOnly=params.get('oauth-only')==='1'||(!explicitChannel&&sessionStorage.getItem('rivis.oauth.only')==='1');
+  const oauthOnly=!direct&&(params.get('oauth-only')==='1'||(!explicitChannel&&sessionStorage.getItem('rivis.oauth.only')==='1'));
   const incomingAttempt=params.get('attempt')||'';
   if(oauthOnly){
     sessionStorage.setItem('rivis.oauth.only','1');
     if(/^[a-f0-9]{48}$/.test(incomingAttempt))sessionStorage.setItem('rivis.oauth.attempt',incomingAttempt);
     sessionStorage.removeItem?.('rivis.cloud.bridge.channel');
   }else if (explicitChannel){sessionStorage.removeItem?.('rivis.oauth.only');sessionStorage.removeItem?.('rivis.oauth.attempt');sessionStorage.setItem('rivis.cloud.bridge.channel', incomingChannel);}
-  const previousChannel = oauthOnly?'':(sessionStorage.getItem('rivis.cloud.bridge.channel') || '');
+  const previousChannel = direct?options.channel:oauthOnly?'':(sessionStorage.getItem('rivis.cloud.bridge.channel') || '');
   const channel = /^[A-Za-z0-9_-]{16,128}$/.test(previousChannel) ? previousChannel : '';
   const helloId=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
   let oauthWatch=null,oauthCheckBusy=false;
@@ -141,19 +147,19 @@
     if(currentUser?.role!=='admin')$('adminUsers').textContent='';
   }
   async function request(path, options={}, timeoutMs=90000) {
-    if(pairedEmail&&!bridgePort&&inFlight.size)throw new Error('Canvas disconnected');
+    if(disposed||pairedEmail&&!bridgePort&&inFlight.size)throw new Error('Canvas disconnected');
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),timeoutMs);
     try {
       let response;
-      try {response=await fetch(API+path,{...options,headers:{...options.headers,...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{})},credentials:'same-origin',cache:'no-store',signal:controller.signal});}
+      try {response=await fetch(API+path,{...options,headers:{...options.headers,...authHeaders(),...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{})},credentials,cache:'no-store',signal:controller.signal});}
       catch(error){
         if(error?.name==='AbortError')throw new Error(path+': koneksi tidak merespons dalam '+Math.ceil(timeoutMs/1000)+' detik.');
         throw new Error(path+': '+(error?.message||'Koneksi ke Cloudflare gagal.'));
       }
       const raw=await response.text();
       let body={};try{body=raw?JSON.parse(raw):{};}catch(_){body={raw:raw.slice(0,500)};}
-      if(response.status===401||response.status===403&&body.error==='account_changed'){closePair();signedIn=false;verifiedSelection=false;currentUser=null;render();}
+      if(response.status===401||response.status===403&&body.error==='account_changed'){closePair();canvasToken='';signedIn=false;verifiedSelection=false;currentUser=null;render();}
       if(!response.ok)throw new Error(body.error||body.raw||('HTTP '+response.status+' di '+path));
       return body;
     }finally{clearTimeout(timer);}
@@ -173,8 +179,8 @@
         const part=await blob.slice(start,end+1);
         if(!(part instanceof Blob) || part.size!==end-start+1)throw new Error('Data potongan gambar tidak lengkap.');
         response=await fetch(API+'cloud-upload-chunk',{
-          method:'PUT',credentials:'same-origin',cache:'no-store',signal:controller.signal,
-          headers:{'Content-Type':'application/octet-stream',...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{}),'X-RIVIS-Upload-Url':init.uploadUrl,
+          method:'PUT',credentials,cache:'no-store',signal:controller.signal,
+          headers:{'Content-Type':'application/octet-stream',...authHeaders(),...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{}),'X-RIVIS-Upload-Url':init.uploadUrl,
             'X-RIVIS-Mime-Type':init.mimeType,'Content-Range':`bytes ${start}-${end}/${blob.size}`},
           body:part
         });
@@ -213,11 +219,11 @@
       const session=await request('session');
       if(session.connected===true&&session.user?.email===pairedEmail)return true;
     }catch(_){}
-    closePair();signedIn=false;verifiedSelection=false;currentUser=null;render();return false;
+    closePair();canvasToken='';signedIn=false;verifiedSelection=false;currentUser=null;render();return false;
   }
   function updatePairingUI(){
     const panel=$('pairCanvasPanel'),message=$('pairCanvasMessage');
-    panel.hidden=!channel||!signedIn||!verifiedSelection||!!bridgePort;
+    panel.hidden=direct||!channel||!signedIn||!verifiedSelection||!!bridgePort;
     if(panel.hidden)return;
     if(pendingPair)message.textContent='Login dan Drive siap. Konfirmasi koneksi Canvas untuk membuka halaman utama RIVIS.';
     else if(!peer)message.textContent='Google sudah terhubung, tetapi jendela Canvas terpisah. Kembali ke RIVIS dan tekan Periksa kembali untuk membuka Gateway baru.';
@@ -226,7 +232,7 @@
   }
   function notifyReady() {
     updatePairingUI();
-    if (!channel || !peer || !signedIn || !verifiedSelection || pendingPair || bridgePort) return;
+    if (direct || !channel || !peer || !signedIn || !verifiedSelection || pendingPair || bridgePort) return;
     try { peer.postMessage({type:'RIVIS_CLOUD_HELLO', channel,helloId}, embedded?location.origin:'*'); } catch (_) {}
   }
   async function beginGoogleLogin(){
@@ -285,6 +291,16 @@
       status('');
       $('testResult').textContent = result.legacyMigrationAvailable?'Siap · Migrasi tersedia':'Siap';
       render();
+      if(direct&&!bridgePort&&!disposed){
+        bridgePort=options.port;pairedEmail=currentUser.email;
+        const port=bridgePort;
+        port.onmessage=event=>{
+          if(bridgePort!==port||event.data?.channel!==channel)return;
+          if(event.data.type==='RIVIS_CLOUD_BLOB_RESPONSE')acceptRemoteChunk(event);
+          else if(event.data.type==='RIVIS_CLOUD_COMMAND')handleCanvasCommand(event);
+        };
+        $('bridgeStatus').textContent='Canvas terhubung · '+pairedEmail;
+      }
       emit('RIVIS_CLOUD_STATUS', {connected:true, verified:true, folderName:result.folder?.name, storageMode:'drive-json'});
       return true;
     } catch (error) {
@@ -301,6 +317,8 @@
       stopOAuthWatch();
       await request('logout', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
       closePair();
+      canvasToken='';
+      if(direct)options.onDisconnect?.();
       signedIn = false;
       if(activityPulse!==null){clearInterval(activityPulse);activityPulse=null;}
       currentUser = null;
@@ -472,7 +490,7 @@
   }
   // Only the bootstrap message uses window.postMessage. A transferred port never
   // sends private payloads to a wildcard or a navigated opener.
-  window.addEventListener('message', event => {
+  if(!direct)window.addEventListener('message', event => {
     if (!channel || !peer || event.source !== peer || event.data?.channel!==channel) return;
     if(embedded&&event.origin!==location.origin)return;
     if(event.data.type!=='RIVIS_CLOUD_ACK'||event.data.protocol!==2||event.ports?.length!==1)return;
@@ -500,8 +518,8 @@
     emit('RIVIS_CLOUD_STATUS',{connected:true,verified:true,folderName:storageInfo?.folder?.name,storageMode:'drive-json'});
   }
   async function init() {
-    $('gatewayOrigin').textContent = location.origin;
-    $('oauthRedirect').textContent = location.origin + '/rivis-cloud/callback';
+    $('gatewayOrigin').textContent = origin;
+    $('oauthRedirect').textContent = origin + '/rivis-cloud/callback';
     const auth = params.get('auth');
     const reason = auth === 'failed' ? params.get('reason') : auth;
     const errors = {
@@ -532,6 +550,7 @@
       if(link.dataset.busy||signedIn)return;
       link.dataset.busy='1';
       try{
+        if(direct){await beginCanvasLogin();return;}
         if(!embedded&&!oauthOnly&&channel&&window.opener&&beginSeparateOAuth())return;
         await beginGoogleLogin();
       }catch(error){status(error.message,'error');}
@@ -555,6 +574,11 @@
       finally{button.disabled=false;}
     });
 
+    if(direct){
+      $('gatewayVersion').textContent='v1.6.5';
+      render();status('');
+      return;
+    }
     if(oauthOnly&&params.get('oauth-only')==='1'&&!auth){
       try{await beginGoogleLogin();}catch(error){status(error.message,'error');}
       return;
@@ -596,8 +620,8 @@
       }
     },60000);
   }
-  if(typeof document.addEventListener==='function'){
-    document.addEventListener('visibilitychange',()=>{
+  const visibilityChanged=()=>{
+      if(disposed)return;
       if(document.visibilityState==='visible'&&oauthWatch)checkOAuthCompletion();
       if(document.visibilityState==='visible'&&signedIn){
         notifyReady();
@@ -605,7 +629,72 @@
         request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
           .then(()=>{if(currentUser?.role==='admin')loadAdminUsers();}).catch(()=>{});
       }
+  };
+  if(typeof document.addEventListener==='function')document.addEventListener('visibilitychange',visibilityChanged);
+  let loginCleanup=null;
+  function beginCanvasLogin(){
+    if(disposed||loginCleanup)return Promise.resolve();
+    // Open synchronously from the Login click; the relay survives Google's opener isolation.
+    const bytes=crypto.getRandomValues(new Uint8Array(32));
+    const claim=btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+    const attempt=Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
+    const popup=window.open(origin+'/rivis-cloud/canvas-login/?channel='+attempt,'rivis_canvas_login_'+attempt,'popup=yes,width=540,height=740,resizable=yes,scrollbars=yes');
+    if(!popup)throw Error('Popup login diblokir browser. Izinkan popup untuk RIVIS.');
+    status('Selesaikan login dan konfirmasi Google di jendela autentikasi.');
+    return new Promise((resolve,reject)=>{
+      let relay='',hello=false,busy=false,finished=false;
+      const started=Date.now(),deadline=started+600000;
+      let timer;
+      function cleanup(){finished=true;clearInterval(timer);window.removeEventListener('message',receive);loginCleanup=null;try{popup.close();}catch{}}
+      loginCleanup=()=>{cleanup();resolve();};
+      async function receive(e){
+        if(e.origin!==origin||e.source!==popup||e.data?.channel!==attempt||finished)return;
+        if(e.data.type==='RIVIS_CANVAS_LOGIN_HELLO'&&!hello){
+          hello=true;
+          try{
+            const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(claim));
+            if(finished)return;
+            popup.postMessage({type:'RIVIS_CANVAS_LOGIN_START',channel:attempt,claimHash:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')},origin);
+          }catch(e){cleanup();reject(e);}
+        }else if(hello&&e.data.type==='RIVIS_CANVAS_LOGIN_RELAY'&&/^[A-Za-z0-9_-]{43}$/.test(e.data.id||'')&&!relay){relay=e.data.id;poll();}
+      }
+      async function poll(){
+        if(finished||busy)return;
+        if(Date.now()>deadline||(!relay&&Date.now()-started>30000)){cleanup();reject(Error('Login belum selesai atau jendela diblokir. Coba lagi.'));return;}
+        if(!relay)return;
+        busy=true;
+        try{
+          const r=await fetch(origin+'/api/canvas-auth',{method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'claim',id:relay,claim}),signal:AbortSignal.timeout(12000)});
+          if(finished)return;
+          if([403,404,410].includes(r.status)){cleanup();reject(Error('Login tidak valid atau telah kedaluwarsa. Coba lagi.'));return;}
+          if(!r.ok)return;
+          const data=await r.json();
+          if(!data.ready||finished)return;
+          cleanup();canvasToken=claim;
+          const session=await request('session');
+          if(!session.connected||!session.user?.email)throw Error('Sesi Canvas tidak aktif');
+          signedIn=true;currentUser=session.user;render();
+          if(!await testConnection()){
+            status('Cloud belum siap. Logout kemudian login kembali untuk mencoba lagi.','error');
+          }
+          if(disposed)return resolve();
+          startActivityPulse();
+          request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+          if(currentUser?.role==='admin')await loadAdminUsers();
+          resolve();
+        }catch(error){
+          if(finished){if(!signedIn)canvasToken='';reject(error);}
+          // Transient polling failures retry until the deadline; no cookie fallback.
+        }finally{busy=false;}
+      }
+      window.addEventListener('message',receive);
+      timer=setInterval(poll,2000);
     });
   }
   init();
-})();
+  return {dispose(){disposed=true;loginCleanup?.();canvasToken='';if(activityPulse!==null)clearInterval(activityPulse);document.removeEventListener?.('visibilitychange',visibilityChanged);closePair();}};
+}
+if(typeof window!=='undefined'){
+  window.RIVIS_CREATE_GATEWAY=createRivisGateway;
+  if(!window.RIVIS_GATEWAY_ORIGIN)createRivisGateway();
+}

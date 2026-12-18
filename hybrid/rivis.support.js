@@ -1978,7 +1978,7 @@ let token=null,expires=0,loadPromise=null;
 const cloudPending=new Map();
 const GATEWAY_ORIGIN=window.RIVIS_GATEWAY_ORIGIN||'https://rivis-cloud.pages.dev';
 const embeddedGateway=location.origin===GATEWAY_ORIGIN&&window.top===window&&location.pathname.startsWith('/app/');
-let gatewayFrame=null,gatewayPanel=null,gatewayClose=null;
+let gatewayFrame=null,gatewayPanel=null,gatewayClose=null,directGateway=null,directLoading=false;
 let gatewayPopup=null,gatewayChannel='',gatewayConnected=false,gatewayVerified=false,gatewayPort=null,gatewayHelloId='',gatewayHelloAt=0;
 let cloudGalleryItems=[],cloudGalleryPage=1,cloudGalleryTotal=0;
 let cloudGallerySelectedIds=new Set();
@@ -2008,7 +2008,7 @@ function updateRivisAccessGate(){
  accessGate.hidden=false;
  message.textContent=accessGateMessage||(multiUserMode===null?'Memeriksa status akses RIVIS...':!multiUserConfigured?'Gateway Multi-User belum dikonfigurasi administrator.':'Login dengan Gmail yang telah didaftarkan admin.');
  login.disabled=multiUserMode===null||!multiUserConfigured;
- login.textContent=embeddedGateway?'Login':gatewayPopup&&!gatewayPopup.closed?'Buka Gateway kembali':'Login dengan Google';
+ login.textContent='Login';
  if(embeddedGateway&&multiUserConfigured&&!gatewayFrame)openCloudGateway();
  $('rivisAccessGateRetry').textContent=multiUserConfigured?'Periksa kembali / hubungkan Canvas':'Periksa kembali';
 }
@@ -2021,6 +2021,7 @@ async function checkRivisMultiUserMode(){
   multiUserMode=config.multiUserEnabled===true;
   multiUserConfigured=multiUserMode&&config.storageConfigured===true&&config.adminConfigured===true;
   accessGateMessage='';
+  if(multiUserConfigured&&!embeddedGateway&&config.canvasBridgeEnabled===true)openDirectGateway();
  }catch(error){
   multiUserMode=null;multiUserConfigured=false;
   accessGateMessage='Status izin tidak dapat diverifikasi. Periksa koneksi Gateway lalu coba kembali.';
@@ -2048,16 +2049,7 @@ function closeGatewayPanel(){
  if(gatewayVerified&&gatewayPanel)gatewayPanel.hidden=true;
 }
 function openCloudGateway(){
- if(!embeddedGateway){
-  // Cross-site Canvas cannot safely share HttpOnly SameSite cookies. Use the hosted app.
-  const message='Buka aplikasi RIVIS terpadu di '+GATEWAY_ORIGIN+'/app/ pada tab utama. Data Cloud tetap tersedia; draft lokal Canvas tetap di browser asal.';
-  accessGateMessage=message;status(message,'info');
-  const link=document.createElement('a');link.href=GATEWAY_ORIGIN+'/app/';link.target='_top';link.rel='noopener';link.textContent='Buka RIVIS';
-  link.style.cssText='display:block;margin-top:12px;color:#a5b4fc;text-decoration:underline';
-  const panel=accessGate?.querySelector('.rivis-access-panel');
-  if(panel&&!panel.querySelector('a'))panel.append(link);
-  return;
- }
+ if(!embeddedGateway){openDirectGateway();return;}
  if(gatewayFrame){showGatewayPanel();return;}
  const bytes=new Uint8Array(24);
  if(!window.crypto?.getRandomValues){status('Browser tidak mendukung secure random generator.','error');return;}
@@ -2085,6 +2077,36 @@ function openCloudGateway(){
  gatewayConnected=false;gatewayVerified=false;
  gatewayHelloId='';gatewayHelloAt=0;
 }
+async function openDirectGateway(){
+ if(gatewayPanel){showGatewayPanel();return;}
+ if(directLoading)return;
+ directLoading=true;
+ try{
+  if(!window.RIVIS_MOUNT_CANVAS_GATEWAY){
+   if(typeof window.RIVIS_VERIFIED_RUNTIME_FETCH!=='function')throw Error('Rilis Canvas ini belum mendukung Gateway terpadu. Gunakan HTML RIVIS terbaru.');
+   const source=await window.RIVIS_VERIFIED_RUNTIME_FETCH('rivis.gateway.js');
+   const script=document.createElement('script');script.textContent=source;document.body.append(script);
+   if(typeof window.RIVIS_MOUNT_CANVAS_GATEWAY!=='function')throw Error('Runtime Gateway gagal dimuat.');
+  }
+  gatewayChannel=Array.from(crypto.getRandomValues(new Uint8Array(24)),n=>n.toString(16).padStart(2,'0')).join('');
+  gatewayPanel=document.createElement('section');gatewayPanel.id='rivisIntegratedGateway';
+  gatewayPanel.setAttribute('role','dialog');gatewayPanel.setAttribute('aria-modal','true');gatewayPanel.setAttribute('aria-label','Akun Cloud RIVIS');
+  gatewayPanel.style.cssText='position:fixed;inset:0;z-index:2147483001;background:#080e19ee;display:flex;align-items:center;justify-content:center;padding:12px;';
+  const inner=document.createElement('div');inner.style.cssText='width:min(100%,760px);max-height:100%;position:relative;background:#0a0d14;border:1px solid #334155;border-radius:16px;overflow:hidden;display:flex;flex-direction:column;';
+  gatewayClose=document.createElement('button');gatewayClose.type='button';gatewayClose.textContent='Kembali ke RIVIS';gatewayClose.hidden=true;
+  gatewayClose.style.cssText='margin:8px 12px 0 auto;padding:8px 14px;background:#202836;color:#e2e8f0;border:1px solid #475569;border-radius:9px;cursor:pointer';
+  gatewayClose.addEventListener('click',closeGatewayPanel);
+  const host=document.createElement('div');inner.append(gatewayClose,host);gatewayPanel.append(inner);
+  const style=document.createElement('style');style.textContent='#rivisIntegratedGateway[hidden],#rivisIntegratedGateway button[hidden],#rivisIntegratedAccount[hidden]{display:none!important}';
+  document.head.append(style);document.body.append(gatewayPanel);
+  const pair=new MessageChannel();gatewayPort=pair.port1;gatewayPopup={closed:false};
+  const port=gatewayPort;port.onmessage=event=>{if(gatewayPort===port)handleGatewayMessage(event.data);};
+  directGateway=window.RIVIS_MOUNT_CANVAS_GATEWAY(host,{origin:GATEWAY_ORIGIN,channel:gatewayChannel,port:pair.port2,onDisconnect:()=>invalidateGateway()});
+ }catch(error){
+  gatewayPort?.close();gatewayPort=null;gatewayPopup=null;gatewayPanel?.remove();gatewayPanel=null;
+  accessGateMessage=String(error.message||error);updateRivisAccessGate();status(accessGateMessage,'error');
+ }finally{directLoading=false;}
+}
 window.addEventListener('message',event=>{
  if(event.origin!==GATEWAY_ORIGIN||event.source!==gatewayPopup||event.data?.channel!==gatewayChannel||event.data?.type!=='RIVIS_CLOUD_HELLO')return;
  const incomingHello=String(event.data.helloId||'');
@@ -2100,6 +2122,7 @@ window.addEventListener('message',event=>{
 function invalidateGateway(){
  gatewayVerified=false;gatewayConnected=false;libraryReady=false;
  for(const [id,pending] of cloudPending){cloudPending.delete(id);pending.reject(new Error('Gateway disconnected'));}
+ const direct=directGateway;directGateway=null;direct?.dispose();
  gatewayPort?.close();gatewayPort=null;gatewayPopup=null;gatewayFrame=null;gatewayPanel?.remove();gatewayPanel=null;gatewayClose=null;gatewayChannel='';gatewayHelloId='';gatewayHelloAt=0;accessGateMessage='Koneksi Gateway terputus. Tekan Periksa kembali untuk menyambungkan ulang.';updateRivisAccessGate();
  if(libraryAccount){libraryAccount='';state.savedIdeas=[];state.discoveredIdeas=[];state.apiKey='';location.reload();}
 }
@@ -2259,7 +2282,7 @@ function render(){
 
 function updateCloudControls(){
  const enabled=!!gatewayVerified;
- if(embeddedGateway){
+ {
   let accountButton=$('rivisIntegratedAccount');
   if(!accountButton&&$('floatingSideTabs')){
    accountButton=document.createElement('button');accountButton.id='rivisIntegratedAccount';accountButton.type='button';

@@ -20,7 +20,8 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    return {first:()=>stmt.get(),all:()=>({results:stmt.all()}),bind:(...args)=>({first:()=>stmt.get(...args),run:()=>({meta:stmt.run(...args)})})};
   }}};
  db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0003_session_registry.sql'),'utf8'));
- db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0004_cloud_mutation_locks.sql'),'utf8')); let scope=drive,denyFolder=false;
+ db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0004_cloud_mutation_locks.sql'),'utf8'));
+ db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0005_canvas_sessions.sql'),'utf8')); let scope=drive,denyFolder=false;
  const created=[];
  // Drive v3 fixture with real Response headers and no ETag on either
  // metadata or media. Versions can exceed JS safe integer precision.
@@ -114,6 +115,37 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.deepEqual(created,[]);
  });
  const [alice,bob]=await Promise.all([login('alice'),login('bob')]);
+ await t.test('Canvas relay is isolated from cookies, origin-bound and revocable',async()=>{
+  const crypto=require('node:crypto'),claim=crypto.randomBytes(32).toString('base64url'),claimHash=crypto.createHash('sha256').update(claim).digest('hex');
+  const canvasOrigin='null';
+  const send=(endpoint,method,headers={},body)=>dispatch({env,request:new Request(origin+'/api/'+endpoint,{method,headers,body:body?JSON.stringify(body):undefined})},endpoint);
+  const auth=(data,headers={origin:canvasOrigin})=>send('canvas-auth','POST',{'Content-Type':'application/json',...headers},data);
+  const bridge=(endpoint,headers={},method='GET',body)=>send('canvas-bridge-'+endpoint,method,{origin:canvasOrigin,Authorization:'Bearer '+claim,...headers},body);
+  const preflight=await send('canvas-bridge-cloud-upload-chunk','OPTIONS',{origin:canvasOrigin});
+  assert.equal(preflight.status,204);assert.equal(preflight.headers.get('access-control-allow-origin'),'*');
+  assert.equal((await auth({action:'init',origin:canvasOrigin,claimHash})).status,403);
+  const init=await auth({action:'init',origin:canvasOrigin,claimHash},{origin});
+  assert.equal(init.status,200);const {id,finish}=await init.json();
+  const cookie=alice;
+  assert.equal((await bridge('session',{cookie})).status,401);
+  assert.equal((await auth({action:'claim',id,claim})).status,200);
+  assert.equal((await auth({action:'finish',id,finish:'x'.repeat(43),email:'alice@gmail.com'},{origin,cookie})).status,403);
+  assert.equal((await auth({action:'finish',id,finish,email:'bob@gmail.com'},{origin,cookie})).status,409);
+  assert.equal((await auth({action:'finish',id,finish,email:'alice@gmail.com'},{origin,cookie})).status,200);
+  assert.equal((await bridge('session')).status,401);
+  assert.equal((await auth({action:'claim',id,claim},{origin:'https://evil.example'})).status,403);
+  assert.equal((await auth({action:'claim',id,claim:'x'.repeat(43)})).status,403);
+  assert.deepEqual(await (await auth({action:'claim',id,claim})).json(),{ready:true});
+  const connected=await bridge('session');assert.equal(connected.status,200);assert.equal(connected.headers.get('set-cookie'),null);
+  assert.equal((await connected.json()).user.email,'alice@gmail.com');
+  assert.equal((await bridge('session',{origin:'https://evil.example'})).status,401);
+  assert.equal((await bridge('session',{'X-RIVIS-Account':'bob@gmail.com'})).status,401);
+  assert.equal((await bridge('auth-start')).status,404);
+  assert.equal((await bridge('admin-users')).status,403);
+  assert.equal((await bridge('logout',{},'POST',{})).status,200);
+  assert.equal((await bridge('session')).status,401);
+  assert.equal((await (await api('session',cookie)).json()).connected,true);
+ });
  await t.test('recover lost Google state cookie from the initiating tab only',async()=>{
   const start=await api('auth-start','',{});
   const {url,state,proof}=await start.json();

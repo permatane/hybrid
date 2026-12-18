@@ -11,7 +11,7 @@ const source=path.join(here,'handlers');
 const publicDir=path.join(root,'public','rivis-cloud');
 const dist=path.join(here,'dist');
 const functions=path.join(here,'functions');
-const names=['auth-start','auth-callback','session','logout','gateway-config','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users','user-heartbeat'];
+const names=['auth-start','auth-callback','session','logout','gateway-config','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users','user-heartbeat','canvas-auth'];
 const read=file=>fs.readFileSync(file,'utf8');
 function legacySource(file){
  const c=read(file).replace(/(?:const|let|var)\s+crypto\s*=\s*require\(['"]node:crypto['"]\)\s*;?/g,'').replace(/(?:const|let|var)\s+h\s*=\s*require\(['"]\.\/_shared\.cjs['"]\)\s*;?/g,'');
@@ -20,13 +20,15 @@ function legacySource(file){
 }
 fs.rmSync(dist,{recursive:true,force:true});
 fs.mkdirSync(path.join(dist,'rivis-cloud'),{recursive:true});
-for(const name of ['index.html','gateway.css','gateway.js']){
+for(const name of ['index.html','gateway.css','gateway.js','canvas-login.js']){
  let c=read(path.join(publicDir,name));
  fs.writeFileSync(path.join(dist,'rivis-cloud',name),c);
 }
+fs.mkdirSync(path.join(dist,'rivis-cloud','canvas-login'),{recursive:true});
+fs.copyFileSync(path.join(publicDir,'canvas-login.html'),path.join(dist,'rivis-cloud','canvas-login','index.html'));
 // Serve the complete Canvas and Gateway from the same trusted origin. Runtime hashes
 // are generated from the exact deployment bytes, rather than fetching mutable GitHub branches.
-const runtimeNames=['rivis.ai.js','rivis.ai-vector.js','rivis.support.js','rivis.meta-gen.html'];
+const runtimeNames=['rivis.ai.js','rivis.ai-vector.js','rivis.support.js','rivis.meta-gen.html','rivis.gateway.js'];
 const runtimeDir=path.join(dist,'app','runtime');fs.mkdirSync(runtimeDir,{recursive:true});
 const appAssets=path.join(dist,'app','assets');fs.mkdirSync(appAssets,{recursive:true});
 const tailwindInput=path.join(here,'tailwind.input.css');
@@ -134,7 +136,79 @@ generated.push('const handlers={');
 for(const name of names)generated.push(JSON.stringify(name)+':handler_'+name.replace(/-/g,'_')+',');
 generated.push("'qc-launch':handler_qc_launch,");
 generated.push('};');
-generated.push("\nexport async function dispatch(ctx,endpoint){\n const factory=handlers[endpoint];\n if(!factory)return Response.json({error:'Unknown gateway endpoint'},{status:404});\n const request=ctx.request,url=new URL(request.url);\n const env={...ctx.env,RIVIS_MULTI_USER_ENABLED:'true',RIVIS_BASE_URL:ctx.env.RIVIS_BASE_URL||url.origin};\n const headers=Object.fromEntries(request.headers.entries());\n const binary=endpoint==='cloud-upload-chunk'&&request.method==='PUT'&&request.headers.get('x-rivis-query-status')!=='1';\n let body='',isBase64Encoded=false;\n if(request.method!=='GET'&&request.method!=='HEAD'){\n  const cap=binary?2*1024*1024:8*1024*1024;\n  if(Number(request.headers.get('content-length'))>cap)return Response.json({error:'Request too large'},{status:413});\n  const chunks=[];let size=0;const reader=request.body?.getReader();\n  if(reader){while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>cap){await reader.cancel();return Response.json({error:'Request too large'},{status:413});}chunks.push(Buffer.from(part.value));}}\n  const bytes=Buffer.concat(chunks);body=bytes.toString(binary?'base64':'utf8');isBase64Encoded=binary;\n }\n const event={httpMethod:request.method,headers,queryStringParameters:Object.fromEntries(url.searchParams),body,isBase64Encoded};\n try{\n  const r=await factory(env)(event);\n  const responseHeaders=new Headers(r.headers||{});\n  for(const [key,values] of Object.entries(r.multiValueHeaders||{}))\n   for(const value of values||[])responseHeaders.append(key,value);\n  responseHeaders.set('Cache-Control','no-store');\n  responseHeaders.set('X-Content-Type-Options','nosniff');\n  return new Response(r.body||'',{status:r.statusCode||200,headers:responseHeaders});\n }catch(e){\n  console.error('RIVIS gateway error:',endpoint,e?.message||e);\n  return Response.json({error:'Gateway request failed'},{status:500,headers:{'Cache-Control':'no-store'}});\n }\n}\n");
+generated.push(String.raw`
+const bridgeEndpoints=new Set(['session','logout','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users','user-heartbeat']);
+const bridgeCors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type, X-RIVIS-Account, X-RIVIS-Upload-Url, X-RIVIS-Mime-Type, Content-Range, X-RIVIS-Query-Status, X-RIVIS-Total-Bytes','Cache-Control':'no-store'};
+export async function dispatch(ctx,endpoint){
+ const request=ctx.request,url=new URL(request.url);
+ const env={...ctx.env,RIVIS_MULTI_USER_ENABLED:'true',RIVIS_BASE_URL:ctx.env.RIVIS_BASE_URL||url.origin};
+ const bridge=endpoint.startsWith('canvas-bridge-');
+ if(bridge)endpoint=endpoint.slice('canvas-bridge-'.length);
+ const cors=bridge?bridgeCors:endpoint==='canvas-auth'?{'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'}:{};
+ const error=(status,message)=>Response.json({error:message},{status,headers:cors});
+ if(bridge&&!bridgeEndpoints.has(endpoint))return error(404,'Unknown bridge endpoint');
+ const factory=handlers[endpoint];
+ if(!factory)return error(404,'Unknown gateway endpoint');
+ if(bridge&&request.method==='OPTIONS')return new Response(null,{status:204,headers:bridgeCors});
+ const headers=Object.fromEntries(request.headers.entries());
+ let relay=null;
+ try{
+  if(bridge){
+   const h=makeShared(env);
+   const match=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(headers.authorization||'');
+   if(!match)return error(401,'Canvas login required');
+   const hash=crypto.createHash('sha256').update(match[1]).digest('hex');
+   relay=await h.database().prepare('SELECT * FROM rivis_canvas_sessions WHERE claim_hash=? AND claimed_at IS NOT NULL AND access_expires_at>?').bind(hash,Date.now()).first();
+   if(!relay||!relay.sealed_session||headers.origin!==relay.origin)return error(401,'Canvas session expired');
+   // Never trust an ambient cookie or client-supplied account authorization.
+   headers.cookie=h.COOKIE_SESSION+'='+encodeURIComponent(relay.sealed_session);
+   headers.origin=h.baseUrl();delete headers.authorization;
+   const auth=await h.activeSession({headers});
+   if(auth.error)return error(401,auth.error);
+   if(auth.newCookie&&auth.session.session_id===relay.session_id){
+    const sealed=await h.seal(auth.session);
+    await h.database().prepare('UPDATE rivis_canvas_sessions SET sealed_session=? WHERE relay_id=? AND sealed_session=?').bind(sealed,relay.relay_id,relay.sealed_session).run();
+    headers.cookie=h.COOKIE_SESSION+'='+encodeURIComponent(sealed);relay.sealed_session=sealed;
+   }
+  }
+  const binary=endpoint==='cloud-upload-chunk'&&request.method==='PUT'&&request.headers.get('x-rivis-query-status')!=='1';
+  let body='',isBase64Encoded=false;
+  if(request.method!=='GET'&&request.method!=='HEAD'){
+   const cap=endpoint==='canvas-auth'?8192:binary?2*1024*1024:8*1024*1024;
+   if(Number(request.headers.get('content-length'))>cap)return error(413,'Request too large');
+   const chunks=[];let size=0;const reader=request.body?.getReader();
+   if(reader){while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>cap){await reader.cancel();return error(413,'Request too large');}chunks.push(Buffer.from(part.value));}}
+   body=Buffer.concat(chunks).toString(binary?'base64':'utf8');isBase64Encoded=binary;
+  }
+  const event={httpMethod:request.method,headers,queryStringParameters:Object.fromEntries(url.searchParams),body,isBase64Encoded};
+  const r=await factory(env)(event);
+  const responseHeaders=new Headers(r.headers||{});
+  for(const [key,values] of Object.entries(r.multiValueHeaders||{}))
+   for(const value of values||[])responseHeaders.append(key,value);
+  if(bridge){
+   const h=makeShared(env),db=h.database();
+   if(endpoint==='logout'&&r.statusCode===200){
+    await db.prepare('DELETE FROM rivis_canvas_sessions WHERE relay_id=?').bind(relay.relay_id).run();
+   }else{
+    const cookie=responseHeaders.get('Set-Cookie')||'';
+    const m=cookie.match(/(?:^|,\s*)__Host-rivis_session=([^;]+)/);
+    if(m){const sealed=decodeURIComponent(m[1]);const session=await h.unseal(sealed);
+      if(session?.session_id===relay.session_id)await db.prepare('UPDATE rivis_canvas_sessions SET sealed_session=? WHERE relay_id=? AND sealed_session=?').bind(sealed,relay.relay_id,relay.sealed_session).run();
+    }
+   }
+   responseHeaders.delete('Set-Cookie');
+   for(const [key,value] of Object.entries(bridgeCors))responseHeaders.set(key,value);
+  }
+  responseHeaders.set('Cache-Control','no-store');
+  responseHeaders.set('X-Content-Type-Options','nosniff');
+  const status=r.statusCode||200;
+  return new Response(status===204||status===304?null:r.body||'',{status,headers:responseHeaders});
+ }catch(e){
+  console.error('RIVIS gateway error:',endpoint,e?.message||e);
+  return error(500,'Gateway request failed');
+ }
+}
+`);
 
 fs.writeFileSync(path.join(here,'legacy-runtime.generated.js'),generated.join('\n\n'));
 fs.writeFileSync(path.join(functions,'api','[endpoint].js'),

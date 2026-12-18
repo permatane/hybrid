@@ -9,7 +9,7 @@ assert re.fullmatch(r'[0-9a-f]{40}',commit), 'Require immutable Git commit'
 assert re.fullmatch(r'https://[a-z0-9.-]+\.pages\.dev',origin), 'Require verified Pages HTTPS origin'
 root=pathlib.Path(__file__).resolve().parents[1]
 version=json.loads((root/'hybrid/version.json').read_text())['version']
-files=['rivis.ai.js','rivis.ai-vector.js','rivis.support.js','rivis.meta-gen.html']
+files=['rivis.ai.js','rivis.ai-vector.js','rivis.support.js','rivis.meta-gen.html','rivis.gateway.js']
 digests={name:hashlib.sha256((root/'hybrid'/name).read_bytes()).hexdigest() for name in files}
 release=json.dumps(dict(commit=commit,version=version,hashes=digests,gateway=origin),separators=(',',':'))
 loader=r"""

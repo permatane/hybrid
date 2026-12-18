@@ -2,6 +2,14 @@
 
 See [Cloudflare Gateway deployment](cloudflare-gateway/README.md). The former Netlify picker token endpoint is retired. Historical release instructions remain recoverable from Git history; do not redeploy them.
 
+## Gemini Canvas candidate — Canvas 3.4.173 / Gateway 1.6.5
+
+- External Gemini Canvas uses a native Shadow DOM account panel (no Gateway iframe or dashboard popup). Login opens only the official Google authentication flow and explicit Canvas authorization. After approval the original Canvas checks a one-time D1 relay; Google's cross-origin opener isolation does not break the authenticated connection. Logout revokes the distinct Canvas session. No account switch button; select another Gmail on next login.
+- Canvas receives only a memory-only random bearer credential. Server stores its SHA-256 hash and encrypted Google session, checks relay claim, origin, expiration, account registry and account ID on every allowed bridge endpoint. CORS permits sandbox origin `null` but never sends or accepts ambient cookies; the same-origin OAuth popup requires a separately generated finish secret. Login relay expires after 10 minutes; Canvas access expires after 12 hours or on logout/revocation. Reloading Canvas requires logging in again.
+- Apply additive migration 0005 to separate staging D1 before testing. Production requires a backup and owner approval before application/merge. Keep existing production deploy and old Canvas HTML for rollback. Do not copy production secrets to staging. The exact staging redirect URI must be registered with staging Google OAuth. No default OAuth configuration changes are made.
+- Run `python scripts/sync-canvas-gateway.py` after changing Gateway UI/engine; the generated hybrid module is pinned and SHA-256 verified with the other release modules. Generate a new HTML using `scripts/make-canvas-release.py` with the reviewed Git commit and matching Gateway origin. Old Gemini exports remain pinned to their old runtime.
+- Run `npm test`, `npm run build`, and the optional Chromium smoke tests `tests/hosted-browser-smoke.cjs` and `tests/canvas-browser-smoke.cjs`. Mocked OAuth tests do not replace real Google authentication, Drive read/write and the live Gemini sandbox acceptance test.
+
 ## Integrated Gateway candidate — Canvas 3.4.172 / Gateway 1.6.4
 
 - Open the hosted Canvas at `/app/` (the Pages root redirects there). The account panel is an inline same-origin Gateway frame; Google sign-in uses the same top-level tab and returns to the hosted Canvas. The only account actions are Login and Logout. Google offers account selection on the next login. Standalone `/rivis-cloud/` and legacy pinned releases retain their explicit pairing protocol.
