@@ -749,7 +749,7 @@ exports.handler=async(event)=>{
   }
   return h.json(400,{error:'Unknown action'},headers);
  }catch(error){
-  const timeout=error?.name==='AbortError'||error?.name==='TimeoutError'||error?.message==='Drive JSON read timed out',conflict=String(error?.message||'').includes('DRIVE_JSON_CONFLICT');
+  const timeout=error?.name==='AbortError'||error?.name==='TimeoutError'||error?.message==='Drive JSON read timed out',message=String(error?.message||''),conflict=message.includes('DRIVE_JSON_CONFLICT')||message.includes('DRIVE_JSON_QUEUE_WAIT:');
   return h.json(conflict?409:timeout?504:502,{error:error.message||'Cloud JSON operation failed'},headers);
  }finally{try{await releaseMutationLease(ctx);}catch(_){/* Lease expires automatically; do not mask the operation result. */}}
 };
