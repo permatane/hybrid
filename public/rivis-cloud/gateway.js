@@ -482,6 +482,7 @@
       config = cfg;
       signedIn = !!session.connected;
       currentUser = session.user || null;
+      if (config.oauthConfigured===false) throw new Error('Google OAuth Gateway belum dikonfigurasi (client dan session secret).');
       if (!config.storageConfigured) throw new Error('Multi-user Gateway belum dikonfigurasi. Periksa D1 binding RIVIS_DB.');
       if (signedIn) {
         if(config.multiUserEnabled) request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});

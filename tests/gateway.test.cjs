@@ -51,7 +51,7 @@ function driveJsonMock(options={}){
    })});
   }
   if(uri.includes('/drive/v3/files?q=')){
-   const nameMatch=uri.match(/name%20%3D%20%27([^%]+)%27/),name=nameMatch?decodeURIComponent(nameMatch[1]):'';
+   const nameMatch=new URL(uri).searchParams.get('q')?.match(/name = '([^']+)'/),name=nameMatch?.[1]||'';
    return response({files:[...files.values()].filter(x=>x.name===name&&x.parents.includes('folder12345')).map(x=>({id:x.id,name:x.name,mimeType:x.mimeType,parents:x.parents,version:1}))});
   }
   if(uri.includes('/upload/drive/v3/files?uploadType=multipart')){
@@ -67,6 +67,8 @@ function driveJsonMock(options={}){
   const updateMatch=uri.match(/\/upload\/drive\/v3\/files\/([^?]+)/);
   if(updateMatch&&uri.includes('uploadType=media')&&method==='PATCH'){
    const file=files.get(decodeURIComponent(updateMatch[1]));if(!file)return response({error:{message:'not found'}},404);
+   if(opts.headers['If-Match']!==file.etag)return response({error:{message:'precondition failed'}},412);
+   if(options.rejectUpdate?.(file))return response({error:{message:'simulated update failure'}},503);
    file.doc=JSON.parse(opts.body);file.etag='"rev-'+(Number(file.etag.match(/(\d+)/)?.[1]||1)+1)+'"';
    return response({id:file.id,name:file.name,mimeType:file.mimeType,modifiedTime:new Date().toISOString(),version:2},200,file.etag);
   }
@@ -79,7 +81,7 @@ function driveJsonMock(options={}){
     const patch=JSON.parse(String(opts.body));
     if(patch.trashed===true){file.trashed=true;return response({id:file.id,trashed:true},200,file.etag);}
    }
-   if(uri.includes('alt=media'))return response(JSON.stringify(file.doc),200,file.etag);
+   if(uri.includes('alt=media'))return response(JSON.stringify(file.doc),200,options.missingEtag?.(file)?'':file.etag);
    return response({id:file.id,name:file.name,mimeType:file.mimeType,parents:file.parents,description:file.description||'',trashed:file.trashed===true,version:1},200,file.etag);
   }
   throw Error('Unexpected Drive mock URL '+uri+' '+method);
@@ -1398,7 +1400,7 @@ test('Catalog entry cannot read JSON moved outside the personal Drive folder',as
 
 test('Library write acknowledgement waits for the account-bound transaction and reports failure',async()=>{
  const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
- const start=source.indexOf('function persistSavedIdeas(){'),end=source.indexOf('function removeSavedIdea',start);
+ const start=source.indexOf('function persistSavedIdeas(){'),end=source.indexOf('let libraryDeleteBusy',start);
  let complete,fail,key,record;
  const env={offlineTestMode:false,libraryAccount:'alice@gmail.com',libraryReady:true,state:{savedIdeas:[{ideaId:'one',nested:{value:1}}]},libraryPaintDirty:false,
   ensureConceptBlueprint(){},refreshStorageStatus(){},structuredClone,showToast(){},isOfflineDemo:()=>false,
@@ -1419,4 +1421,55 @@ test('Spreadsheet CSV escapes formula-starting values including minus and preser
  const cell=vm.runInNewContext(source.slice(start,end)+'\nadobeCsvCell',{});
  for(const v of ['=2+2','  +1','-1','\t@test'])assert.ok(cell(v).startsWith("\"'"));
  assert.equal(cell('red, blue'),'"red, blue"');assert.equal(cell('a"b'),'"a""b"');
+});
+
+test('Drive save retries an orphan without creating a duplicate and preserves its assets',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000}),orig=global.fetch;
+ let failCatalog=true;
+ const mock=driveJsonMock({rejectUpdate:file=>failCatalog&&file.name==='RIVIS_CLOUD_CATALOG.json'});
+ global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const save=body=>handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',...body})});
+  const ideaId='orphan_fixture';
+  const first=await save({idea:{ideaId,conceptName:'first'},assets:[{assetId:'fixture_asset',driveFileId:'fixture_drive',assetType:'generated'}]});
+  assert.equal(first.statusCode,502,first.body);assert.equal(mock.files.size,2);
+  failCatalog=false;
+  const retry=await save({idea:{ideaId,conceptName:'retry'}});
+  assert.equal(retry.statusCode,200,retry.body);assert.equal(mock.files.size,2);
+  const doc=mock.files.get(JSON.parse(retry.body).fileId).doc;
+  assert.equal(doc.idea.conceptName,'retry');assert.equal(doc.assets.length,1);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Drive refuses an update without the ETag from the document read and rejects duplicate catalogs',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000}),orig=global.fetch;
+ let omit=false;
+ const mock=driveJsonMock({missingEtag:file=>omit&&file.name.startsWith('RIVIS_IDEA_')});global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const save=name=>handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'etag_fixture',conceptName:name}})});
+  const initial=await save('initial');assert.equal(initial.statusCode,200,initial.body);
+  omit=true;
+  const rejected=await save('rejected');assert.equal(rejected.statusCode,409,rejected.body);
+  assert.equal(mock.files.get(JSON.parse(initial.body).fileId).doc.idea.conceptName,'initial');
+  const catalog=[...mock.files.values()].find(f=>f.name==='RIVIS_CLOUD_CATALOG.json');
+  mock.files.set('duplicate_catalog',{...catalog,id:'duplicate_catalog'});
+  const listed=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}});
+  assert.equal(listed.statusCode,409,listed.body);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Library deletion waits for persistence, restores failed cards and does not restore data into a switched account',async()=>{
+ const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ let settle;const messages=[];
+ const env={offlineTestMode:false,libraryAccount:'alice@gmail.com',libraryReady:true,state:{savedIdeas:[{ideaId:'one'},{ideaId:'two'}]},
+  persistSavedIdeas:()=>new Promise(resolve=>settle=resolve),showToast:(msg,type)=>messages.push([msg,type]),updateBadges(){},renderSavedIdeasGrid(){},refreshStorageStatus(){}};
+ const remove=vm.runInNewContext(source.slice(source.indexOf('let libraryDeleteBusy'),source.indexOf('let clearAllSavedArmed'))+'\nremoveSavedIdea',env);
+ const first=remove('one');assert.equal(messages.length,0);assert.equal(env.state.savedIdeas.length,1);
+ settle(false);assert.equal(await first,false);assert.equal(env.state.savedIdeas.length,2);assert.equal(messages.at(-1)[1],'error');
+ const second=remove('one');settle(true);assert.equal(await second,true);assert.equal(messages.at(-1)[1],'success');
+ const third=remove('two');env.libraryAccount='bob@gmail.com';env.state.savedIdeas=[{ideaId:'bob'}];settle(false);assert.equal(await third,false);assert.equal(env.state.savedIdeas[0].ideaId,'bob');
 });

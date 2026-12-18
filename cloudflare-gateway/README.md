@@ -7,8 +7,8 @@ Cloudflare Pages serves the Gateway, OAuth callback and API. Cloudflare D1 store
 - Use the repository root directory setting `cloudflare-gateway` in Cloudflare Pages.
 - Run `npm run build` and publish `dist`.
 - Bind production D1 `rivis-multi-user` as `RIVIS_DB`. Preview uses separate empty D1 `rivis-users-staging`. Configure distinct preview OAuth and secrets.
-- For a new database, run migrations 0001, 0002 and 0003 in order. For an existing 0001–0002 production database, apply only 0003 after a backup and before deployment.
-- Existing directories retain their users and Drive folder IDs. Migration 0003 creates a session registry and revocation triggers; users must sign in again. Historical invitation records are ignored.
+- For a new database, run migrations 0001, 0002, 0003 and 0004 in order. For an existing 0001–0002 production database, apply 0003 and 0004 after a backup, explicit production approval and before deployment.
+- Existing directories retain their users and Drive folder IDs. Migration 0003 creates a session registry and revocation triggers; users must sign in again. Historical invitation records are ignored. Migration 0004 creates expiring per-folder Cloud Gallery mutation leases; apply to staging before deploying.
 
 Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `RIVIS_SESSION_SECRET` (32 random bytes in Base64) and `RIVIS_ADMIN_EMAIL`. Store credentials as Cloudflare secrets. The production origin is `https://rivis-cloud.pages.dev`. Register the exact OAuth redirect URI `https://rivis-cloud.pages.dev/rivis-cloud/callback`. When setting `RIVIS_BASE_URL`, use the same origin. The Pages build always requires the D1 directory.
 

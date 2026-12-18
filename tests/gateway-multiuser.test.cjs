@@ -20,7 +20,7 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    return {first:()=>stmt.get(),all:()=>({results:stmt.all()}),bind:(...args)=>({first:()=>stmt.get(...args),run:()=>({meta:stmt.run(...args)})})};
   }}};
  db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0003_session_registry.sql'),'utf8'));
- let scope=drive,denyFolder=false;
+ db.exec(require('node:fs').readFileSync(path.resolve(__dirname,'../cloudflare-gateway/migrations/0004_cloud_mutation_locks.sql'),'utf8')); let scope=drive,denyFolder=false;
  const created=[];
  t.mock.method(globalThis,'fetch',async (url,opts)=>{
   const u=new URL(url);
@@ -210,6 +210,16 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   const data=await (await api('cloud-data',bob)).json();
   assert.deepEqual(data.ideas,[],JSON.stringify(data));
   assert.ok(!data.migrationRequired);
+ });
+ await t.test('Cloud Gallery mutations serialize per personal folder and expired leases are reclaimed',async()=>{
+  const insert=db.prepare('INSERT INTO rivis_cloud_locks(folder_id,lease_id,expires_at) VALUES(?,?,?)');
+  insert.run('folder_bob','lease_busy',Date.now()+60000);
+  const blocked=await api('cloud-data',bob,{action:'compact'});
+  assert.equal(blocked.status,409,await blocked.text());
+  assert.equal((await api('cloud-data',alice,{action:'compact'})).status,200);
+  db.prepare('UPDATE rivis_cloud_locks SET expires_at=? WHERE folder_id=?').run(Date.now()-1,'folder_bob');
+  assert.equal((await api('cloud-data',bob,{action:'compact'})).status,200);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM rivis_cloud_locks').get().n,0);
  });
  await t.test('disabled account loses access immediately',async()=>{
   db.exec("UPDATE rivis_users SET status='disabled' WHERE email='alice@gmail.com'");

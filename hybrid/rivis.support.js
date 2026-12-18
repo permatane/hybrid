@@ -1324,18 +1324,37 @@ function persistSavedIdeas(){
  libraryPersistQueue=task.catch(()=>{});
  return task.then(()=>true,error=>{showToast('IndexedDB gagal menyimpan perubahan. Jangan tutup RIVIS sebelum membuat cadangan.','error');return false;});
 }
-function removeSavedIdea(ideaId){state.savedIdeas=state.savedIdeas.filter(i=>i.ideaId!==ideaId);
-persistSavedIdeas();updateBadges();renderSavedIdeasGrid();showToast("Idea removed from Library.","info");}
-let clearAllSavedArmed=false;
+let libraryDeleteBusy=false;
+async function removeSavedIdea(ideaId){return removeLibraryCards(idea=>idea.ideaId===ideaId,'Idea removed from Library.');}
+async function removeLibraryCards(predicate,message){
+ if(libraryDeleteBusy)return false;
+ if(!offlineTestMode&&(!libraryAccount||!libraryReady)){showToast('Library belum siap.','error');return false;}
+ const account=libraryAccount,previous=state.savedIdeas,removed=previous.filter(predicate);
+ if(!removed.length)return false;
+ libraryDeleteBusy=true;
+ const remaining=previous.filter(idea=>!predicate(idea));state.savedIdeas=remaining;
+ try{
+  let saved=false;try{saved=await persistSavedIdeas();}catch(_){}
+  if(libraryAccount!==account)return false;
+  if(!saved){
+   // Retain newly generated cards and restore only cards lost by this operation.
+   const liveIds=new Set(state.savedIdeas.map(idea=>idea.ideaId));
+   state.savedIdeas=[...state.savedIdeas,...removed.filter(idea=>!liveIds.has(idea.ideaId))];
+   updateBadges();renderSavedIdeasGrid();refreshStorageStatus();
+   showToast('Penghapusan gagal disimpan; kartu dikembalikan.','error');return false;
+  }
+  updateBadges();renderSavedIdeasGrid();showToast(message,'success');return true;
+ }finally{libraryDeleteBusy=false;}
+}
+let clearAllSavedArmed=false,clearAllSavedAccount=null;
 let clearAllSavedTimer=null;
-function handleClearAllSavedIdeas(btnEl){if(!state.savedIdeas.length){showToast("Library is already empty.",
-"info");return;}const btn=btnEl||byId('clearAllSavedBtn');if(!clearAllSavedArmed){clearAllSavedArmed=true;if(btn){btn.innerHTML=` Confirm Clear (${state.savedIdeas.length})`;
+async function handleClearAllSavedIdeas(btnEl){if(libraryDeleteBusy)return;if(!state.savedIdeas.length){showToast("Library is already empty.",
+"info");return;}const btn=btnEl||byId('clearAllSavedBtn');if(!clearAllSavedArmed||clearAllSavedAccount!==libraryAccount){clearAllSavedArmed=true;clearAllSavedAccount=libraryAccount;if(btn){btn.innerHTML=` Confirm Clear (${state.savedIdeas.length})`;
 btn.classList.remove('bg-red-950/80','text-red-300');btn.classList.add('bg-red-600','text-white');}showToast(`Click "Confirm Clear" again within 4 seconds to delete all ${state.savedIdeas.length} cards.`,
-"info");clearTimeout(clearAllSavedTimer);clearAllSavedTimer=setTimeout(()=>{clearAllSavedArmed=false;if(btn){btn.innerHTML=` Clear All Cards`;
+"info");clearTimeout(clearAllSavedTimer);clearAllSavedTimer=setTimeout(()=>{clearAllSavedArmed=false;clearAllSavedAccount=null;if(btn){btn.innerHTML=` Clear All Cards`;
 btn.classList.remove('bg-red-600','text-white');btn.classList.add('bg-red-950/80','text-red-300');}},4000);return;}clearTimeout(clearAllSavedTimer);
-clearAllSavedArmed=false;state.savedIdeas=[];persistSavedIdeas();updateBadges();renderSavedIdeasGrid();if(btn){btn.innerHTML=` Clear All Cards`;
-btn.classList.remove('bg-red-600','text-white');btn.classList.add('bg-red-950/80','text-red-300');}showToast("All cards cleared from Library.",
-"success");}
+clearAllSavedArmed=false;clearAllSavedAccount=null;if(btn){btn.innerHTML=` Clear All Cards`;
+btn.classList.remove('bg-red-600','text-white');btn.classList.add('bg-red-950/80','text-red-300');}await removeLibraryCards(()=>true,"All cards cleared from Library.");}
 /* Only a completed click/tap outside closes the five Library info disclosures.
    Do not react to pointerdown, touchstart, scroll, or gestures: users can scroll
    the page on mobile without losing an expanded panel. */

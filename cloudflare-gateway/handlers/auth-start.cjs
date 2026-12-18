@@ -13,5 +13,5 @@ exports.handler=async(event)=>{
     const cookie=h.cookie(h.COOKIE_STATE,state,600);
     if(prepare)return h.json(200,{url:oauth.href,state,proof:h.loginProof(state,Date.now()+600000)},{'Set-Cookie':cookie});
     return h.redirect(oauth.href,[cookie]);
-  }catch(e){return h.json(500,{error:h.normalizeError(e)});}
+  }catch(e){return h.json(500,{error:e?.message?.includes('RIVIS_SESSION_SECRET')?'Gateway session configuration is missing or invalid':e?.message?.includes('GOOGLE_CLIENT')?'Google OAuth client configuration is missing':'Google OAuth initialization failed',code:'oauth_init_failed'});}
 };

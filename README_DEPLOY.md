@@ -2,6 +2,11 @@
 
 See [Cloudflare Gateway deployment](cloudflare-gateway/README.md). The former Netlify picker token endpoint is retired. Historical release instructions remain recoverable from Git history; do not redeploy them.
 
+## Phase One staging candidate 3.4.170 / Gateway 1.6.1
+- Apply additive migration 0004 (per-folder write leases) to staging before deploying the candidate. Production must apply 0003 and 0004 only after backup and explicit approval; do not apply to production during staging.
+- Drive writes require the ETag of the document originally read; duplicates or missing ETags fail closed. Retrying a failed catalog save can recover an orphaned idea document. These are not multi-file transactions; real Google Drive ETag handling needs staging acceptance.
+- Library removal acknowledges IndexedDB persistence and restores cards on failed writes. Preview OAuth configuration is reported separately from D1 configuration.
+
 ## Remediation release 3.4.169 / Gateway 1.6.0
 - Preview: separate database `rivis-users-staging`; production remains `rivis-multi-user`.
 - Run all migrations in order on **new staging**. Production already has 0001–0002; apply only 0003 after backup and explicit owner approval BEFORE merging. Existing sessions lacking registry IDs require fresh Google OAuth. No old Library or Drive data is deleted.
