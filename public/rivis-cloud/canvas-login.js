@@ -3,7 +3,7 @@
  const $=id=>document.getElementById(id),params=new URL(location.href).searchParams;
  const marker='rivis.oauth.canvasLogin',channel=params.get('channel')||'';
  const show=message=>{$('message').textContent=message;};
- const fail=err=>{show(String(err.message||err)+' · Tutup jendela ini dan coba Login kembali.');$('approve').hidden=true;};
+ const fail=err=>{show(String(err.message||err)+' · Tutup jendela ini dan coba Login kembali.');$('approve').hidden=true;$('switchAccount').hidden=true;};
  async function api(path,body){
   const r=await fetch('/api/'+path,{method:body?'POST':'GET',credentials:'same-origin',cache:'no-store',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
   const data=await r.json();if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data;
@@ -12,13 +12,25 @@
    $('heading').textContent='Konfirmasi akun';
    $('account').textContent=email;
    show('Izinkan Canvas yang baru Anda buka ('+(flow.origin==='null'?'sandbox Canvas':flow.origin)+') untuk mengakses Library akun ini. Lanjutkan hanya bila Anda memulai login sendiri.');
-   $('approve').hidden=false;
+   $('approve').hidden=false;$('switchAccount').hidden=false;
+   $('switchAccount').onclick=async()=>{
+    $('switchAccount').disabled=true;$('approve').disabled=true;
+    try{
+     // End the persistent gateway session so Google shows its account picker
+     // instead of silently reusing the previous account.
+     await api('logout',{});
+     const {url,state,proof}=await api('auth-start',{});
+     if(new URL(url).origin!=='https://accounts.google.com')throw Error('Alamat Google tidak valid');
+     sessionStorage.setItem('rivis.oauth.pending',JSON.stringify({state,proof}));
+     location.assign(url);
+    }catch(e){fail(e);}
+   };
    $('approve').onclick=async()=>{
     $('approve').disabled=true;
     try{
      await api('canvas-auth',{action:'finish',id:flow.id,finish:flow.finish,email});
      sessionStorage.removeItem(marker);sessionStorage.removeItem('rivis.oauth.pending');
-     $('approve').hidden=true;$('heading').textContent='Login berhasil';show('Kembali ke RIVIS Canvas. Jendela ini boleh ditutup.');window.close();
+     $('approve').hidden=true;$('switchAccount').hidden=true;$('heading').textContent='Login berhasil';show('Kembali ke RIVIS Canvas. Jendela ini boleh ditutup.');window.close();
     }catch(e){fail(e);}
    };
  };
