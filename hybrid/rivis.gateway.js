@@ -534,6 +534,10 @@ function createRivisGateway(options={}) {
           }
           if(result?.pending===true)throw new Error('Penghapusan masih sebagian. Klik Hapus lagi untuk melanjutkan.');
         }
+      } else if (d.command === 'restore') {
+        result=await cloudMutation({action:'restore',ideaIds:(d.payload?.ideaIds||[]).map(String)},45000);
+      } else if (d.command === 'gc') {
+        result=await cloudMutation({action:'gc'},120000);
       } else throw new Error('Perintah Cloud Gallery tidak dikenal.');
       if(result?.timing)console.info('[RIVIS timing]',d.command,result.timing);
       reply(true, result, null);

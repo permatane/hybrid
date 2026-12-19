@@ -172,6 +172,31 @@ test('Cloud data saves an idea and catalog as separate Drive JSON files, then li
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
 
+test('Soft delete hides the card, restore undoes it, and GC permanently cleans up',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=async body=>{const r=await handler({httpMethod:'POST',headers,body:JSON.stringify(body)});assert.equal(r.statusCode,200,r.body);return JSON.parse(r.body);};
+  mock.files.set('drive_soft_123',{id:'drive_soft_123',name:'soft.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_soft123 · generated'});
+  await post({action:'save',idea:{ideaId:'idea_soft123',conceptName:'Soft Fixture'},assets:[{assetId:'asset_soft',ideaId:'idea_soft123',driveFileId:'drive_soft_123',assetType:'generated'}]});
+  const soft=await post({action:'delete',ideaId:'idea_soft123'});
+  assert.equal(soft.softDeleted,true);assert.equal(soft.permanent,false);
+  assert.notEqual(mock.files.get('drive_soft_123')?.trashed,true,'image untouched during undo window');
+  let listed=JSON.parse((await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}})).body);
+  assert.deepEqual(listed.ideas,[],'tombstone hidden from gallery');
+  const restored=await post({action:'restore',ideaIds:['idea_soft123']});
+  assert.deepEqual(restored.restoredIds,['idea_soft123']);
+  listed=JSON.parse((await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}})).body);
+  assert.equal(listed.ideas.length,1,'undo restores the card');
+  await post({action:'delete',ideaId:'idea_soft123'});
+  const gc=await post({action:'gc',force:true});
+  assert.deepEqual(gc.gcDeletedIds,['idea_soft123']);
+  assert.equal(mock.files.get('drive_soft_123')?.trashed,true,'GC moves image to Trash');
+  assert.equal([...mock.files.values()].some(x=>x.name==='RIVIS_IDEA_idea_soft123.json'),false,'GC removes card JSON');
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
 test('Cloud data migrates legacy Sheets records into per-idea JSON documents in resumable batches',async()=>{
  setEnv();const legacyIdea=Array(expectedHeaders.IDEAS.length).fill('');
  legacyIdea[0]='idea_legacy123';legacyIdea[1]='RV-LEGACY';legacyIdea[2]='Legacy Cloud Idea';legacyIdea[13]='Saved';legacyIdea[14]='2026-11-19T00:00:00.000Z';legacyIdea[15]='2026-11-19T00:00:00.000Z';legacyIdea[20]=JSON.stringify({ideaId:'idea_legacy123',conceptName:'Legacy Cloud Idea',simplePrompt:'legacy prompt'});
@@ -192,7 +217,7 @@ test('Cloud data delete trashes the image but permanently removes its JSON and c
   const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   mock.files.set('drive_asset_123',{id:'drive_asset_123',name:'asset_keep_original.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_delete123 · generated'});
   await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'idea_delete123',conceptName:'Delete Fixture'},assets:[{assetId:'asset_keep',ideaId:'idea_delete123',driveFileId:'drive_asset_123',assetType:'generated'}]})});
-  const deleted=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId:'idea_delete123'})});assert.equal(deleted.statusCode,200,deleted.body);
+  const deleted=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',permanent:true,ideaId:'idea_delete123'})});assert.equal(deleted.statusCode,200,deleted.body);
   assert.equal(JSON.parse(deleted.body).permanent,true);
    assert.equal(JSON.parse(deleted.body).assetDisposition,'trash');
    assert.equal(JSON.parse(deleted.body).trashedDriveFiles,1);
@@ -640,7 +665,7 @@ test('Cloud Gallery removes its JSON but moves original Drive image to Trash',as
   const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   mock.files.set('driveFile123',{id:'driveFile123',name:'as_demo_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_delete_test · generated'});
   await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'idea_delete_test',conceptName:'Delete Fixture'},assets:[{assetId:'as_demo',ideaId:'idea_delete_test',driveFileId:'driveFile123',assetType:'generated'}]})});
-  const deleting=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId:'idea_delete_test'})});
+  const deleting=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',permanent:true,ideaId:'idea_delete_test'})});
   assert.equal(deleting.statusCode,200,deleting.body);assert.equal(JSON.parse(deleting.body).permanent,true);
   const listed=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}});
   assert.deepEqual(JSON.parse(listed.body).ideas,[]);
@@ -790,7 +815,7 @@ test('Gallery removal: Series images and SVG reference moved concurrently to Dri
   const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId,productionType:'series',seriesScenes:[{sceneId:'scene_0'},{sceneId:'scene_1'},{sceneId:'scene_2'}]},assets})});
   assert.equal(saved.statusCode,200,saved.body);
-  const result=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId})});
+  const result=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',permanent:true,ideaId})});
   assert.equal(result.statusCode,200,result.body);
   const data=JSON.parse(result.body);
   assert.equal(data.trashedDriveFiles,4,'Four image/reference files are moved to Trash');
@@ -812,7 +837,7 @@ test('Permanent delete protects an asset shared by another Gallery card',async()
    const res=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId},assets:[{assetId,assetType:'generated',driveFileId:id,ideaId}]})});
    assert.equal(res.statusCode,200,res.body);
   }
-  const del=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId:'idea_share_a'})});
+  const del=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',permanent:true,ideaId:'idea_share_a'})});
   assert.equal(del.statusCode,200,del.body);
   assert.equal(JSON.parse(del.body).skippedSharedAssets,1);
   assert.equal(mock.files.has(id),true,'Referenced file must remain for the other card');
@@ -830,7 +855,7 @@ test('Permanent delete never removes a Drive asset outside the configured folder
   mock.files.set(id,{id,name:'personal_photo.png',mimeType:'image/png',parents:['private_folder'],description:'Personal photo'});
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId},assets:[{assetId:'external_asset',assetType:'generated',driveFileId:id,ideaId}]})});
   assert.equal(saved.statusCode,200,saved.body);
-  const deleted=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId})});
+  const deleted=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',permanent:true,ideaId})});
   assert.equal(deleted.statusCode,200,deleted.body);
   assert.equal(JSON.parse(deleted.body).skippedUnverifiedAssets,1);
   assert.equal(mock.files.has(id),true,'Unrelated files must not be deleted');
@@ -852,12 +877,12 @@ test('Permanent delete retains its JSON and catalog entry after Drive delete fai
   const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId},assets:[{assetId:'retry_asset',assetType:'generated',driveFileId:id,ideaId}]})});
   assert.equal(saved.statusCode,200,saved.body);
-  const first=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId})});
+  const first=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',permanent:true,ideaId})});
   assert.equal(first.statusCode,502,first.body);
   assert.equal(mock.files.has(id),true);
   assert.ok([...mock.files.values()].some(x=>x.name==='RIVIS_IDEA_'+ideaId+'.json'));
   failure=false;
-  const second=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId})});
+  const second=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',permanent:true,ideaId})});
   assert.equal(second.statusCode,200,second.body);
   assert.equal(JSON.parse(second.body).permanent,true);
   assert.equal(mock.files.get(id)?.trashed,true);
@@ -875,7 +900,7 @@ test('Google Drive Trash cleanup is safe to retry when an image is already trash
   const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
   const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId},assets:[{assetId:'asset_trash',ideaId,assetType:'generated',driveFileId:fileId}]})});
   assert.equal(saved.statusCode,200,saved.body);
-  const response=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',ideaId})});
+  const response=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'delete',permanent:true,ideaId})});
   assert.equal(response.statusCode,200,response.body);
   const result=JSON.parse(response.body);
   assert.equal(result.assetDisposition,'trash');
@@ -908,9 +933,9 @@ test('Permanent Gallery deletion avoids redundant gateway state check and requir
  assert.match(gateway,/if\(result\?\.pending!==true\)break/);
  assert.match(gateway,/delete-.*result\.phase/);
  assert.match(gateway,/d\.command==='delete'\?'Menghapus file Google Drive/);
- assert.match(support,/result\?\.permanent!==true/);
+ assert.match(support,/result\?\.softDeleted===true/);
  assert.match(support,/Klik Yakin\? untuk memindahkan gambar ke Trash dan menghapus data kartu/);
- assert.match(support,/result\?\.assetDisposition!=='trash'/);
+ assert.match(support,/trash-pending|softDeleted/);
  assert.match(support,/skippedSharedAssets/);
 });
 
@@ -1588,7 +1613,7 @@ test('Large Cloud Gallery deletion uses the catalog asset index instead of scann
    measuring=true;let result,steps=0,scan=0;
    do{
     requests=0;
-    const r=await post({action:'delete',ideaId:id,batchId});max=Math.max(max,requests);
+    const r=await post({action:'delete',permanent:true,ideaId:id,batchId});max=Math.max(max,requests);
     assert.equal(r.statusCode,200,r.body);
     result=JSON.parse(r.body);steps++;assert.ok(steps<30);
     if(result.pending&&result.phase==='scan')scan++;
@@ -1623,7 +1648,7 @@ test('Deletion plan is invalidated by another catalog mutation before any destru
   // Simulate a legacy catalog written before the assetRefs index existed.
   const catalogFile=[...mock.files.values()].find(x=>x.name==='RIVIS_CLOUD_CATALOG.json');
   for(const entry of catalogFile.doc.ideas)delete entry.assetRefs;
-  const batchId='invalidate_batch_123456',request={action:'delete',ideaId,batchId};
+  const batchId='invalidate_batch_123456',request={action:'delete',permanent:true,ideaId,batchId};
   const initial=JSON.parse((await post(request)).body);assert.equal(initial.pending,true);assert.equal(initial.phase,'scan');
   assert.notEqual(mock.files.get(fileId).trashed,true);
   await post({action:'save',idea:{ideaId:'invalidate_other_0'},assets:[{...asset,ideaId:'invalidate_other_0'}]});
@@ -1678,7 +1703,7 @@ test('deleteMany removes several cards in one pass and protects assets shared wi
   await post({action:'save',idea:{ideaId:'idea_many_a'},assets:[{assetId:'asset_a',ideaId:'idea_many_a',assetType:'generated',driveFileId:files.a},{assetId:'asset_shared',ideaId:'idea_many_a',assetType:'generated',driveFileId:files.shared}]});
   await post({action:'save',idea:{ideaId:'idea_many_b'},assets:[{assetId:'asset_b',ideaId:'idea_many_b',assetType:'generated',driveFileId:files.b}]});
   await post({action:'save',idea:{ideaId:'idea_many_keep'},assets:[{assetId:'asset_keep',ideaId:'idea_many_keep',assetType:'generated',driveFileId:files.keep},{assetId:'asset_shared',ideaId:'idea_many_keep',assetType:'generated',driveFileId:files.shared}]});
-  const res=await post({action:'deleteMany',ideaIds:['idea_many_a','idea_many_b','idea_many_missing']});
+  const res=await post({action:'deleteMany',permanent:true,ideaIds:['idea_many_a','idea_many_b','idea_many_missing']});
   assert.equal(res.statusCode,200,res.body);
   const data=JSON.parse(res.body);
   assert.equal(data.permanent,true);assert.equal(data.assetDisposition,'trash');
@@ -1693,7 +1718,7 @@ test('deleteMany removes several cards in one pass and protects assets shared wi
   const listed=JSON.parse((await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}})).body);
   assert.deepEqual(listed.ideas.map(x=>x.ideaId),['idea_many_keep']);
   // Idempotent retry: already-deleted IDs come back as missing, not errors.
-  const retry=JSON.parse((await post({action:'deleteMany',ideaIds:['idea_many_a']})).body);
+  const retry=JSON.parse((await post({action:'deleteMany',permanent:true,ideaIds:['idea_many_a']})).body);
   assert.deepEqual(retry.missingIds,['idea_many_a']);assert.deepEqual(retry.deletedIds,[]);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
@@ -1711,7 +1736,7 @@ test('Legacy catalog without assetRefs is backfilled during delete so the next d
   const catalog=[...mock.files.values()].find(x=>x.name==='RIVIS_CLOUD_CATALOG.json');
   for(const entry of catalog.doc.ideas)delete entry.assetRefs;
   let result,steps=0;
-  do{const r=await post({action:'delete',ideaId:'idea_legacy_a'});assert.equal(r.statusCode,200,r.body);result=JSON.parse(r.body);assert.ok(++steps<10);}while(result.pending);
+  do{const r=await post({action:'delete',permanent:true,ideaId:'idea_legacy_a'});assert.equal(r.statusCode,200,r.body);result=JSON.parse(r.body);assert.ok(++steps<10);}while(result.pending);
   assert.equal(result.skippedSharedAssets,1);
   assert.notEqual(mock.files.get('legacy_file_1').trashed,true);
   const remaining=catalog.doc.ideas.find(x=>x.ideaId==='idea_legacy_b');
@@ -1737,7 +1762,7 @@ test('deleteMany backfills legacy catalog in its own request within the subreque
   for(const entry of catalog.doc.ideas)delete entry.assetRefs;
   let result,steps=0;
   measuring=true;
-  do{requests=0;const r=await post({action:'deleteMany',ideaIds:['idea_bulk_target']});max=Math.max(max,requests);assert.equal(r.statusCode,200,r.body);result=JSON.parse(r.body);assert.ok(++steps<10);}while(result.pending);
+  do{requests=0;const r=await post({action:'deleteMany',permanent:true,ideaIds:['idea_bulk_target']});max=Math.max(max,requests);assert.equal(r.statusCode,200,r.body);result=JSON.parse(r.body);assert.ok(++steps<10);}while(result.pending);
   measuring=false;
   assert.ok(steps>=2,'Legacy backfill and deletion run in separate requests');
   assert.ok(max<=45,'Every request stays within the simulated subrequest budget, saw '+max);

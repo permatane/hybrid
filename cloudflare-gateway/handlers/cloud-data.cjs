@@ -604,6 +604,42 @@ async function trashVerifiedAssets(ctx,targets,ownerIdeaIds){
  for(const result of results)if(Object.hasOwn(counts,result.kind))counts[result.kind]++;
  return counts;
 }
+const SOFT_DELETE_GRACE_MS=15000;
+async function softDeleteIdeas(ctx,ideaIds){
+ const catalog=await getCatalog(ctx);
+ if(!catalog)return ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID())?{migrationRequired:true}:null;
+ if(catalog.document.migration?.status==='pending')return {migrationRequired:true};
+ const entries=catalog.document.ideas||[],idSet=new Set(ideaIds),deletedIds=[],missingIds=[];
+ for(const ideaId of ideaIds){
+  const entry=entries.find(x=>String(x.ideaId)===ideaId);
+  if(!entry){missingIds.push(ideaId);continue;}
+  if(String(entry.status||'').toLowerCase()!=='deleted'){entry.status='deleted';entry.deletedAt=new Date().toISOString();}
+  deletedIds.push(ideaId);
+ }
+ if(deletedIds.length)await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
+ return {status:'SoftDeleted',softDeleted:true,permanent:false,assetDisposition:'trash-pending',deletedIds,missingIds,failures:[],trashedDriveFiles:0,undoWindowMs:SOFT_DELETE_GRACE_MS};
+}
+async function restoreIdeas(ctx,ideaIds){
+ const catalog=await getCatalog(ctx);
+ if(!catalog)return null;
+ const entries=catalog.document.ideas||[],restoredIds=[],missingIds=[];
+ for(const ideaId of ideaIds){
+  const entry=entries.find(x=>String(x.ideaId)===ideaId);
+  if(!entry||String(entry.status||'').toLowerCase()!=='deleted'){missingIds.push(ideaId);continue;}
+  entry.status='Saved';delete entry.deletedAt;restoredIds.push(ideaId);
+ }
+ if(restoredIds.length)await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
+ return {status:'Restored',restoredIds,missingIds};
+}
+async function gcDeletedIdeas(ctx,force=false){
+ const catalog=await getCatalog(ctx);
+ if(!catalog)return {gcDeletedIds:[],gcPending:0};
+ const nowMs=Date.now(),tombstones=(catalog.document.ideas||[]).filter(x=>String(x.status||'').toLowerCase()==='deleted');
+ const ready=tombstones.filter(x=>force||nowMs-Date.parse(x.deletedAt||0)>=SOFT_DELETE_GRACE_MS).map(x=>String(x.ideaId));
+ if(!ready.length)return {gcDeletedIds:[],gcPending:tombstones.length};
+ const result=await deleteIdeasPermanently(ctx,ready.slice(0,20));
+ return {gcDeletedIds:result?.deletedIds||[],gcPending:tombstones.length-(result?.deletedIds?.length||0),gcResult:result};
+}
 async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
  ctx.deleteBatch=true;ctx.deleteFetches=0;ctx.deleteFetchLimit=64;
  // Do not compact or initialize the catalog during destructive work.
@@ -708,7 +744,7 @@ async function deleteIdeasPermanently(ctx,ideaIds){
  const entries=catalog.document.ideas||[],idSet=new Set(ideaIds);
  const targets=entries.filter(x=>idSet.has(String(x.ideaId)));
  const missingIds=ideaIds.filter(id=>!targets.some(x=>String(x.ideaId)===id));
- const remaining=entries.filter(x=>!idSet.has(String(x.ideaId)));
+ const remaining=entries.filter(x=>!idSet.has(String(x.ideaId))&&String(x.status||'').toLowerCase()!=='deleted');
  let dirty=false;
  const unindexed=targets.length?remaining.filter(x=>entryAssetRefs(x)===null):[];
  if(unindexed.length){
@@ -869,19 +905,21 @@ exports.handler=async(event)=>{
     }
    }
   }
-  if(body.action==='deleteMany'){
+  if(body.action==='deleteMany'||body.action==='restore'){
    const ideaIds=[...new Set((Array.isArray(body.ideaIds)?body.ideaIds:[]).map(x=>text(x,128)))];
    if(!ideaIds.length||ideaIds.length>20||ideaIds.some(x=>!/^[A-Za-z0-9_-]{1,128}$/.test(x)))return h.json(400,{error:'Invalid ideaIds'},headers);
-   const result=await deleteIdeasPermanently(ctx,ideaIds);
+   const result=body.action==='restore'?await restoreIdeas(ctx,ideaIds):body.permanent===true?await deleteIdeasPermanently(ctx,ideaIds):await softDeleteIdeas(ctx,ideaIds);
    if(!result)return h.json(404,{error:'Idea not found'},headers);if(result.migrationRequired)return h.json(409,{error:'Legacy migration is required before changing these items.',migrationRequired:true},headers);
    return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',...result},headers);
   }
   if(body.action==='delete'||body.action==='archive'){
    const ideaId=text(body.ideaId,128);if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))return h.json(400,{error:'Invalid ideaId'},headers);
-   const result=body.action==='delete'?await deleteIdeaPermanently(ctx,ideaId,body.batchId):await updateIdeaStatus(ctx,ideaId,'Archived');
+   const soft=body.action==='delete'&&body.permanent!==true?await softDeleteIdeas(ctx,[ideaId]):null;
+   const result=body.action==='delete'?(body.permanent===true?await deleteIdeaPermanently(ctx,ideaId,body.batchId):soft?{...soft,ideaId}:null):await updateIdeaStatus(ctx,ideaId,'Archived');
    if(!result)return h.json(404,{error:'Idea not found'},headers);if(result.migrationRequired)return h.json(409,{error:'Legacy migration is required before changing this item.',migrationRequired:true},headers);
    return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',...result},headers);
   }
+  if(body.action==='gc'){const result=await gcDeletedIdeas(ctx,body.force===true);return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',...result},headers);}
   return h.json(400,{error:'Unknown action'},headers);
  }catch(error){
   const timeout=error?.name==='AbortError'||error?.name==='TimeoutError'||error?.message==='Drive JSON read timed out',message=String(error?.message||''),conflict=message.includes('DRIVE_JSON_CONFLICT')||message.includes('DRIVE_JSON_QUEUE_WAIT:');
