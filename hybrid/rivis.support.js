@@ -374,7 +374,7 @@ function showToast(msg,type='info',actionLabel='',onAction=null){const container
 if(!container)return;const toast=document.createElement('div');const colors={success:'bg-emerald-950 border-emerald-600 text-emerald-200',
 error:'bg-red-950 border-red-600 text-red-200',info:'bg-blue-950 border-blue-600 text-blue-200'};toast.className=`px-4 py-3 rounded-lg shadow-2xl border text-xs font-bold flex items-center gap-2 animate-fadeIn ${colors[type]||colors.info}`;
 toast.innerHTML=`<span></span>`;toast.querySelector('span').textContent=String(msg);
-if(actionLabel&&typeof onAction==='function'){const btn=document.createElement('button');btn.type='button';btn.textContent=actionLabel;btn.className='underline font-black';btn.onclick=()=>{toast.remove();onAction();};toast.appendChild(btn);}
+if(actionLabel&&typeof onAction==='function'){toast.style.pointerEvents='auto';const btn=document.createElement('button');btn.type='button';btn.textContent=actionLabel;btn.className='underline font-black';btn.style.pointerEvents='auto';btn.style.cursor='pointer';btn.style.position='relative';btn.style.zIndex='2';btn.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();toast.remove();onAction();});toast.appendChild(btn);}
 container.appendChild(toast);setTimeout(()=>{toast.remove();},actionLabel?16000:3500);}
 async function safeCopyToClipboard(text){if(!text)return false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);
 return true;}}catch(e){}try{const textArea=document.createElement("textarea");textArea.value=text;textArea.style.position="fixed";
