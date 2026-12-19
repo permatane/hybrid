@@ -1561,7 +1561,7 @@ test('Verified admin Gateway stays open; ordinary users advance once and reopene
  }
 });
 
-test('Large Cloud Gallery deletion scans and trashes in bounded resumable requests; bulk reuses a signed scan',async()=>{
+test('Large Cloud Gallery deletion uses the catalog asset index instead of scanning every card',async()=>{
  setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
  const session=h.seal({access_token:'test-token',refresh_token:'refresh-token',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock({
   missingEtag:f=>measuring&&f.name==='RIVIS_IDEA_large_target.json',
@@ -1570,7 +1570,7 @@ test('Large Cloud Gallery deletion scans and trashes in bounded resumable reques
  let reads=0;
  let requests=0,measuring=false,max=0;
  global.fetch=async(url,opts={})=>{
-  if(measuring&&++requests>26)throw Error('Simulated subrequest limit');
+  if(measuring&&++requests>45)throw Error('Simulated subrequest limit');
   return mock.fetch(url,opts);
  };
  try{
@@ -1597,14 +1597,16 @@ test('Large Cloud Gallery deletion scans and trashes in bounded resumable reques
    measuring=false;return {result,steps,scan};
   };
   const first=await run(ideaId);
-  assert.ok(reads>=3);assert.ok(first.scan>=6);assert.ok(first.steps>=8);
+  assert.equal(first.steps,1,'Catalog assetRefs must make delete a single request');
+  assert.equal(first.scan,0,'No per-card scan phase with a complete asset index');
+  assert.equal(first.result.fastPath,true);
   assert.equal(first.result.permanent,true);assert.equal(first.result.trashedDriveFiles,11);
   assert.equal(first.result.skippedSharedAssets,1);
   assert.notEqual(mock.files.get(assetIds[0]).trashed,true,'Even a non-cover inactive shared reference must stay');
   for(const fileId of assetIds.slice(1))assert.equal(mock.files.get(fileId).trashed,true);
   const second=await run('other_card_0');
   assert.equal(second.steps,1,'Same bulk job must reuse the verified index after catalog removal');
-  assert.equal(second.result.permanent,true);assert.ok(max<=26);
+  assert.equal(second.result.permanent,true);assert.ok(max<=45);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
 
@@ -1617,7 +1619,10 @@ test('Deletion plan is invalidated by another catalog mutation before any destru
   const ideaId='invalidate_target',fileId='shared_later_123',asset={ideaId,assetId:'asset_later',driveFileId:fileId,assetType:'generated'};
   mock.files.set(fileId,{id:fileId,name:'asset_later_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea '+ideaId+' · generated'});
   await post({action:'save',idea:{ideaId},assets:[asset]});
-  for(let i=0;i<9;i++)await post({action:'save',idea:{ideaId:'invalidate_other_'+i}});
+  for(let i=0;i<20;i++)await post({action:'save',idea:{ideaId:'invalidate_other_'+i}});
+  // Simulate a legacy catalog written before the assetRefs index existed.
+  const catalogFile=[...mock.files.values()].find(x=>x.name==='RIVIS_CLOUD_CATALOG.json');
+  for(const entry of catalogFile.doc.ideas)delete entry.assetRefs;
   const batchId='invalidate_batch_123456',request={action:'delete',ideaId,batchId};
   const initial=JSON.parse((await post(request)).body);assert.equal(initial.pending,true);assert.equal(initial.phase,'scan');
   assert.notEqual(mock.files.get(fileId).trashed,true);
@@ -1635,14 +1640,111 @@ test('Bulk Gallery deletion confirms selection, includes off-page IDs, preserves
   gatewayVerified:true,cloudGalleryItems:[{ideaId:'visible'}],cloudGalleryPage:1,cloudGalleryTotal:4,cloudGallerySelectedIds:new Set(['visible','offpage','failed']),
   cloudGalleryNavigationId:0,cloudGalleryMutationRevision:0,cloudGalleryPrefetchTimer:null,cloudGalleryPageRequests:new Map(),cloudGalleryPageCache:new Map(),
   CLOUD_GALLERY_CACHE_KEY:'cache',CLOUD_GALLERY_PAGE_SIZE:20,clearTimeout(){},setTimeout(){},localStorage:{removeItem(){}},showToast:(...a)=>messages.push(a),cloudSyncStatus(){},updateCloudGallerySelectionUI(){},renderCloudGallery(){},refreshCloudGallery:async()=>{},
-  sendCloudCommand:async(action,body)=>{assert.equal(action,'delete');calls.push(body);if(body.ideaId==='failed')throw Error('fixture failed');return {ok:true,permanent:true,assetDisposition:'trash',trashedDriveFiles:1};}
+  sendCloudCommand:async(action,body)=>{assert.equal(action,'deleteMany');calls.push(body);return {ok:true,permanent:true,assetDisposition:'trash',deletedIds:['visible','offpage'],missingIds:[],failures:[{ideaId:'failed',error:'fixture failed'}],trashedDriveFiles:2};}
  };
  const del=vm.runInNewContext(source.slice(start,end)+'\ndeleteSelectedCloudGalleryIdeas',ctx);
  const button={dataset:{},isConnected:true,setAttribute(){},removeAttribute(){}};
  await del(button);assert.equal(calls.length,0);assert.match(button.textContent,/Yakin hapus 3/);
  const result=await del(button);
- assert.equal(result.succeeded,2);assert.equal(result.failed,1);assert.equal(calls.length,3);
- assert.equal(new Set(calls.map(c=>c.batchId)).size,1);assert.ok(calls.some(c=>c.ideaId==='offpage'));
- assert.deepEqual([...ctx.cloudGallerySelectedIds],['failed']);assert.equal(ctx.cloudGalleryTotal,2);
+ assert.equal(result.succeeded,2);assert.equal(result.failed,1);assert.equal(calls.length,1,'Bulk delete is one deleteMany pass');
+ assert.ok(calls[0].ideaIds.includes('offpage'),'Off-page selections are included');
+ assert.deepEqual([...ctx.cloudGallerySelectedIds],['failed']);
  assert.equal(button.textContent,'Hapus Pilihan');
+});
+
+test('Catalog summary carries a complete assetRefs index for fast shared-asset checks',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const assets=[1,2,3].map(i=>({assetId:'asset_ref_'+i,ideaId:'idea_refs_123',assetType:'generated',driveFileId:'ref_file_'+i}));
+  const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'idea_refs_123'},assets})});
+  assert.equal(saved.statusCode,200,saved.body);
+  const catalog=[...mock.files.values()].find(x=>x.name==='RIVIS_CLOUD_CATALOG.json');
+  assert.deepEqual(catalog.doc.ideas[0].assetRefs,['ref_file_1','ref_file_2','ref_file_3']);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('deleteMany removes several cards in one pass and protects assets shared with remaining cards',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=body=>handler({httpMethod:'POST',headers,body:JSON.stringify(body)});
+  const files={a:'many_file_a1',b:'many_file_b1',shared:'many_file_shared',keep:'many_file_keep'};
+  for(const [key,id] of Object.entries(files))mock.files.set(id,{id,name:'asset_'+key+'_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_many_'+key+' · generated'});
+  await post({action:'save',idea:{ideaId:'idea_many_a'},assets:[{assetId:'asset_a',ideaId:'idea_many_a',assetType:'generated',driveFileId:files.a},{assetId:'asset_shared',ideaId:'idea_many_a',assetType:'generated',driveFileId:files.shared}]});
+  await post({action:'save',idea:{ideaId:'idea_many_b'},assets:[{assetId:'asset_b',ideaId:'idea_many_b',assetType:'generated',driveFileId:files.b}]});
+  await post({action:'save',idea:{ideaId:'idea_many_keep'},assets:[{assetId:'asset_keep',ideaId:'idea_many_keep',assetType:'generated',driveFileId:files.keep},{assetId:'asset_shared',ideaId:'idea_many_keep',assetType:'generated',driveFileId:files.shared}]});
+  const res=await post({action:'deleteMany',ideaIds:['idea_many_a','idea_many_b','idea_many_missing']});
+  assert.equal(res.statusCode,200,res.body);
+  const data=JSON.parse(res.body);
+  assert.equal(data.permanent,true);assert.equal(data.assetDisposition,'trash');
+  assert.deepEqual(data.deletedIds.sort(),['idea_many_a','idea_many_b']);
+  assert.deepEqual(data.missingIds,['idea_many_missing']);
+  assert.equal(data.trashedDriveFiles,2);
+  assert.equal(data.skippedSharedAssets,1);
+  assert.equal(mock.files.get(files.a).trashed,true);
+  assert.equal(mock.files.get(files.b).trashed,true);
+  assert.notEqual(mock.files.get(files.shared).trashed,true,'Asset shared with a remaining card stays');
+  assert.notEqual(mock.files.get(files.keep).trashed,true);
+  const listed=JSON.parse((await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}})).body);
+  assert.deepEqual(listed.ideas.map(x=>x.ideaId),['idea_many_keep']);
+  // Idempotent retry: already-deleted IDs come back as missing, not errors.
+  const retry=JSON.parse((await post({action:'deleteMany',ideaIds:['idea_many_a']})).body);
+  assert.deepEqual(retry.missingIds,['idea_many_a']);assert.deepEqual(retry.deletedIds,[]);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Legacy catalog without assetRefs is backfilled during delete so the next delete is fast',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=body=>handler({httpMethod:'POST',headers,body:JSON.stringify(body)});
+  mock.files.set('legacy_file_1',{id:'legacy_file_1',name:'asset_legacy_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_legacy_a · generated'});
+  await post({action:'save',idea:{ideaId:'idea_legacy_a'},assets:[{assetId:'asset_legacy',ideaId:'idea_legacy_a',assetType:'generated',driveFileId:'legacy_file_1'}]});
+  await post({action:'save',idea:{ideaId:'idea_legacy_b'},assets:[{assetId:'asset_legacy',ideaId:'idea_legacy_b',assetType:'generated',driveFileId:'legacy_file_1'}]});
+  const catalog=[...mock.files.values()].find(x=>x.name==='RIVIS_CLOUD_CATALOG.json');
+  for(const entry of catalog.doc.ideas)delete entry.assetRefs;
+  let result,steps=0;
+  do{const r=await post({action:'delete',ideaId:'idea_legacy_a'});assert.equal(r.statusCode,200,r.body);result=JSON.parse(r.body);assert.ok(++steps<10);}while(result.pending);
+  assert.equal(result.skippedSharedAssets,1);
+  assert.notEqual(mock.files.get('legacy_file_1').trashed,true);
+  const remaining=catalog.doc.ideas.find(x=>x.ideaId==='idea_legacy_b');
+  assert.deepEqual(remaining.assetRefs,['legacy_file_1'],'Scan backfills the catalog asset index');
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('deleteMany backfills legacy catalog in its own request within the subrequest budget',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch,mock=driveJsonMock();
+ let requests=0,measuring=false,max=0;
+ global.fetch=async(url,opts={})=>{if(measuring&&++requests>45)throw Error('Simulated subrequest limit');return mock.fetch(url,opts);};
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=body=>handler({httpMethod:'POST',headers,body:JSON.stringify(body)});
+  const assetIds=Array.from({length:12},(_,i)=>'bulk_asset_'+String(i).padStart(3,'0'));
+  const assets=assetIds.map((driveFileId,i)=>({assetId:'as_bulk_'+i,ideaId:'idea_bulk_target',driveFileId,assetType:'generated'}));
+  for(const asset of assets)mock.files.set(asset.driveFileId,{id:asset.driveFileId,name:asset.assetId+'_photo.png',mimeType:'image/png',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_bulk_target · generated'});
+  assert.equal((await post({action:'save',idea:{ideaId:'idea_bulk_target'},assets})).statusCode,200);
+  for(let i=0;i<12;i++)assert.equal((await post({action:'save',idea:{ideaId:'idea_bulk_keep_'+i}})).statusCode,200);
+  const catalog=[...mock.files.values()].find(x=>x.name==='RIVIS_CLOUD_CATALOG.json');
+  for(const entry of catalog.doc.ideas)delete entry.assetRefs;
+  let result,steps=0;
+  measuring=true;
+  do{requests=0;const r=await post({action:'deleteMany',ideaIds:['idea_bulk_target']});max=Math.max(max,requests);assert.equal(r.statusCode,200,r.body);result=JSON.parse(r.body);assert.ok(++steps<10);}while(result.pending);
+  measuring=false;
+  assert.ok(steps>=2,'Legacy backfill and deletion run in separate requests');
+  assert.ok(max<=45,'Every request stays within the simulated subrequest budget, saw '+max);
+  assert.deepEqual(result.deletedIds,['idea_bulk_target']);
+  assert.equal(result.trashedDriveFiles,12);
+  for(const fileId of assetIds)assert.equal(mock.files.get(fileId).trashed,true);
+  assert.equal(catalog.doc.ideas.length,12);
+  assert.ok(catalog.doc.ideas.every(x=>Array.isArray(x.assetRefs)),'Remaining entries are backfilled');
+ }finally{global.fetch=orig;process.env={...oldEnv};}
 });

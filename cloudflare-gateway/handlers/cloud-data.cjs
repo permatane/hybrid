@@ -196,7 +196,7 @@ async function acquireMutationLease(ctx){
     const result=await db.prepare('INSERT INTO rivis_cloud_locks(folder_id,lease_id,expires_at) VALUES(?,?,?) ON CONFLICT(folder_id) DO UPDATE SET lease_id=excluded.lease_id,expires_at=excluded.expires_at WHERE rivis_cloud_locks.expires_at<=?')
      .bind(ctx.folderId,leaseId,time+LEASE_MS,time).run();
     if(result.meta.changes===1){
-     ctx.leaseId=leaseId;acquired=true;
+     ctx.leaseId=leaseId;ctx.leaseRenewedAt=time;acquired=true;
      await db.prepare('DELETE FROM rivis_cloud_queue WHERE ticket_id=?').bind(ticketId).run();
      ctx.queueTicket=null;return;
     }
@@ -211,9 +211,12 @@ async function acquireMutationLease(ctx){
 async function renewMutationLease(ctx){
  if(!process.env.RIVIS_DB)return;
  const time=Date.now();
+ // Lease lasts 90s; renewing on every Drive fetch adds a D1 write per call.
+ if(ctx.leaseRenewedAt&&time-ctx.leaseRenewedAt<30000)return;
  if(!ctx.leaseId)throw new Error('DRIVE_JSON_CONFLICT: Missing Cloud Gallery write lease.');
  const result=await h.database().prepare('UPDATE rivis_cloud_locks SET expires_at=? WHERE folder_id=? AND lease_id=? AND expires_at>?').bind(time+LEASE_MS,ctx.folderId,ctx.leaseId,time).run();
  if(result.meta.changes!==1)throw new Error('DRIVE_JSON_CONFLICT: Cloud Gallery write lease expired. Retry.');
+ ctx.leaseRenewedAt=time;
 }
 async function releaseMutationLease(ctx){
  if(ctx.leaseId)await h.database().prepare('DELETE FROM rivis_cloud_locks WHERE folder_id=? AND lease_id=?').bind(ctx.folderId,ctx.leaseId).run();
@@ -231,7 +234,7 @@ async function boundedJsonText(res){
  }finally{clearTimeout(timer);if(!finished)reader.cancel().catch(()=>{});}
 }
 function driveError(label,response,data){return new Error(label+' ('+response.status+'): '+String(data?.error?.message||data?.message||'Google Drive API error').slice(0,900));}
-async function driveFetch(ctx,url,options={},timeout=22000){if(ctx.deleteBatch&&++ctx.deleteFetches>26)throw new Error('Batas aman batch Drive tercapai; ulangi penghapusan untuk melanjutkan.');if(ctx.leaseId)await renewMutationLease(ctx);const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
+async function driveFetch(ctx,url,options={},timeout=22000){if(ctx.deleteBatch&&++ctx.deleteFetches>(ctx.deleteFetchLimit||26))throw new Error('Batas aman batch Drive tercapai; ulangi penghapusan untuk melanjutkan.');if(ctx.leaseId)await renewMutationLease(ctx);const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}finally{clearTimeout(timer);}}
 async function driveFindJson(ctx,name){
  const q="'"+ctx.folderId+"' in parents and name = '"+String(name).replace(/'/g,"\\'")+"' and trashed = false";
  const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,modifiedTime,version,parents)');
@@ -263,6 +266,9 @@ async function driveReadJson(ctx,fileId,name,previous=null,attempt=0){
  // Drive v3 may omit ETag on media downloads. A stable file version across
  // the read is the alternative snapshot marker; never infer it at write time.
  if(etag)return {document,etag,version:'',checksum:crypto.createHash('sha256').update(raw,'utf8').digest('hex')};
+ const beforeChecksum=String(before.sha256Checksum||'').toLowerCase();
+ if(beforeChecksum&&beforeChecksum===crypto.createHash('sha256').update(raw,'utf8').digest('hex'))
+  return {document,etag:'',version:driveFileVersion(before),checksum:beforeChecksum};
  const after=await validateJsonOwnership(ctx,fileId,name);
  const version=driveFileVersion(before),afterVersion=driveFileVersion(after);
  if(ctx.deleteBatch&&!etag){
@@ -367,6 +373,9 @@ function catalogSummary(doc,fileId){
   activePromptId:idea.activePromptId||active.promptId||'',
   simplePrompt:prompt,
   cloudAssets:seriesPreview?[...seriesPreview.sceneAssets,...(cover&&!cover.sceneId?[assetSummary(cover)]:[]),...(reference?[assetSummary(reference)]:[])]:previewAsset?[assetSummary(previewAsset)]:[],
+  // Complete asset reference index: lets delete check shared assets from the
+  // catalog alone instead of reading every idea JSON in the folder.
+  assetRefs:[...new Set([...driveReferencedAssets(doc),...driveReferencedAssets(idea)].map(a=>String(a.driveFileId)))].sort(),
   ...(seriesPreview?{seriesLength:seriesPreview.seriesLength,seriesScenes:seriesPreview.seriesScenes}:{})
  };
 }
@@ -429,6 +438,7 @@ function compactCatalogEntry(entry){
   activePromptId:entry.activePromptId||active?.promptId||'',
   simplePrompt:prompt,
   cloudAssets:seriesPreview?[...seriesPreview.sceneAssets,...(cover&&!cover.sceneId?[assetSummary(cover)]:[]),...(reference?[assetSummary(reference)]:[])]:previewAsset?[assetSummary(previewAsset)]:[],
+  ...(Array.isArray(entry.assetRefs)?{assetRefs:[...new Set(entry.assetRefs.map(String).filter(x=>h.validFileId(x)))].sort()}:{}),
   ...(seriesPreview?{seriesLength:seriesPreview.seriesLength,seriesScenes:seriesPreview.seriesScenes}:{})
  };
 }
@@ -528,7 +538,7 @@ async function driveDeleteVerified(ctx,fileId,isOwned,disposition='delete'){
 // lives in the user's existing catalog, not a new D1 table. Catalog mutations
 // advance the revision, invalidating stale scans. The same bulk job reuses its
 // scan after a confirmed removal; a fresh job scans again.
-const DELETE_SCAN_BATCH=4,DELETE_ASSET_BATCH=4,DELETE_PLAN_TTL=10*60*1000;
+const DELETE_SCAN_BATCH=12,DELETE_SCAN_PARALLEL=6,DELETE_ASSET_BATCH=8,DELETE_PLAN_TTL=10*60*1000;
 function deletionCatalogFingerprint(entries){
  return crypto.createHash('sha256').update(JSON.stringify(entries.map(x=>[String(x.ideaId),String(x.fileId||'')]))).digest('hex');
 }
@@ -569,8 +579,23 @@ async function readDeletionDocument(ctx,entry){
  if(doc&&String(doc.idea?.ideaId)!==String(entry.ideaId))throw new Error('Idea JSON identity mismatch; deletion cancelled');
  return doc;
 }
+function entryAssetRefs(entry){
+ return Array.isArray(entry?.assetRefs)?entry.assetRefs.map(String).filter(x=>h.validFileId(x)):null;
+}
+async function trashVerifiedAssets(ctx,targets,ownerIdeaIds){
+ const results=await boundedCloudWork(targets,DELETE_ASSET_BATCH,([fileId,asset])=>driveDeleteVerified(ctx,fileId,meta=>{
+  const description=String(meta.description||''),assetId=String(asset.assetId||'');
+  return ownerIdeaIds.some(owner=>description.includes('RIVIS Cloud Asset \u00b7 Idea '+owner+' \u00b7'))||
+   (assetId.length>=3&&String(meta.name||'').startsWith(assetId+'_')&&String(meta.mimeType||'').startsWith('image/'));
+ },'trash'));
+ const errors=results.filter(x=>x?.kind==='error');
+ if(errors.length)throw new Error(errors.length+' file gambar gagal dipindahkan ke Trash; klik Hapus untuk mencoba lagi. '+errors[0].message);
+ const counts={trashed:0,alreadyTrashed:0,missing:0,skipped:0};
+ for(const result of results)if(Object.hasOwn(counts,result.kind))counts[result.kind]++;
+ return counts;
+}
 async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
- ctx.deleteBatch=true;ctx.deleteFetches=0;
+ ctx.deleteBatch=true;ctx.deleteFetches=0;ctx.deleteFetchLimit=64;
  // Do not compact or initialize the catalog during destructive work.
  const catalog=await getCatalog(ctx);
  if(!catalog)return ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID())?{migrationRequired:true}:null;
@@ -584,26 +609,47 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
  const unique=new Map();
  for(const asset of all){const fileId=String(asset.driveFileId);if(!unique.has(fileId)||(!unique.get(fileId).assetId&&asset.assetId))unique.set(fileId,asset);}
  const fingerprint=crypto.createHash('sha256').update(JSON.stringify([...unique].map(([fileId,a])=>[fileId,String(a.assetId||'')]).sort((a,b)=>a[0].localeCompare(b[0])))).digest('hex');
+ // Fast path: every other catalog entry carries a complete assetRefs index,
+ // so shared-asset detection needs no per-card Drive JSON reads at all.
+ const others=entries.filter(x=>String(x.ideaId)!==ideaId);
+ if(unique.size<=16&&others.every(x=>entryAssetRefs(x)!==null)){
+  const shared=new Set(others.flatMap(x=>entryAssetRefs(x)));
+  const targets=[...unique].filter(([fileId])=>fileId!==entry.fileId&&!shared.has(fileId)).sort((a,b)=>a[0].localeCompare(b[0]));
+  const counts=await trashVerifiedAssets(ctx,targets,[ideaId]);
+  const json=await driveDeleteVerified(ctx,String(entry.fileId),meta=>meta.name==='RIVIS_IDEA_'+ideaId+'.json'&&meta.mimeType==='application/json');
+  if(json.kind!=='deleted'&&json.kind!=='missing')throw new Error('JSON file outside the RIVIS folder or not owned by this card');
+  catalog.document.ideas=others;delete catalog.document.deletePlan;
+  await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
+  return {ideaId,status:'RemovedWithTrashedAssets',permanent:true,assetDisposition:'trash',fastPath:true,
+   trashedDriveFiles:counts.trashed,alreadyTrashedFiles:counts.alreadyTrashed,
+   deletedDriveFiles:json.kind==='deleted'?1:0,alreadyMissingFiles:counts.missing+(json.kind==='missing'?1:0),
+   skippedSharedAssets:unique.size-targets.length,skippedUnverifiedAssets:counts.skipped,
+   retainedDriveAssets:true,recoverableAssets:true};
+ }
  let plan=validDeletionPlan(ctx,catalog,batchId,entries);
  if(!plan)plan={batchId,rows:[],current:null};
  // A target whose manifest changed gets a fresh asset cursor, even if an
  // external Drive edit did not update the catalog revision.
- let scanReads=0;
- const scanEnd=Math.min(entries.length,plan.rows.length+DELETE_SCAN_BATCH);
- for(let i=plan.rows.length;i<scanEnd&&ctx.deleteFetches<=17;i++){
-  const other=entries[i],same=String(other.ideaId)===ideaId;
+ const scanSlice=entries.slice(plan.rows.length,plan.rows.length+DELETE_SCAN_BATCH);
+ const scanned=await boundedCloudWork(scanSlice,DELETE_SCAN_PARALLEL,async other=>{
+  const same=String(other.ideaId)===ideaId;
   const otherDoc=same?doc:(other.fileId?await readDeletionDocument(ctx,other):null);
-  if(!same)scanReads++;
-  plan.rows.push({ideaId:String(other.ideaId),fileId:String(other.fileId||''),refs:deletionRefs(otherDoc,other)});
- }
+  return {ideaId:String(other.ideaId),fileId:String(other.fileId||''),refs:deletionRefs(otherDoc,other)};
+ });
+ const scanError=scanned.find(x=>x?.kind==='error');
+ if(scanError)throw new Error(scanError.message);
+ plan.rows.push(...scanned);
  // Update the target's evidence from its current manifest. The signed scan
  // protects other cards; shared assets are always retained.
  const targetRow=plan.rows.find(x=>x.ideaId===ideaId);
  if(targetRow)targetRow.refs=deletionRefs(doc,entry);
- if(plan.rows.length<entries.length||scanReads>2||ctx.deleteFetches>14){
+ if(plan.rows.length<entries.length){
   await persistDeletionPlan(ctx,catalog,plan);
   return {ideaId,pending:true,phase:'scan',completed:plan.rows.length,total:entries.length};
  }
+ // Backfill the catalog asset index from this scan so the next delete can
+ // take the fast path; persisted by the plan/catalog save below.
+ for(const row of plan.rows){const target=entries.find(x=>String(x.ideaId)===row.ideaId);if(target)target.assetRefs=row.refs;}
  const shared=new Set();
  for(const row of plan.rows)if(row.ideaId!==ideaId)for(const ref of row.refs)shared.add(ref);
  const targets=[...unique].filter(([fileId])=>fileId!==entry.fileId&&!shared.has(fileId)).sort((a,b)=>a[0].localeCompare(b[0]));
@@ -613,14 +659,8 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
   progress={ideaId,fingerprint:targetFingerprint,cursor:0,counts:{trashed:0,alreadyTrashed:0,missing:0,skipped:0}};plan.current=progress;
  }
  const batch=targets.slice(progress.cursor,progress.cursor+DELETE_ASSET_BATCH);
- const results=await boundedCloudWork(batch,4,([fileId,asset])=>driveDeleteVerified(ctx,fileId,meta=>{
-  const description=String(meta.description||''),assetId=String(asset.assetId||'');
-  return description.includes('RIVIS Cloud Asset · Idea '+ideaId+' ·')||
-   (assetId.length>=3&&String(meta.name||'').startsWith(assetId+'_')&&String(meta.mimeType||'').startsWith('image/'));
- },'trash'));
- const errors=results.filter(x=>x?.kind==='error');
- if(errors.length)throw new Error(errors.length+' file gambar gagal dipindahkan ke Trash; klik Hapus untuk mencoba lagi. '+errors[0].message);
- for(const result of results)if(Object.hasOwn(progress.counts,result.kind))progress.counts[result.kind]++;
+ const batchCounts=await trashVerifiedAssets(ctx,batch,[ideaId]);
+ for(const kind of Object.keys(progress.counts))progress.counts[kind]+=batchCounts[kind]||0;
  progress.cursor+=batch.length;
  if(progress.cursor<targets.length){
   await persistDeletionPlan(ctx,catalog,plan);
@@ -641,6 +681,84 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
   trashedDriveFiles:counts.trashed,alreadyTrashedFiles:counts.alreadyTrashed,
   deletedDriveFiles:json.kind==='deleted'?1:0,alreadyMissingFiles:counts.missing+(json.kind==='missing'?1:0),
   skippedSharedAssets:unique.size-targets.length,skippedUnverifiedAssets:counts.skipped,
+  retainedDriveAssets:true,recoverableAssets:true};
+}
+
+// Bulk delete in one lease/catalog pass: shared assets are computed once from
+// the catalog asset index, legacy entries are backfilled in bounded parallel
+// batches, and the catalog is written once per request. Work is budgeted so a
+// single Worker request stays within Drive subrequest limits; the caller
+// repeats with remainingIds while pending is true (already-deleted IDs are
+// reported as missing, so retries are idempotent).
+async function deleteIdeasPermanently(ctx,ideaIds){
+ ctx.deleteBatch=true;ctx.deleteFetches=0;ctx.deleteFetchLimit=96;
+ const catalog=await getCatalog(ctx);
+ if(!catalog)return ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID())?{migrationRequired:true}:null;
+ if(catalog.document.migration?.status==='pending')return {migrationRequired:true};
+ const entries=catalog.document.ideas||[],idSet=new Set(ideaIds);
+ const targets=entries.filter(x=>idSet.has(String(x.ideaId)));
+ const missingIds=ideaIds.filter(id=>!targets.some(x=>String(x.ideaId)===id));
+ const remaining=entries.filter(x=>!idSet.has(String(x.ideaId)));
+ let dirty=false;
+ const unindexed=targets.length?remaining.filter(x=>entryAssetRefs(x)===null):[];
+ if(unindexed.length){
+  const slice=unindexed.slice(0,DELETE_SCAN_BATCH);
+  const scanned=await boundedCloudWork(slice,DELETE_SCAN_PARALLEL,async other=>{
+   const otherDoc=other.fileId?await readDeletionDocument(ctx,other):null;
+   return {entry:other,refs:deletionRefs(otherDoc,other)};
+  });
+  const scanError=scanned.find(x=>x?.kind==='error');
+  if(scanError)throw new Error(scanError.message);
+  for(const row of scanned){row.entry.assetRefs=row.refs;dirty=true;}
+  // Backfill gets its own request: scanning up to 12 legacy cards already
+  // spends ~24 Drive fetches, so deleting a large card in the same request
+  // could exceed the Worker subrequest budget. The caller repeats while
+  // pending, and the next request starts with a clean budget.
+  delete catalog.document.deletePlan;
+  await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
+  return {pending:true,phase:'scan',completed:remaining.length-unindexed.length+slice.length,total:remaining.length,remainingIds:ideaIds,deletedIds:[],missingIds,failures:[],permanent:true,assetDisposition:'trash'};
+ }
+ const shared=new Set(remaining.flatMap(x=>entryAssetRefs(x)||[]));
+ const handled=new Set(),deletedIds=[],failures=[];
+ const counts={trashed:0,alreadyTrashed:0,missing:0,skipped:0};
+ let deletedJson=0,skippedShared=0,pendingIds=[];
+ for(let i=0;i<targets.length;i++){
+  const entry=targets[i],ideaId=String(entry.ideaId);
+  if(deletedIds.length&&ctx.deleteFetches>30){pendingIds=targets.slice(i).map(x=>String(x.ideaId));break;}
+  try{
+   const doc=await readDeletionDocument(ctx,entry);
+   const unique=new Map();
+   for(const asset of [...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry)]){
+    const fileId=String(asset.driveFileId);
+    if(!unique.has(fileId)||(!unique.get(fileId).assetId&&asset.assetId))unique.set(fileId,asset);
+   }
+   const toTrash=[...unique].filter(([fileId])=>fileId!==entry.fileId&&!shared.has(fileId)&&!handled.has(fileId));
+   // Each trash costs a metadata check plus the PATCH, and the JSON delete
+   // plus catalog save need headroom. Defer a large card to the next request
+   // instead of crossing the subrequest budget mid-card; the first card
+   // always proceeds so the job can never stall without progress.
+   if(deletedIds.length&&ctx.deleteFetches+toTrash.length*2+6>42){pendingIds=targets.slice(i).map(x=>String(x.ideaId));break;}
+   skippedShared+=[...unique.keys()].filter(fileId=>shared.has(fileId)).length;
+   const cardCounts=await trashVerifiedAssets(ctx,toTrash,ideaIds);
+   for(const kind of Object.keys(counts))counts[kind]+=cardCounts[kind]||0;
+   for(const [fileId] of toTrash)handled.add(fileId);
+   const json=await driveDeleteVerified(ctx,String(entry.fileId),meta=>meta.name==='RIVIS_IDEA_'+ideaId+'.json'&&meta.mimeType==='application/json');
+   if(json.kind!=='deleted'&&json.kind!=='missing')throw new Error('JSON file outside the RIVIS folder or not owned by this card');
+   if(json.kind==='deleted')deletedJson++;
+   deletedIds.push(ideaId);dirty=true;
+  }catch(error){failures.push({ideaId,error:String(error?.message||error).slice(0,250)});}
+ }
+ if(dirty){
+  const deletedSet=new Set(deletedIds);
+  catalog.document.ideas=entries.filter(x=>!deletedSet.has(String(x.ideaId)));
+  delete catalog.document.deletePlan;
+  await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
+ }
+ return {status:'RemovedWithTrashedAssets',permanent:true,assetDisposition:'trash',
+  pending:pendingIds.length>0,remainingIds:pendingIds,deletedIds,missingIds,failures,
+  trashedDriveFiles:counts.trashed,alreadyTrashedFiles:counts.alreadyTrashed,
+  deletedDriveFiles:deletedJson,alreadyMissingFiles:counts.missing,
+  skippedSharedAssets:skippedShared,skippedUnverifiedAssets:counts.skipped,
   retainedDriveAssets:true,recoverableAssets:true};
 }
 
@@ -740,6 +858,13 @@ exports.handler=async(event)=>{
      await new Promise(resolve=>setTimeout(resolve,Math.min(700,100*Math.pow(2,attempt))));
     }
    }
+  }
+  if(body.action==='deleteMany'){
+   const ideaIds=[...new Set((Array.isArray(body.ideaIds)?body.ideaIds:[]).map(x=>text(x,128)))];
+   if(!ideaIds.length||ideaIds.length>20||ideaIds.some(x=>!/^[A-Za-z0-9_-]{1,128}$/.test(x)))return h.json(400,{error:'Invalid ideaIds'},headers);
+   const result=await deleteIdeasPermanently(ctx,ideaIds);
+   if(!result)return h.json(404,{error:'Idea not found'},headers);if(result.migrationRequired)return h.json(409,{error:'Legacy migration is required before changing these items.',migrationRequired:true},headers);
+   return h.json(200,{ok:true,storageMode:'drive-json',...result},headers);
   }
   if(body.action==='delete'||body.action==='archive'){
    const ideaId=text(body.ideaId,128);if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))return h.json(400,{error:'Invalid ideaId'},headers);

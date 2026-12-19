@@ -470,6 +470,31 @@ function createRivisGateway(options={}) {
           metadataOutdated:payload.metadataOutdated,
           seriesScenes:Array.isArray(payload.seriesScenes)?payload.seriesScenes:[]
         })});
+      } else if (d.command === 'deleteMany') {
+        // One gateway pass for the whole selection; repeat only while the
+        // Worker reports budgeted pending work (scan backfill or many cards).
+        let remainingIds=Array.isArray(d.payload?.ideaIds)?d.payload.ideaIds.map(String):[];
+        const aggregate={deletedIds:[],missingIds:[],failures:[],trashedDriveFiles:0,deletedDriveFiles:0,skippedSharedAssets:0,skippedUnverifiedAssets:0};
+        for(let step=0;step<200&&remainingIds.length;step++){
+          if(bridgePort!==port||pairedEmail!==account)throw new Error('Canvas terputus saat penghapusan.');
+          const chunk=remainingIds.slice(0,20);
+          result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'deleteMany',ideaIds:chunk})},120000);
+          aggregate.deletedIds.push(...(result.deletedIds||[]));
+          aggregate.missingIds.push(...(result.missingIds||[]));
+          aggregate.failures.push(...(result.failures||[]));
+          aggregate.trashedDriveFiles+=Number(result.trashedDriveFiles)||0;
+          aggregate.deletedDriveFiles+=Number(result.deletedDriveFiles)||0;
+          aggregate.skippedSharedAssets+=Number(result.skippedSharedAssets)||0;
+          aggregate.skippedUnverifiedAssets+=Number(result.skippedUnverifiedAssets)||0;
+          const doneIds=new Set([...(result.deletedIds||[]),...(result.missingIds||[]),...(result.failures||[]).map(f=>String(f.ideaId))]);
+          remainingIds=remainingIds.filter(id=>!doneIds.has(id));
+          if(result?.pending!==true&&!remainingIds.length)break;
+          if(result?.phase==='scan')progress(d.requestId,'delete-scan',Number(result.completed)||0,Number(result.total)||0,'Memeriksa referensi gambar '+(Number(result.completed)||0)+'/'+(Number(result.total)||0)+'…');
+          else progress(d.requestId,'delete-trash',aggregate.deletedIds.length,aggregate.deletedIds.length+remainingIds.length,'Memindahkan gambar ke Trash…');
+          if(result?.pending!==true&&remainingIds.length&&!doneIds.size)throw new Error('Penghapusan tidak menghasilkan kemajuan. Klik Hapus lagi untuk melanjutkan.');
+        }
+        if(remainingIds.length)throw new Error('Penghapusan masih sebagian. Klik Hapus lagi untuk melanjutkan.');
+        result={...result,...aggregate,pending:false};
       } else if (d.command === 'archive' || d.command === 'delete') {
         if(d.command==='archive'){
           await ensureCloudMigration(d.requestId);

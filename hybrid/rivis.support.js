@@ -3221,11 +3221,39 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
  if(cloudGalleryDeleteBusy||!gatewayVerified)return {succeeded:0,failed:ids.length};
  cloudGalleryDeleteBusy=true;
  const batchId=bulk?'delete_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2):undefined;
- let succeeded=0,failed=0,trashed=0,retained=0;
+ let succeeded=0,failed=0,trashed=0,retained=0,needsResync=false;
  const failures=[];
  try{
   updateCloudGallerySelectionUI();
-  for(let i=0;i<ids.length;i++){
+  if(bulk&&ids.length>1){
+   // Single deleteMany pass on the gateway instead of one delete per card.
+   const beforeItems=cloudGalleryItems.slice(),beforeTotal=cloudGalleryTotal,beforePage=cloudGalleryPage;
+   const titleById=new Map(beforeItems.map(x=>[String(x.ideaId),String(x.conceptName||x.title||x.ideaId)]));
+   invalidateCloudGalleryDeleteCache();
+   for(const id of ids)cloudGallerySelectedIds.delete(String(id));
+   cloudGalleryItems=beforeItems.filter(x=>!ids.includes(String(x.ideaId)));
+   cloudGalleryTotal=Math.max(0,beforeTotal-ids.length);
+   renderCloudGallery(cloudGalleryItems,beforePage,cloudGalleryTotal);
+   if(button?.isConnected)button.textContent='Hapus 0/'+ids.length;
+   cloudSyncStatus('Menghapus '+ids.length+' card pilihan…');
+   try{
+    const response=await sendCloudCommand('deleteMany',{ideaIds:ids.map(String)});
+    const result=response?.result&&typeof response.result==='object'?response.result:response;
+    if(result?.permanent!==true||result?.assetDisposition!=='trash'||!(response?.ok===true||result?.ok===true))
+     throw new Error('Konfirmasi Trash tidak valid. Kartu dipertahankan; periksa respons Gateway.');
+    succeeded=(result.deletedIds?.length||0)+(result.missingIds?.length||0);
+    trashed=Number(result.trashedDriveFiles)||0;
+    retained=(Number(result.skippedSharedAssets)||0)+(Number(result.skippedUnverifiedAssets)||0);
+    for(const failure of result.failures||[]){
+     failed++;failures.push((titleById.get(String(failure.ideaId))||failure.ideaId)+': '+String(failure.error||'gagal'));
+     cloudGallerySelectedIds.add(String(failure.ideaId));
+    }
+    if(failed)needsResync=true;
+   }catch(error){
+    failed=ids.length;failures.push(String(error?.message||error));needsResync=true;
+    for(const id of ids)cloudGallerySelectedIds.add(String(id));
+   }
+  }else for(let i=0;i<ids.length;i++){
    const id=String(ids[i]),beforePage=cloudGalleryPage,beforeItems=cloudGalleryItems.slice(),beforeTotal=cloudGalleryTotal;
    const item=beforeItems.find(x=>String(x.ideaId)===id),title=String(item?.conceptName||item?.title||id),wasSelected=cloudGallerySelectedIds.has(id);
    if(!gatewayVerified){failed+=ids.length-i;failures.push('Sesi Cloud terputus.');break;}
@@ -3263,7 +3291,9 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
  const summary=succeeded+' card dihapus · '+trashed+' gambar ke Trash'+(retained?' · '+retained+' file bersama/tidak terverifikasi tetap disimpan':'')+(failed?' · '+failed+' gagal (tetap dipilih jika sebelumnya dipilih)':'');
  cloudSyncStatus(summary+(failures.length?' · '+failures[0]:''));
  showToast(failures.length?summary+' · '+failures[0]:summary,failures.length?'error':'success');
- if(succeeded>0&&cloudGalleryTotal>0&&!cloudGalleryItems.length){
+ if(needsResync){
+  refreshCloudGallery(cloudGalleryPage,true).catch(error=>console.warn('Cloud Gallery resync after bulk delete:',error));
+ }else if(succeeded>0&&cloudGalleryTotal>0&&!cloudGalleryItems.length){
   const page=Math.min(cloudGalleryPage,Math.max(1,Math.ceil(cloudGalleryTotal/CLOUD_GALLERY_PAGE_SIZE)));
   refreshCloudGallery(page,true).catch(error=>console.warn('Cloud Gallery refresh after delete:',error));
  }
