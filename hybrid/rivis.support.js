@@ -370,11 +370,12 @@ let h;if(max===r/255)h=((g-b)/255)/d%6;else if(max===g/255)h=((b-r)/255)/d+2;els
 }
 function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,
 ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
-function showToast(msg,type='info'){const container=byId('toastContainer');
+function showToast(msg,type='info',actionLabel='',onAction=null){const container=byId('toastContainer');
 if(!container)return;const toast=document.createElement('div');const colors={success:'bg-emerald-950 border-emerald-600 text-emerald-200',
 error:'bg-red-950 border-red-600 text-red-200',info:'bg-blue-950 border-blue-600 text-blue-200'};toast.className=`px-4 py-3 rounded-lg shadow-2xl border text-xs font-bold flex items-center gap-2 animate-fadeIn ${colors[type]||colors.info}`;
-toast.innerHTML=`<span></span>`;toast.querySelector('span').textContent=String(msg);container.appendChild(toast);setTimeout(()=>{toast.remove();
-},3500);}
+toast.innerHTML=`<span></span>`;toast.querySelector('span').textContent=String(msg);
+if(actionLabel&&typeof onAction==='function'){const btn=document.createElement('button');btn.type='button';btn.textContent=actionLabel;btn.className='underline font-black';btn.onclick=()=>{toast.remove();onAction();};toast.appendChild(btn);}
+container.appendChild(toast);setTimeout(()=>{toast.remove();},actionLabel?16000:3500);}
 async function safeCopyToClipboard(text){if(!text)return false;try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);
 return true;}}catch(e){}try{const textArea=document.createElement("textarea");textArea.value=text;textArea.style.position="fixed";
 textArea.style.left="-999999px";document.body.appendChild(textArea);textArea.focus();textArea.select();const ok=document.execCommand('copy');
@@ -3239,7 +3240,7 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
    try{
     const response=await sendCloudCommand('deleteMany',{ideaIds:ids.map(String)});
     const result=response?.result&&typeof response.result==='object'?response.result:response;
-    if(result?.permanent!==true||result?.assetDisposition!=='trash'||!(response?.ok===true||result?.ok===true))
+    if(!((result?.permanent===true&&result?.assetDisposition==='trash')||result?.softDeleted===true)||!(response?.ok===true||result?.ok===true))
      throw new Error('Konfirmasi Trash tidak valid. Kartu dipertahankan; periksa respons Gateway.');
     succeeded=(result.deletedIds?.length||0)+(result.missingIds?.length||0);
     trashed=Number(result.trashedDriveFiles)||0;
@@ -3268,8 +3269,8 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
     const response=await sendCloudCommand('delete',{ideaId:id,...(batchId?{batchId}:{})});
     // Support both the direct Gateway body and a transparently wrapped result.
     const result=response?.result&&typeof response.result==='object'?response.result:response;
-    const confirmed=(response?.ok===true||result?.ok===true)&&result?.permanent===true&&result?.assetDisposition==='trash';
-    if(result?.permanent!==true||result?.assetDisposition!=='trash'||!(response?.ok===true||result?.ok===true)){
+    const confirmed=(response?.ok===true||result?.ok===true)&&((result?.permanent===true&&result?.assetDisposition==='trash')||result?.softDeleted===true);
+    if(!confirmed){
      const details='ok='+String(response?.ok??result?.ok??'missing')+
       ', permanent='+String(result?.permanent??'missing')+
       ', assetDisposition='+String(result?.assetDisposition??'missing')+
@@ -3288,9 +3289,17 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
  }finally{
   cloudGalleryDeleteBusy=false;updateCloudGallerySelectionUI();
  }
- const summary=succeeded+' card dihapus · '+trashed+' gambar ke Trash'+(retained?' · '+retained+' file bersama/tidak terverifikasi tetap disimpan':'')+(failed?' · '+failed+' gagal (tetap dipilih jika sebelumnya dipilih)':'');
+ const summary=succeeded+' card dihapus'+(trashed?' · '+trashed+' gambar ke Trash':'')+(retained?' · '+retained+' file bersama/tidak terverifikasi tetap disimpan':'')+(failed?' · '+failed+' gagal (tetap dipilih jika sebelumnya dipilih)':'');
  cloudSyncStatus(summary+(failures.length?' · '+failures[0]:''));
- showToast(failures.length?summary+' · '+failures[0]:summary,failures.length?'error':'success');
+ if(succeeded>0&&!failed){
+  // Soft delete: undo window first, permanent GC runs in the background.
+  const gcTimer=setTimeout(()=>{sendCloudCommand('gc',{}).catch(error=>console.warn('Cloud GC:',error));},20000);
+  showToast(summary,'success','Urungkan',async()=>{
+   clearTimeout(gcTimer);
+   try{await sendCloudCommand('restore',{ideaIds:ids.map(String)});showToast('Penghapusan dibatalkan.','success');refreshCloudGallery(cloudGalleryPage,true).catch(()=>{});}
+   catch(error){showToast('Gagal mengurungkan: '+error.message,'error');}
+  });
+ }else showToast(failures.length?summary+' · '+failures[0]:summary,failures.length?'error':'success');
  if(needsResync){
   refreshCloudGallery(cloudGalleryPage,true).catch(error=>console.warn('Cloud Gallery resync after bulk delete:',error));
  }else if(succeeded>0&&cloudGalleryTotal>0&&!cloudGalleryItems.length){
