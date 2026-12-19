@@ -627,9 +627,21 @@ function createRivisGateway(options={}) {
       if(!button||button.disabled)return;
       const {action,email,role,status:nextStatus}=button.dataset;
       const deleting=action==='delete';
-      if(action==='role'&&!window.confirm((role==='admin'?'Jadikan admin':'Jadikan pengguna biasa')+' · '+email+'?'))return;
-      if(action==='status'&&!window.confirm((nextStatus==='active'?'Aktifkan':'Nonaktifkan')+' akses '+email+'?'))return;
-      if(deleting&&!window.confirm('Hapus '+email+' dari RIVIS?\n\nAkses dicabut dan akun dihapus dari daftar. File di Google Drive tetap ada. Untuk menangguhkan akses sementara, pilih Nonaktifkan.'))return;
+      // Gemini Canvas runs in a sandboxed iframe where window.confirm is
+      // blocked and silently returns false, so these buttons looked dead.
+      // Use an inline two-tap confirmation instead: first tap arms the
+      // button for 6 seconds, second tap executes.
+      if(button.dataset.confirm!=='1'){
+        for(const other of $('adminUsers').querySelectorAll?.('button[data-confirm]')||[])delete other.dataset.confirm;
+        button.dataset.confirm='1';
+        const label=action==='role'?(role==='admin'?'Jadikan admin':'Jadikan pengguna biasa')+' · '+email
+          :action==='status'?(nextStatus==='active'?'Aktifkan':'Nonaktifkan')+' akses '+email
+          :'Hapus '+email+' dari RIVIS (akses dicabut, file Drive tetap ada)';
+        status(label+'? Klik tombol yang sama sekali lagi untuk konfirmasi.','warning');
+        setTimeout(()=>{delete button.dataset.confirm;},6000);
+        return;
+      }
+      delete button.dataset.confirm;
       button.disabled=true;
       try{
         await adminAction(action,email,{role,status:nextStatus});

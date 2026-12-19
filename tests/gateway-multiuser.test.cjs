@@ -264,10 +264,11 @@ test('Cloudflare gateway with independent Google identities',async t=>{
    assert.doesNotMatch(list.innerHTML,/data-action="delete" data-email="admin@gmail.com"/);
    const button={dataset:{action:'delete',email}};
    const event={target:{closest:()=>button}};
-   window.confirm=msg=>{assert.ok(msg.includes(email));return false;};
+   // Inline two-tap confirmation (window.confirm is blocked in Canvas):
+   // first tap only arms the button, second tap executes.
    await list.click(event);
+   assert.equal(button.dataset.confirm,'1');
    assert.ok(db.prepare('SELECT email FROM rivis_users WHERE email=?').get(email));
-   window.confirm=()=>true;
    await list.click(event);
    assert.ok(!list.innerHTML.includes(email));
    assert.ok(list.innerHTML.includes('admin@gmail.com'));
