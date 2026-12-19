@@ -144,7 +144,11 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.equal((await bridge('session',{origin:'https://evil.example'})).status,401);
   assert.equal((await bridge('session',{'X-RIVIS-Account':'bob@gmail.com'})).status,401);
   assert.equal((await bridge('auth-start')).status,404);
-  assert.equal((await bridge('admin-users')).status,404,'admin endpoints are not exposed to Canvas claims');
+  assert.equal((await bridge('admin-users')).status,403,'non-admin Canvas claim cannot manage users');
+  db.prepare('UPDATE rivis_canvas_sessions SET claimed_at=?').run(Date.now()-13*3600000);
+  const stepUp=await bridge('admin-users');
+  assert.equal(stepUp.status,403);
+  assert.match((await stepUp.json()).error,/ADMIN_STEP_UP_REQUIRED/,'stale persistent claim needs fresh admin approval');
   assert.equal((await bridge('logout',{},'POST',{})).status,200);
   assert.equal((await bridge('session')).status,401);
   assert.equal((await (await api('session',cookie)).json()).connected,true);
