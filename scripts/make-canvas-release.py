@@ -37,7 +37,10 @@ async function verifiedFetch(name){
  for(const base of (RELEASE.updated?[gatewayRuntime]:[cdn,raw])){
   const c=new AbortController(),timer=setTimeout(()=>c.abort(),20000);
   try{
-   const r=await fetch(base+name,{cache:'force-cache',signal:c.signal});
+   // Updated modules come from a mutable gateway path: cache-bust by hash so
+   // a stale cached copy can never fail verification and roll back the update.
+   const url=RELEASE.updated?base+name+'?v='+files[name].slice(0,16):base+name;
+   const r=await fetch(url,{cache:RELEASE.updated?'no-store':'force-cache',signal:c.signal});
    if(!r.ok)throw Error('HTTP '+r.status);
    const bytes=await r.arrayBuffer();
    if(bytes.byteLength>2*1024*1024)throw Error('Runtime exceeds size bound');
