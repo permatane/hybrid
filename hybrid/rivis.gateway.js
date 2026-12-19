@@ -5,6 +5,13 @@ function createRivisGateway(options={}) {
   const origin=direct?options.origin:location.origin;
   const API = direct?origin+'/api/canvas-bridge-':'/api/';
   let canvasToken='',disposed=false;
+  // Persistent Canvas login: the claim token survives reloads in this
+  // browser profile. It is origin-bound and revocable server-side, and the
+  // bridge refuses admin endpoints, so a leaked claim cannot manage users.
+  const CLAIM_KEY='rivis.canvas.claim.v1';
+  const loadClaim=()=>{try{const v=JSON.parse(localStorage.getItem(CLAIM_KEY)||'null');return v&&/^[A-Za-z0-9_-]{43}$/.test(v.claim||'')?v:null;}catch(_){return null;}};
+  const storeClaim=(claim,email,expiresAt)=>{try{localStorage.setItem(CLAIM_KEY,JSON.stringify({claim,email:email||'',expiresAt:expiresAt||0}));}catch(_){}};
+  const clearClaim=()=>{try{localStorage.removeItem(CLAIM_KEY);}catch(_){}};
   const credentials=direct?'omit':'same-origin';
   const authHeaders=()=>direct&&canvasToken?{Authorization:'Bearer '+canvasToken}:{};
   const STORAGE = 'rivis.gateway.selection.v1';
@@ -83,7 +90,7 @@ function createRivisGateway(options={}) {
     }[char]));
   }
   async function loadAdminUsers(){
-    if(currentUser?.role!=='admin')return;
+    if(direct||currentUser?.role!=='admin')return;
     const box=$('adminUsers');
     try{
       const data=await request('admin-users'),users=data.users||[];
@@ -143,7 +150,7 @@ function createRivisGateway(options={}) {
     $('storageState').dataset.state=ready?'success':signedIn?'error':'idle';
     $('folderState').textContent=ready?(storageInfo?.folder?.name||'Folder pribadi'):signedIn?'Akses belum terverifikasi':'Folder pribadi otomatis';
     if(!signedIn)$('testResult').textContent='Belum diperiksa';
-    $('adminCard').hidden=currentUser?.role!=='admin';
+    $('adminCard').hidden=direct||currentUser?.role!=='admin';
     if(currentUser?.role!=='admin')$('adminUsers').textContent='';
   }
   async function request(path, options={}, timeoutMs=90000) {
@@ -159,12 +166,21 @@ function createRivisGateway(options={}) {
       }
       const raw=await response.text();
       let body={};try{body=raw?JSON.parse(raw):{};}catch(_){body={raw:raw.slice(0,500)};}
-      if(response.status===401||response.status===403&&body.error==='account_changed'){closePair();canvasToken='';signedIn=false;verifiedSelection=false;currentUser=null;render();}
-      if(!response.ok)throw new Error(body.error||body.raw||('HTTP '+response.status+' di '+path));
+      if(response.status===401||response.status===403&&body.error==='account_changed'){closePair();canvasToken='';if(direct)clearClaim();signedIn=false;verifiedSelection=false;currentUser=null;render();}
+      if(!response.ok)throw new Error((response.status===409&&String(body.error||'').startsWith('DRIVE_JSON_QUEUE_WAIT:')?'RIVIS_QUEUE_WAIT: ':'')+(body.error||body.raw||('HTTP '+response.status+' di '+path)));
       return body;
     }finally{clearTimeout(timer);}
   }
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  async function cloudMutation(payload,timeoutMs=90000){
+    for(let attempt=0;attempt<4;attempt++){
+      try{return await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)},timeoutMs);}
+      catch(error){
+        if(!String(error?.message||'').startsWith('RIVIS_QUEUE_WAIT:')||attempt===3)throw error;
+        await delay(300*(attempt+1));
+      }
+    }
+  }
   function progress(requestId,stage,completed,total,messageText){
     const percent=total>0?Math.min(100,Math.round(completed/total*100)):0;
     emit('RIVIS_CLOUD_PROGRESS',{requestId,stage,completed,total,percent,message:messageText||''});
@@ -317,7 +333,7 @@ function createRivisGateway(options={}) {
       stopOAuthWatch();
       await request('logout', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
       closePair();
-      canvasToken='';
+      canvasToken='';clearClaim();
       if(direct)options.onDisconnect?.();
       signedIn = false;
       if(activityPulse!==null){clearInterval(activityPulse);activityPulse=null;}
@@ -337,7 +353,7 @@ function createRivisGateway(options={}) {
       let state=await request('cloud-data?action=state');let batches=0;
       while(state.migrationRequired){
         if(++batches>500)throw new Error('Migrasi Cloud lama melewati batas batch pengaman. Silakan ulangi dari Cloud Gallery.');
-        const migrated=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'migrate',limit:8})},90000),migration=migrated.migration||{};
+        const migrated=await cloudMutation({action:'migrate',limit:8},90000),migration=migrated.migration||{};
         progress(requestId,'migration',Number(migration.offset)||0,Number(migration.total)||0,'Migrasi data lama ke Drive JSON: '+(Number(migration.offset)||0)+' / '+(Number(migration.total)||0));
         if(!migration.done&&!migration.migrated&&Number(migration.total)>0)throw new Error('Migrasi tidak menghasilkan kemajuan. Periksa akses Spreadsheet lama dan folder Drive.');
         state=await request('cloud-data?action=state');
@@ -374,7 +390,7 @@ function createRivisGateway(options={}) {
         const payload = d.payload || {};
         if (!payload.idea || typeof payload.idea !== 'object') throw new Error('Data idea tidak ditemukan.');
         await ensureCloudMigration(d.requestId);
-        result = await request('cloud-data', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'save', idea:payload.idea, prompts:payload.prompts||[], assets:payload.assets||[], groups:payload.groups||[], groupItems:payload.groupItems||[], generationLogs:payload.generationLogs||[]})});
+        result = await cloudMutation({action:'save', idea:payload.idea, prompts:payload.prompts||[], assets:payload.assets||[], groups:payload.groups||[], groupItems:payload.groupItems||[], generationLogs:payload.generationLogs||[]});
       } else if (d.command === 'list') {
         result = await ensureCloudMigration(d.requestId,d.payload||{});
       } else if (d.command === 'load') {
@@ -465,11 +481,11 @@ function createRivisGateway(options={}) {
         const payload=d.payload||{},ideaId=String(payload.ideaId||'');
         if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))throw new Error('Idea ID tidak valid.');
         await ensureCloudMigration(d.requestId);
-        result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+        result=await cloudMutation({
           action:'metadata',ideaId,metadata:payload.metadata||null,
           metadataOutdated:payload.metadataOutdated,
           seriesScenes:Array.isArray(payload.seriesScenes)?payload.seriesScenes:[]
-        })});
+        });
       } else if (d.command === 'deleteMany') {
         // One gateway pass for the whole selection; repeat only while the
         // Worker reports budgeted pending work (scan backfill or many cards).
@@ -478,7 +494,7 @@ function createRivisGateway(options={}) {
         for(let step=0;step<200&&remainingIds.length;step++){
           if(bridgePort!==port||pairedEmail!==account)throw new Error('Canvas terputus saat penghapusan.');
           const chunk=remainingIds.slice(0,20);
-          result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'deleteMany',ideaIds:chunk})},120000);
+          result=await cloudMutation({action:'deleteMany',ideaIds:chunk},120000);
           aggregate.deletedIds.push(...(result.deletedIds||[]));
           aggregate.missingIds.push(...(result.missingIds||[]));
           aggregate.failures.push(...(result.failures||[]));
@@ -498,14 +514,14 @@ function createRivisGateway(options={}) {
       } else if (d.command === 'archive' || d.command === 'delete') {
         if(d.command==='archive'){
           await ensureCloudMigration(d.requestId);
-          result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'archive',ideaId:d.payload?.ideaId})},45000);
+          result=await cloudMutation({action:'archive',ideaId:d.payload?.ideaId},45000);
         }else{
           // Each Worker request performs a bounded scan or trash batch. Keep
           // the Canvas operation alive across confirmed partial responses.
           const body=JSON.stringify({action:'delete',ideaId:d.payload?.ideaId,batchId:d.payload?.batchId});
           for(let step=0;step<600;step++){
             if(bridgePort!==port||pairedEmail!==account)throw new Error('Canvas terputus saat penghapusan.');
-            result=await request('cloud-data',{method:'POST',headers:{'Content-Type':'application/json'},body},120000);
+            result=await cloudMutation(JSON.parse(body),120000);
             if(result?.pending!==true)break;
             const done=Number(result.completed)||0,total=Number(result.total)||0;
             const label=result.phase==='scan'?'Memeriksa referensi gambar':'Memindahkan gambar ke Trash';
@@ -613,8 +629,21 @@ function createRivisGateway(options={}) {
     });
 
     if(direct){
-      $('gatewayVersion').textContent='v1.6.7';
+      $('gatewayVersion').textContent='v1.6.8';
       render();status('');
+      const saved=loadClaim();
+      if(saved&&(!saved.expiresAt||saved.expiresAt>Date.now())){
+        canvasToken=saved.claim;
+        try{
+          const session=await request('session',{},15000);
+          if(!session.connected||!session.user?.email||(saved.email&&saved.email!==session.user.email))throw Error('Sesi Canvas tersimpan tidak aktif');
+          signedIn=true;currentUser=session.user;render();
+          if(await testConnection()){
+            startActivityPulse();
+            request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+          }
+        }catch(_){canvasToken='';clearClaim();signedIn=false;currentUser=null;render();status('');}
+      }else if(saved)clearClaim();
       return;
     }
     if(oauthOnly&&params.get('oauth-only')==='1'&&!auth){
@@ -710,6 +739,7 @@ function createRivisGateway(options={}) {
           if(!data.ready||finished)return;
           cleanup();canvasToken=claim;
           const session=await request('session');
+          if(session.connected&&session.user?.email)storeClaim(claim,session.user.email,data.accessExpiresAt);
           if(!session.connected||!session.user?.email)throw Error('Sesi Canvas tidak aktif');
           signedIn=true;currentUser=session.user;render();
           if(!await testConnection()){

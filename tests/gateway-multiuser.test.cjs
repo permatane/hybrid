@@ -136,13 +136,15 @@ test('Cloudflare gateway with independent Google identities',async t=>{
   assert.equal((await bridge('session')).status,401);
   assert.equal((await auth({action:'claim',id,claim},{origin:'https://evil.example'})).status,403);
   assert.equal((await auth({action:'claim',id,claim:'x'.repeat(43)})).status,403);
-  assert.deepEqual(await (await auth({action:'claim',id,claim})).json(),{ready:true});
+  const claimed=await (await auth({action:'claim',id,claim})).json();
+  assert.equal(claimed.ready,true);
+  assert.ok(claimed.accessExpiresAt>Date.now()+29*24*3600000,'Canvas access lasts ~30 days, not 12 hours');
   const connected=await bridge('session');assert.equal(connected.status,200);assert.equal(connected.headers.get('set-cookie'),null);
   assert.equal((await connected.json()).user.email,'alice@gmail.com');
   assert.equal((await bridge('session',{origin:'https://evil.example'})).status,401);
   assert.equal((await bridge('session',{'X-RIVIS-Account':'bob@gmail.com'})).status,401);
   assert.equal((await bridge('auth-start')).status,404);
-  assert.equal((await bridge('admin-users')).status,403);
+  assert.equal((await bridge('admin-users')).status,404,'admin endpoints are not exposed to Canvas claims');
   assert.equal((await bridge('logout',{},'POST',{})).status,200);
   assert.equal((await bridge('session')).status,401);
   assert.equal((await (await api('session',cookie)).json()).connected,true);
