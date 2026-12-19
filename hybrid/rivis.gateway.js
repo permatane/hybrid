@@ -6,8 +6,8 @@ function createRivisGateway(options={}) {
   const API = direct?origin+'/api/canvas-bridge-':'/api/';
   let canvasToken='',disposed=false;
   // Persistent Canvas login: the claim token survives reloads in this
-  // browser profile. It is origin-bound and revocable server-side, and the
-  // bridge refuses admin endpoints, so a leaked claim cannot manage users.
+  // browser profile. It is origin-bound and revocable server-side; admin
+  // management additionally needs a fresh login approval (step-up).
   const CLAIM_KEY='rivis.canvas.claim.v1';
   const loadClaim=()=>{try{const v=JSON.parse(localStorage.getItem(CLAIM_KEY)||'null');return v&&/^[A-Za-z0-9_-]{43}$/.test(v.claim||'')?v:null;}catch(_){return null;}};
   const storeClaim=(claim,email,expiresAt)=>{try{localStorage.setItem(CLAIM_KEY,JSON.stringify({claim,email:email||'',expiresAt:expiresAt||0}));}catch(_){}};
@@ -90,7 +90,7 @@ function createRivisGateway(options={}) {
     }[char]));
   }
   async function loadAdminUsers(){
-    if(direct||currentUser?.role!=='admin')return;
+    if(currentUser?.role!=='admin')return;
     const box=$('adminUsers');
     try{
       const data=await request('admin-users'),users=data.users||[];
@@ -116,7 +116,12 @@ function createRivisGateway(options={}) {
         </div>`;
       }).join(''):'Belum ada pengguna.';
       box.innerHTML=userHtml;
-    }catch(error){box.textContent=error.message;}
+    }catch(error){
+      if(direct&&String(error.message||'').includes('ADMIN_STEP_UP_REQUIRED')){
+        box.innerHTML='Untuk keamanan, kelola pengguna butuh konfirmasi login admin (berlaku 12 jam). <button type="button" id="adminStepUpBtn">Konfirmasi login admin</button>';
+        $('adminStepUpBtn')?.addEventListener('click',async()=>{try{await beginCanvasLogin();await loadAdminUsers();}catch(e){box.textContent=e.message;}});
+      }else box.textContent=error.message;
+    }
   }
   async function adminAction(action,email,extra={}){
     await request('admin-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,email,...extra})});
@@ -150,7 +155,7 @@ function createRivisGateway(options={}) {
     $('storageState').dataset.state=ready?'success':signedIn?'error':'idle';
     $('folderState').textContent=ready?(storageInfo?.folder?.name||'Folder pribadi'):signedIn?'Akses belum terverifikasi':'Folder pribadi otomatis';
     if(!signedIn)$('testResult').textContent='Belum diperiksa';
-    $('adminCard').hidden=direct||currentUser?.role!=='admin';
+    $('adminCard').hidden=currentUser?.role!=='admin';
     if(currentUser?.role!=='admin')$('adminUsers').textContent='';
   }
   async function request(path, options={}, timeoutMs=90000) {
@@ -641,6 +646,7 @@ function createRivisGateway(options={}) {
           if(await testConnection()){
             startActivityPulse();
             request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+            if(currentUser?.role==='admin')await loadAdminUsers();
           }
         }catch(_){canvasToken='';clearClaim();signedIn=false;currentUser=null;render();status('');}
       }else if(saved)clearClaim();

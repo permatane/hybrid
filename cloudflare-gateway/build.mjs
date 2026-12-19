@@ -137,7 +137,7 @@ for(const name of names)generated.push(JSON.stringify(name)+':handler_'+name.rep
 generated.push("'qc-launch':handler_qc_launch,");
 generated.push('};');
 generated.push(String.raw`
-const bridgeEndpoints=new Set(['session','logout','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','user-heartbeat']);
+const bridgeEndpoints=new Set(['session','logout','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users','user-heartbeat']);
 const bridgeCors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type, X-RIVIS-Account, X-RIVIS-Upload-Url, X-RIVIS-Mime-Type, Content-Range, X-RIVIS-Query-Status, X-RIVIS-Total-Bytes','Cache-Control':'no-store'};
 export async function dispatch(ctx,endpoint){
  const request=ctx.request,url=new URL(request.url);
@@ -160,6 +160,9 @@ export async function dispatch(ctx,endpoint){
    const hash=crypto.createHash('sha256').update(match[1]).digest('hex');
    relay=await h.database().prepare('SELECT * FROM rivis_canvas_sessions WHERE claim_hash=? AND claimed_at IS NOT NULL AND access_expires_at>?').bind(hash,Date.now()).first();
    if(!relay||!relay.sealed_session||headers.origin!==relay.origin)return error(401,'Canvas session expired');
+   // Admin management from Canvas needs a fresh login approval (step-up):
+   // the 30-day persistent claim alone must not carry admin rights.
+   if(endpoint==='admin-users'&&Date.now()-Number(relay.claimed_at||0)>12*3600000)return error(403,'ADMIN_STEP_UP_REQUIRED: Konfirmasi login admin diperlukan untuk mengelola pengguna.');
    // Never trust an ambient cookie or client-supplied account authorization.
    headers.cookie=h.COOKIE_SESSION+'='+encodeURIComponent(relay.sealed_session);
    headers.origin=h.baseUrl();delete headers.authorization;
