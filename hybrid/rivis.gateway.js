@@ -111,7 +111,7 @@ function createRivisGateway(options={}) {
         const remove=admin?'':action('delete','trash','Hapus pengguna');
         return `<div class="admin-user">
           <span aria-hidden="true" class="avatar${admin?' admin':''}${online?' online':''}">${initial}</span>
-          <div class="copy"><strong>${email}</strong><small title="${escapeHtml(user.name||'')}" >${admin?'Admin':'Pengguna'} · ${presence}</small></div>
+          <div class="copy"><strong>${email}</strong><small title="${escapeHtml(user.name||'')}" >${user.superAdmin?'Super Admin':admin?'Admin':'Pengguna'} · ${presence}</small></div>
           <div class="admin-actions">${role}${toggle}${remove}</div>
         </div>`;
       }).join(''):'Belum ada pengguna.';
