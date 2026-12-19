@@ -59,6 +59,7 @@ input::placeholder{color:#8492aa}
 .admin-actions button:hover{background:#283244;color:#fff}
 .admin-actions .delete-user,#logoutBtn:hover{color:var(--red)}
 .admin-actions .delete-user:hover{background:#40232e;color:#ffb6bb}
+.admin-actions button[data-confirm="1"]{background:#4a3418;color:#ffd28a;outline:2px solid #e3a72f;outline-offset:-2px}
 summary{padding:15px 0;color:#c0cadd;list-style:none;font-size:13px}
 summary::-webkit-details-marker{display:none}
 .chevron{margin-left:auto}
