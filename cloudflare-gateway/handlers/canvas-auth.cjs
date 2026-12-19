@@ -34,20 +34,20 @@ exports.handler=async event=>{
   if(b.email!==auth.session.user?.email)return send(409,{error:'Google account changed; restart login'});
   // A distinct revocable session prevents Canvas logout from revoking unrelated tabs.
   const session=await h.registerSession(auth.session),sealed=await h.seal(session);
-  const expiry=Math.min(session.absolute_expires_at,now+12*3600000);
+  const expiry=Math.min(session.absolute_expires_at,now+30*24*3600000);
   const result=await db.prepare('UPDATE rivis_canvas_sessions SET sealed_session=?, session_id=?, access_expires_at=? WHERE relay_id=? AND sealed_session IS NULL AND expires_at>?').bind(sealed,session.session_id,expiry,b.id,now).run();
   if(result.meta.changes!==1){
    await db.prepare('DELETE FROM rivis_sessions WHERE session_id=?').bind(session.session_id).run();
    return send(409,{error:'Login already completed'});
   }
-  return send(200,{ok:true});
+  return send(200,{ok:true,accessExpiresAt:expiry});
  }
  if(b.action==='claim'){
   if(!valid(b.claim)||hash(b.claim)!==row.claim_hash||origin!==row.origin)return send(403,{error:'Invalid Canvas credential'});
   if(row.expires_at<=now||row.access_expires_at&&row.access_expires_at<=now)return send(410,{error:'Login expired'});
   if(!row.sealed_session)return send(200,{ready:false});
   await db.prepare('UPDATE rivis_canvas_sessions SET claimed_at=? WHERE relay_id=? AND claimed_at IS NULL AND expires_at>?').bind(now,b.id,now).run();
-  return send(200,{ready:true});
+  return send(200,{ready:true,accessExpiresAt:row.access_expires_at});
  }
  return send(400,{error:'Invalid action'});
 };

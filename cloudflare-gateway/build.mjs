@@ -137,7 +137,7 @@ for(const name of names)generated.push(JSON.stringify(name)+':handler_'+name.rep
 generated.push("'qc-launch':handler_qc_launch,");
 generated.push('};');
 generated.push(String.raw`
-const bridgeEndpoints=new Set(['session','logout','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users','user-heartbeat']);
+const bridgeEndpoints=new Set(['session','logout','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','user-heartbeat']);
 const bridgeCors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type, X-RIVIS-Account, X-RIVIS-Upload-Url, X-RIVIS-Mime-Type, Content-Range, X-RIVIS-Query-Status, X-RIVIS-Total-Bytes','Cache-Control':'no-store'};
 export async function dispatch(ctx,endpoint){
  const request=ctx.request,url=new URL(request.url);
@@ -165,6 +165,13 @@ export async function dispatch(ctx,endpoint){
    headers.origin=h.baseUrl();delete headers.authorization;
    const auth=await h.activeSession({headers});
    if(auth.error)return error(401,auth.error);
+   // Sliding renewal: an actively used Canvas login stays alive up to the
+   // underlying 30-day session, refreshed at most once a day.
+   const renewTo=Math.min(auth.session.absolute_expires_at||0,Date.now()+30*24*3600000);
+   if(renewTo>relay.access_expires_at&&relay.access_expires_at-Date.now()<29*24*3600000){
+    await h.database().prepare('UPDATE rivis_canvas_sessions SET access_expires_at=? WHERE relay_id=? AND access_expires_at=?').bind(renewTo,relay.relay_id,relay.access_expires_at).run();
+    relay.access_expires_at=renewTo;
+   }
    if(auth.newCookie&&auth.session.session_id===relay.session_id){
     const sealed=await h.seal(auth.session);
     await h.database().prepare('UPDATE rivis_canvas_sessions SET sealed_session=? WHERE relay_id=? AND sealed_session=?').bind(sealed,relay.relay_id,relay.sealed_session).run();

@@ -5,6 +5,13 @@ function createRivisGateway(options={}) {
   const origin=direct?options.origin:location.origin;
   const API = direct?origin+'/api/canvas-bridge-':'/api/';
   let canvasToken='',disposed=false;
+  // Persistent Canvas login: the claim token survives reloads in this
+  // browser profile. It is origin-bound and revocable server-side, and the
+  // bridge refuses admin endpoints, so a leaked claim cannot manage users.
+  const CLAIM_KEY='rivis.canvas.claim.v1';
+  const loadClaim=()=>{try{const v=JSON.parse(localStorage.getItem(CLAIM_KEY)||'null');return v&&/^[A-Za-z0-9_-]{43}$/.test(v.claim||'')?v:null;}catch(_){return null;}};
+  const storeClaim=(claim,email,expiresAt)=>{try{localStorage.setItem(CLAIM_KEY,JSON.stringify({claim,email:email||'',expiresAt:expiresAt||0}));}catch(_){}};
+  const clearClaim=()=>{try{localStorage.removeItem(CLAIM_KEY);}catch(_){}};
   const credentials=direct?'omit':'same-origin';
   const authHeaders=()=>direct&&canvasToken?{Authorization:'Bearer '+canvasToken}:{};
   const STORAGE = 'rivis.gateway.selection.v1';
@@ -83,7 +90,7 @@ function createRivisGateway(options={}) {
     }[char]));
   }
   async function loadAdminUsers(){
-    if(currentUser?.role!=='admin')return;
+    if(direct||currentUser?.role!=='admin')return;
     const box=$('adminUsers');
     try{
       const data=await request('admin-users'),users=data.users||[];
@@ -143,7 +150,7 @@ function createRivisGateway(options={}) {
     $('storageState').dataset.state=ready?'success':signedIn?'error':'idle';
     $('folderState').textContent=ready?(storageInfo?.folder?.name||'Folder pribadi'):signedIn?'Akses belum terverifikasi':'Folder pribadi otomatis';
     if(!signedIn)$('testResult').textContent='Belum diperiksa';
-    $('adminCard').hidden=currentUser?.role!=='admin';
+    $('adminCard').hidden=direct||currentUser?.role!=='admin';
     if(currentUser?.role!=='admin')$('adminUsers').textContent='';
   }
   async function request(path, options={}, timeoutMs=90000) {
@@ -159,7 +166,7 @@ function createRivisGateway(options={}) {
       }
       const raw=await response.text();
       let body={};try{body=raw?JSON.parse(raw):{};}catch(_){body={raw:raw.slice(0,500)};}
-      if(response.status===401||response.status===403&&body.error==='account_changed'){closePair();canvasToken='';signedIn=false;verifiedSelection=false;currentUser=null;render();}
+      if(response.status===401||response.status===403&&body.error==='account_changed'){closePair();canvasToken='';if(direct)clearClaim();signedIn=false;verifiedSelection=false;currentUser=null;render();}
       if(!response.ok)throw new Error((response.status===409&&String(body.error||'').startsWith('DRIVE_JSON_QUEUE_WAIT:')?'RIVIS_QUEUE_WAIT: ':'')+(body.error||body.raw||('HTTP '+response.status+' di '+path)));
       return body;
     }finally{clearTimeout(timer);}
@@ -326,7 +333,7 @@ function createRivisGateway(options={}) {
       stopOAuthWatch();
       await request('logout', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
       closePair();
-      canvasToken='';
+      canvasToken='';clearClaim();
       if(direct)options.onDisconnect?.();
       signedIn = false;
       if(activityPulse!==null){clearInterval(activityPulse);activityPulse=null;}
@@ -479,6 +486,31 @@ function createRivisGateway(options={}) {
           metadataOutdated:payload.metadataOutdated,
           seriesScenes:Array.isArray(payload.seriesScenes)?payload.seriesScenes:[]
         });
+      } else if (d.command === 'deleteMany') {
+        // One gateway pass for the whole selection; repeat only while the
+        // Worker reports budgeted pending work (scan backfill or many cards).
+        let remainingIds=Array.isArray(d.payload?.ideaIds)?d.payload.ideaIds.map(String):[];
+        const aggregate={deletedIds:[],missingIds:[],failures:[],trashedDriveFiles:0,deletedDriveFiles:0,skippedSharedAssets:0,skippedUnverifiedAssets:0};
+        for(let step=0;step<200&&remainingIds.length;step++){
+          if(bridgePort!==port||pairedEmail!==account)throw new Error('Canvas terputus saat penghapusan.');
+          const chunk=remainingIds.slice(0,20);
+          result=await cloudMutation({action:'deleteMany',ideaIds:chunk},120000);
+          aggregate.deletedIds.push(...(result.deletedIds||[]));
+          aggregate.missingIds.push(...(result.missingIds||[]));
+          aggregate.failures.push(...(result.failures||[]));
+          aggregate.trashedDriveFiles+=Number(result.trashedDriveFiles)||0;
+          aggregate.deletedDriveFiles+=Number(result.deletedDriveFiles)||0;
+          aggregate.skippedSharedAssets+=Number(result.skippedSharedAssets)||0;
+          aggregate.skippedUnverifiedAssets+=Number(result.skippedUnverifiedAssets)||0;
+          const doneIds=new Set([...(result.deletedIds||[]),...(result.missingIds||[]),...(result.failures||[]).map(f=>String(f.ideaId))]);
+          remainingIds=remainingIds.filter(id=>!doneIds.has(id));
+          if(result?.pending!==true&&!remainingIds.length)break;
+          if(result?.phase==='scan')progress(d.requestId,'delete-scan',Number(result.completed)||0,Number(result.total)||0,'Memeriksa referensi gambar '+(Number(result.completed)||0)+'/'+(Number(result.total)||0)+'…');
+          else progress(d.requestId,'delete-trash',aggregate.deletedIds.length,aggregate.deletedIds.length+remainingIds.length,'Memindahkan gambar ke Trash…');
+          if(result?.pending!==true&&remainingIds.length&&!doneIds.size)throw new Error('Penghapusan tidak menghasilkan kemajuan. Klik Hapus lagi untuk melanjutkan.');
+        }
+        if(remainingIds.length)throw new Error('Penghapusan masih sebagian. Klik Hapus lagi untuk melanjutkan.');
+        result={...result,...aggregate,pending:false};
       } else if (d.command === 'archive' || d.command === 'delete') {
         if(d.command==='archive'){
           await ensureCloudMigration(d.requestId);
@@ -599,6 +631,19 @@ function createRivisGateway(options={}) {
     if(direct){
       $('gatewayVersion').textContent='v1.6.8';
       render();status('');
+      const saved=loadClaim();
+      if(saved&&(!saved.expiresAt||saved.expiresAt>Date.now())){
+        canvasToken=saved.claim;
+        try{
+          const session=await request('session',{},15000);
+          if(!session.connected||!session.user?.email||(saved.email&&saved.email!==session.user.email))throw Error('Sesi Canvas tersimpan tidak aktif');
+          signedIn=true;currentUser=session.user;render();
+          if(await testConnection()){
+            startActivityPulse();
+            request('user-heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+          }
+        }catch(_){canvasToken='';clearClaim();signedIn=false;currentUser=null;render();status('');}
+      }else if(saved)clearClaim();
       return;
     }
     if(oauthOnly&&params.get('oauth-only')==='1'&&!auth){
@@ -694,6 +739,7 @@ function createRivisGateway(options={}) {
           if(!data.ready||finished)return;
           cleanup();canvasToken=claim;
           const session=await request('session');
+          if(session.connected&&session.user?.email)storeClaim(claim,session.user.email,data.accessExpiresAt);
           if(!session.connected||!session.user?.email)throw Error('Sesi Canvas tidak aktif');
           signedIn=true;currentUser=session.user;render();
           if(!await testConnection()){
