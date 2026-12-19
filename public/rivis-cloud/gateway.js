@@ -101,7 +101,7 @@ function createRivisGateway(options={}) {
         const enabled=user.status==='active';
         const online=enabled&&Number.isFinite(seen)&&Date.now()-seen<=300000;
         const activity=Number.isFinite(seen)?new Date(seen).toLocaleString('id-ID',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Belum login';
-        const presence=!enabled?'Nonaktif':online?'Online':activity;
+        const presence=!enabled?'Nonaktif':online?'Online':'Offline · '+activity;
         const admin=user.role==='admin';
         const email=escapeHtml(user.email);
         const initial=escapeHtml((user.name||user.email).trim().charAt(0).toUpperCase());

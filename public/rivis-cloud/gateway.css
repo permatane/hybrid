@@ -53,7 +53,7 @@ input::placeholder{color:#8492aa}
 .avatar.admin{background:#342c4e;color:#cdb9ff}
 .avatar:after{content:"";position:absolute;right:0;bottom:0;width:9px;height:9px;border-radius:50%;border:2px solid var(--panel);background:#78869a}
 .avatar.online:after{background:var(--mint)}
-.admin-user strong{font-size:14px;font-weight:600}
+.admin-user strong{font-size:14px;font-weight:600;overflow-wrap:anywhere}
 .admin-actions{gap:4px}
 .admin-actions button{background:transparent;border:0}
 .admin-actions button:hover{background:#283244;color:#fff}
