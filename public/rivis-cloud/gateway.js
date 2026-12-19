@@ -101,7 +101,7 @@ function createRivisGateway(options={}) {
         const enabled=user.status==='active';
         const online=enabled&&Number.isFinite(seen)&&Date.now()-seen<=300000;
         const activity=Number.isFinite(seen)?new Date(seen).toLocaleString('id-ID',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Belum login';
-        const presence=!enabled?'Nonaktif':online?'Online':activity;
+        const presence=!enabled?'Nonaktif':online?'Online':'Offline · '+activity;
         const admin=user.role==='admin';
         const email=escapeHtml(user.email);
         const initial=escapeHtml((user.name||user.email).trim().charAt(0).toUpperCase());
@@ -111,7 +111,7 @@ function createRivisGateway(options={}) {
         const remove=admin?'':action('delete','trash','Hapus pengguna');
         return `<div class="admin-user">
           <span aria-hidden="true" class="avatar${admin?' admin':''}${online?' online':''}">${initial}</span>
-          <div class="copy"><strong>${email}</strong><small title="${escapeHtml(user.name||'')}" >${admin?'Admin':'Pengguna'} · ${presence}</small></div>
+          <div class="copy"><strong>${email}</strong><small title="${escapeHtml(user.name||'')}" >${user.superAdmin?'Super Admin':admin?'Admin':'Pengguna'} · ${presence}</small></div>
           <div class="admin-actions">${role}${toggle}${remove}</div>
         </div>`;
       }).join(''):'Belum ada pengguna.';

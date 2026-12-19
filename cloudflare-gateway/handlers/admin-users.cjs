@@ -10,7 +10,8 @@ exports.handler=async(event)=>{
  try{
   if(event.httpMethod==='GET'){
    const users=await db.prepare('SELECT email,name,role,status,created_at,updated_at,last_seen_at FROM rivis_users ORDER BY created_at DESC').all();
-   return h.json(200,{ok:true,superAdmin,users:users.results||[]});
+   const owner=String(process.env.RIVIS_ADMIN_EMAIL||'').trim().toLowerCase();
+   return h.json(200,{ok:true,superAdmin,users:(users.results||[]).map(u=>({...u,superAdmin:u.email===owner}))});
   }
   let body;try{body=JSON.parse(event.body||'{}');}catch(_){return h.json(400,{error:'Invalid JSON body'});}
   const action=String(body.action||''),email=h.normalizeEmail(body.email);
