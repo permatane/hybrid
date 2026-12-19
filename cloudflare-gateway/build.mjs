@@ -42,6 +42,7 @@ for(const name of runtimeNames){
 }
 const appHtml=read(path.join(root,'public','app','index.html')).replace('__RIVIS_RELEASE__',JSON.stringify(release)).replace('__RIVIS_VERSION__',release.version);
 fs.writeFileSync(path.join(dist,'app','index.html'),appHtml);
+fs.writeFileSync(path.join(dist,'app','release.json'),JSON.stringify(release));
 fs.writeFileSync(path.join(dist,'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/app/"><title>RIVIS</title><a href="/app/">Open RIVIS</a></html>');
 fs.mkdirSync(path.join(functions,'api'),{recursive:true});
 fs.mkdirSync(path.join(functions,'rivis-cloud'),{recursive:true});
