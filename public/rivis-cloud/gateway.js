@@ -535,6 +535,7 @@ function createRivisGateway(options={}) {
           if(result?.pending===true)throw new Error('Penghapusan masih sebagian. Klik Hapus lagi untuk melanjutkan.');
         }
       } else throw new Error('Perintah Cloud Gallery tidak dikenal.');
+      if(result?.timing)console.info('[RIVIS timing]',d.command,result.timing);
       reply(true, result, null);
     } catch (error) {
       status('Operasi Cloud gagal · '+String(error?.message||error).slice(0,250),'error');
