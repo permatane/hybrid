@@ -34,9 +34,16 @@ const appAssets=path.join(dist,'app','assets');fs.mkdirSync(appAssets,{recursive
 const tailwindInput=path.join(here,'tailwind.input.css');
 execFileSync(process.execPath,[path.join(here,'node_modules','tailwindcss','lib','cli.js'),'-i',tailwindInput,'-o',path.join(appAssets,'tailwind.css'),'--content',path.join(root,'hybrid','*.{js,html}'),'--minify'],{stdio:'inherit',cwd:root});
 fs.copyFileSync(path.join(here,'node_modules','jszip','dist','jszip.min.js'),path.join(appAssets,'jszip.min.js'));
-const release={version:JSON.parse(read(path.join(root,'hybrid','version.json'))).version,hashes:{}};
+const releaseVersion=JSON.parse(read(path.join(root,'hybrid','version.json'))).version;
+const release={version:releaseVersion,hashes:{}};
 for(const name of runtimeNames){
- const bytes=fs.readFileSync(path.join(root,'hybrid',name));
+ const sourceBytes=fs.readFileSync(path.join(root,'hybrid',name));
+ // Stamp deployed runtime bytes with the single-source release version. A
+ // backend-only version bump therefore changes every client hash, so even
+ // an already-installed loader (which compares hashes) detects the update,
+ // stores the new manifest and reloads with the new badge.
+ const stamp=Buffer.from(name.endsWith('.html')?'\n<!-- RIVIS release '+releaseVersion+' -->\n':'\n/* RIVIS release '+releaseVersion+' */\n');
+ const bytes=Buffer.concat([sourceBytes,stamp]);
  release.hashes[name]=createHash('sha256').update(bytes).digest('hex');
  fs.writeFileSync(path.join(runtimeDir,name),bytes);
 }

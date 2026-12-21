@@ -1948,7 +1948,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.188');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.189');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -1969,6 +1969,35 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
   assert.match(src,/fileExport=assetType==='export'&&\['application\/zip','text\/csv','application\/json'\]\.includes\(mime\)/);
   assert.match(src,/ZIP, CSV, and JSON are supported for export assets only/);
  }
+});
+
+test('update badge: backend-only version bump is detected and deployed runtime hash changes',()=>{
+ const loader=fs.readFileSync(path.join(root,'scripts/make-canvas-release.py'),'utf8');
+ const build=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
+ const version=JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version;
+ // Loader compares version as well as hashes and cache-busts the manifest.
+ assert.match(loader,/release\.json\?t='\+Date\.now\(\).*cache:'no-store'/);
+ assert.match(loader,/manifest\.version===RELEASE\.version&&NAMES\.every/);
+ assert.match(loader,/Sudah versi terbaru v'\+manifest\.version/);
+ assert.match(loader,/Update v'\+manifest\.version\+' ditemukan, memuat ulang/);
+ assert.match(loader,/Gagal memeriksa update: /);
+ assert.match(loader,/b\.textContent='v'\+RELEASE\.version/,'badge comes from stored/pinned release version');
+ // Simulate the exact regression: identical module hashes, newer version.
+ const names=['rivis.ai.js','rivis.ai-vector.js','rivis.support.js','rivis.meta-gen.html','rivis.gateway.js'];
+ const hashes=Object.fromEntries(names.map(n=>[n,'a'.repeat(64)]));
+ const isLatest=(manifest,current)=>manifest.version===current&&names.every(n=>manifest.hashes[n]===hashes[n]);
+ assert.equal(isLatest({version:'3.4.188',hashes},'3.4.188'),true);
+ assert.equal(isLatest({version:'3.4.189',hashes},'3.4.188'),false,'version-only bump must trigger store+reload, not Sudah versi terbaru');
+ // Build stamps deployed runtime bytes from the same version.json source of
+ // truth before hashing, so already-installed hash-only loaders also update.
+ assert.match(build,/const releaseVersion=JSON\.parse\(read\(path\.join\(root,'hybrid','version\.json'\)\)\)\.version/);
+ assert.match(build,/RIVIS release '\+releaseVersion/);
+ assert.ok(build.indexOf('Buffer.concat([sourceBytes,stamp])')<build.indexOf("release.hashes[name]=createHash('sha256').update(bytes)"),'hash computed after version stamp');
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'));
+ const stamped188=crypto.createHash('sha256').update(Buffer.concat([support,Buffer.from('\n/* RIVIS release 3.4.188 */\n')])).digest('hex');
+ const stampedCurrent=crypto.createHash('sha256').update(Buffer.concat([support,Buffer.from('\n/* RIVIS release '+version+' */\n')])).digest('hex');
+ assert.notEqual(stampedCurrent,stamped188,'client-visible support hash changes on version bump');
+ assert.notEqual(stampedCurrent,crypto.createHash('sha256').update(support).digest('hex'));
 });
 
 test('save/download panel: handlers bound directly with visible feedback, sticky on mobile',()=>{
