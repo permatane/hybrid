@@ -496,7 +496,7 @@ function driveReferencedAssets(item){
   ...(Array.isArray(item?.assets)?item.assets:[]),
   ...(Array.isArray(item?.cloudAssets)?item.cloudAssets:[]),
   ...(refs.cover?[refs.cover]:[]),...(refs.reference?[refs.reference]:[]),
-  ...(Array.isArray(refs.scenes)?refs.scenes:[])
+  ...(Array.isArray(refs.scenes)?refs.scenes:[]),...(Array.isArray(refs.package)?refs.package:[])
  ].filter(x=>x&&h.validFileId(String(x.driveFileId||'')));
 }
 async function boundedCloudWork(items,limit,work){
@@ -595,7 +595,7 @@ function entryAssetRefs(entry){
 async function trashVerifiedAssets(ctx,targets,ownerIdeaIds){
  const results=await boundedCloudWork(targets,DELETE_ASSET_BATCH,([fileId,asset])=>driveDeleteVerified(ctx,fileId,meta=>{
   const description=String(meta.description||''),assetId=String(asset.assetId||'');
-  return ownerIdeaIds.some(owner=>description.includes('RIVIS Cloud Asset \u00b7 Idea '+owner+' \u00b7'))||
+  return ownerIdeaIds.some(owner=>description.includes('RIVIS Cloud Asset \u00b7 Idea '+owner+' \u00b7')||description.includes('RIVIS Card Package \u00b7 Idea '+owner+' \u00b7'))||
    (assetId.length>=3&&String(meta.name||'').startsWith(assetId+'_')&&String(meta.mimeType||'').startsWith('image/'));
  },'trash'));
  const errors=results.filter(x=>x?.kind==='error');

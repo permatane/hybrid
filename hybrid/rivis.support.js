@@ -2406,17 +2406,18 @@ async function cloudImageFingerprint(blob){
 function safeAssetId(){return 'as_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,9);}
 function imageExtension(mime){return mime==='image/svg+xml'?'svg':mime==='image/jpeg'?'jpg':mime==='image/webp'?'webp':mime==='image/gif'?'gif':'png';}
 function localDateFolder(date=new Date()){return date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(date.getDate()).padStart(2,'0');}
-async function uploadCloudImage(idea,source,assetType,sceneId,fileName,existingRef,dimensions={}){
+async function uploadCloudImage(idea,source,assetType,sceneId,fileName,existingRef,dimensions={},folderPath=[]){
  if(!source)return existingRef||null;
  let blob;
  try{blob=await sourceImageBlob(source);}catch(error){throw new Error('Gagal menyiapkan '+assetType+' image: '+String(error?.message||error));}
  const fingerprint=await cloudImageFingerprint(blob);
  const mimeGuess=blob.type||'image/png';
  const exactName=fileName?(/\.(png|jpe?g|webp|gif|svg)$/i.test(fileName)?fileName:fileName+'.'+imageExtension(mimeGuess)):null;
- // Reuse only when the Drive file already has the exact metadata filename
- // inside a date folder; a legacy prefixed/root file with identical content
- // goes through the gateway rename+move path instead of a duplicate upload.
- if(existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint&&existingRef?.fileName===exactName&&/^\d{4}-\d{2}-\d{2}$/.test(existingRef?.dateFolder||''))return existingRef;
+ // Reuse only when the Drive file already has the exact original filename
+ // inside YYYY-MM-DD/Card/ (flat, unique code in every filename); a legacy prefixed/root/date-root file
+ // with identical content goes through the gateway rename+move path
+ // instead of a duplicate upload.
+ if(existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint&&existingRef?.fileName===exactName&&/^\d{4}-\d{2}-\d{2}$/.test(existingRef?.dateFolder||'')&&JSON.stringify(existingRef?.folderPath||[])===JSON.stringify(folderPath))return existingRef;
  if(blob.size>100*1024*1024)throw new Error('Gambar melebihi batas aman 100 MB per file.');
  let assetId=safeAssetId();
  try{
@@ -2431,7 +2432,7 @@ async function uploadCloudImage(idea,source,assetType,sceneId,fileName,existingR
  try{
   result=await sendCloudCommand('upload',{
    ideaId:idea.ideaId,assetId,sceneId:sceneId||'',assetType,fileName:name,mimeType,size:blob.size,blob,
-   dateFolder:localDateFolder(),
+   dateFolder:localDateFolder(),folderPath,contentHash:/^[a-f0-9]{64}$/.test(fingerprint)?fingerprint:undefined,
    existingDriveFileId:existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint?existingRef.driveFileId:undefined,
    width:Number(dimensions.width||idea.generatedImageWidth)||undefined,
    height:Number(dimensions.height||idea.generatedImageHeight)||undefined,
@@ -2449,32 +2450,108 @@ function updateCloudGalleryCache(idea){
  if($('rvCloudGalleryGrid')&&!cloudBulkProgress)renderCloudGallery(cloudGalleryItems.slice(0,CLOUD_GALLERY_PAGE_SIZE),1,Math.max(cloudGalleryTotal,cloudGalleryItems.length));
 }
 
+
+// Extracted complete card package, FLAT in YYYY-MM-DD/Card/ (every file
+// already carries the unique card code, so no per-card subfolder) — same
+// contents as the card ZIP extraction, stored loose in Drive (no ZIP).
+function buildCardPackageFiles(idea){
+ const base=getCardBaseFilename(idea),files=[];
+ const add=(fileName,mimeType,content)=>files.push({fileName,mimeType,content:String(content??''),folderPath:['Card']});
+ const promptContent=`RICH VECTOR IDEA STUDIO - ASSET BRIEF
+--------------------------------------------------
+Card Code: ${getCardUniqueCode(idea).toUpperCase()}
+Concept Name: ${idea.conceptName}
+Category: ${idea.categoryName||'-'} / ${idea.subcategory||'-'}
+Production Type: ${idea.productionType||'single'}
+Asset Type: ${idea.suggestedAssetType||'-'}
+Visual Style: ${idea.creativeDirection||'-'}
+Composition: ${idea.suggestedComposition||'-'}
+Color Palette: ${idea.suggestedColorPalette||'-'}
+${idea.colorPaletteHex?`Extracted HEX Palette: ${idea.colorPaletteHex.join(', ')}\n`:''}Target Buyer: ${idea.targetBuyer||'-'}
+Commercial Use: ${idea.commercialUseCase||'-'}
+Opportunity Score: ${calculateOpportunityScore(idea).totalScore===null?'Belum dinilai':calculateOpportunityScore(idea).totalScore+'/100'}
+
+IMAGE GENERATION PROMPT:
+${idea.finalGenerationPrompt}
+`;
+ add(base+'_prompt.txt','text/plain',promptContent);
+ if(idea.metadata){
+  const meta=normalizeAdobeStockMetadata(idea,idea.metadata);
+  add(base+'_metadata.txt','text/plain',`ADOBE STOCK METADATA & SEO
+--------------------------------------------------
+Card Code: ${getCardUniqueCode(idea).toUpperCase()}
+Concept: ${idea.conceptName}
+Filename (CSV): ${getMetadataAssetFilename(idea)}
+Title: ${meta.stockTitle}
+Category: ${meta.adobeCategoryCode} (${meta.adobeCategory})
+Releases: ${meta.releases||'(empty)'}
+AI Disclosure: ${meta.aiDisclosure!==false?'Yes (Generative AI)':'No'}
+
+Keywords (${meta.keywords.length} tags ordered by relevance):
+${meta.keywords.join(', ')}
+`);
+  add(base+'_metadata.csv','text/csv',buildAdobeStockCsv([idea]));
+ }
+ add(base+'_blueprint.json','application/json',readonlyBlueprintText(idea));
+ if(idea.productionType==='series'&&Array.isArray(idea.seriesScenes)){
+  add(base+'_series_bible.json','application/json',JSON.stringify({seriesTitle:idea.conceptName,seriesBible:idea.seriesBible||{},seriesLength:idea.seriesScenes.length,continuityLock:idea.seriesContinuityLock!==false,anchorReference:idea.seriesAnchorReference!==false,scenes:idea.seriesScenes.map((scene,i)=>({sceneNumber:i+1,sceneTitle:scene.sceneTitle,narrativeBeat:scene.narrativeBeat,mainAction:scene.mainAction,interaction:scene.interaction,camera:scene.camera,environment:scene.environment,finalGenerationPrompt:scene.finalGenerationPrompt}))},null,2));
+  const sceneRows=[],prompts=[];
+  idea.seriesScenes.forEach((scene,i)=>{const sceneIdea=seriesSceneAssetIdea(idea,scene,i);prompts.push(`SCENE ${String(i+1).padStart(2,'0')} — ${sceneIdea.conceptName}\n${scene.finalGenerationPrompt||''}`);if(scene.metadata)sceneRows.push(buildAdobeStockCsvRow(sceneIdea,scene.metadata));});
+  add(base+'_scene_prompts.txt','text/plain',prompts.join('\n\n'));
+  if(sceneRows.length)add(base+'_scene_metadata.csv','text/csv','Filename,Title,Keywords,Category,Releases\r\n'+sceneRows.join('\r\n'));
+ }
+ const jsonClean={...idea,cardCode:getCardUniqueCode(idea).toUpperCase(),exportedFilename:getMetadataAssetFilename(idea)};
+ delete jsonClean.generatedImageUrl;delete jsonClean.generatedImagePreviewUrl;delete jsonClean.visualPreflightPending;delete jsonClean.cloudAssetRefs;delete jsonClean.cloudAssets;
+ if(Array.isArray(jsonClean.seriesScenes))jsonClean.seriesScenes=jsonClean.seriesScenes.map(scene=>{const copy={...scene};delete copy.generatedImageUrl;delete copy.generatedImagePreviewUrl;return copy;});
+ if(jsonClean.metadata)jsonClean.metadata=normalizeAdobeStockMetadata(idea,jsonClean.metadata);
+ add(base+'_data.json','application/json',JSON.stringify(jsonClean,null,2));
+ return files;
+}
+async function uploadCloudPackageFile(idea,file,existingRef){
+ const blob=new Blob([file.content],{type:file.mimeType});
+ const fingerprint=await cloudImageFingerprint(blob);
+ if(existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint&&existingRef?.fileName===file.fileName&&JSON.stringify(existingRef?.folderPath||[])===JSON.stringify(file.folderPath))return existingRef;
+ let assetId=safeAssetId();
+ try{
+  const key=String(idea.ideaId||'')+'|cardfile|'+file.fileName;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+  assetId='as_'+Array.from(new Uint8Array(digest)).slice(0,16).map(x=>x.toString(16).padStart(2,'0')).join('');
+ }catch(_){}
+ const result=await sendCloudCommand('upload',{ideaId:idea.ideaId,assetId,sceneId:'',assetType:'cardfile',fileName:file.fileName,mimeType:file.mimeType,size:blob.size,blob,dateFolder:localDateFolder(),folderPath:file.folderPath,contentHash:/^[a-f0-9]{64}$/.test(fingerprint)?fingerprint:undefined,existingDriveFileId:existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint?existingRef.driveFileId:undefined,version:1});
+ const asset=result.asset||result;
+ return {...asset,fingerprint,assetType:'cardfile'};
+}
+
 async function saveIdeaToCloud(sourceIdea,referenceSourceOverride=null){
  if(isOfflineDemo(sourceIdea)||offlineTestMode)throw new Error('Demo offline tidak dapat disimpan ke Cloud.');
  const referenceSource=referenceSourceOverride||sourceIdea.referenceImageBlob||sourceIdea.referenceImageFile||sourceIdea.referenceImageUrl||sourceIdea.refImageUrl||sourceIdea.referenceImageDataUrl||null;
  const idea={...sourceIdea,seriesScenes:Array.isArray(sourceIdea.seriesScenes)?sourceIdea.seriesScenes.map(scene=>({...scene})):sourceIdea.seriesScenes},old=idea.cloudAssetRefs||{};
  delete idea.referenceImageBlob;delete idea.referenceImageFile;
- const refs={cover:old.cover||null,reference:old.reference||null,scenes:[]};
+ const refs={cover:old.cover||null,reference:old.reference||null,scenes:[],package:[]};
  const base=getCardBaseFilename(idea);
  const tasks=[];
- if(idea.generatedImageUrl)tasks.push(async()=>{refs.cover=await uploadCloudImage(idea,idea.generatedImageUrl,'generated','',base,old.cover,{width:idea.generatedImageWidth,height:idea.generatedImageHeight,megapixels:idea.megapixels});});
- if(referenceSource)tasks.push(async()=>{refs.reference=await uploadCloudImage(idea,referenceSource,'reference','',base+'-reference',old.reference);});
+ if(idea.generatedImageUrl)tasks.push(async()=>{refs.cover=await uploadCloudImage(idea,idea.generatedImageUrl,'generated','',base,old.cover,{width:idea.generatedImageWidth,height:idea.generatedImageHeight,megapixels:idea.megapixels},['Card']);});
+ if(referenceSource)tasks.push(async()=>{refs.reference=await uploadCloudImage(idea,referenceSource,'reference','',base+'-reference',old.reference,{},['Card']);});
  if(Array.isArray(idea.seriesScenes)){
   for(let i=0;i<idea.seriesScenes.length;i++){
    const scene=idea.seriesScenes[i];scene.sceneId=scene.sceneId||idea.ideaId+'_scene_'+(i+1);
    const previous=(old.scenes||[]).find(x=>String(x.sceneId)===String(scene.sceneId));
    if(scene.generatedImageUrl)tasks.push(async()=>{
-    const sceneBase=getCardBaseFilename(seriesSceneAssetIdea(idea,scene,i));const asset=await uploadCloudImage(idea,scene.generatedImageUrl,'generated',scene.sceneId,sceneBase,previous,{width:scene.generatedImageWidth||scene.width,height:scene.generatedImageHeight||scene.height,megapixels:scene.megapixels});
+    const sceneBase=getCardBaseFilename(seriesSceneAssetIdea(idea,scene,i));const asset=await uploadCloudImage(idea,scene.generatedImageUrl,'generated',scene.sceneId,sceneBase,previous,{width:scene.generatedImageWidth||scene.width,height:scene.generatedImageHeight||scene.height,megapixels:scene.megapixels},['Card']);
     refs.scenes.push({...asset,sceneId:scene.sceneId});scene.activeAssetId=asset?.assetId||scene.activeAssetId||'';
    });
    else if(previous)refs.scenes.push(previous);
   }
  }
+ for(const file of buildCardPackageFiles(idea)){
+  const previous=(old.package||[]).find(x=>x.fileName===file.fileName);
+  tasks.push(async()=>{refs.package.push(await uploadCloudPackageFile(idea,file,previous));});
+ }
  let taskIndex=0;
  const workers=Array.from({length:Math.min(2,tasks.length)},async()=>{while(taskIndex<tasks.length){const task=tasks[taskIndex++];await task();}});
  await Promise.all(workers);
  idea.cloudAssetRefs=refs;
- idea.cloudAssets=[refs.cover,refs.reference,...refs.scenes].filter(Boolean);
+ idea.cloudAssets=[refs.cover,refs.reference,...refs.scenes,...refs.package].filter(Boolean);
  idea.coverAssetId=refs.cover?.assetId||idea.coverAssetId||'';
  const sourcePrompts=Array.isArray(idea.cloudPrompts)?idea.cloudPrompts:(Array.isArray(idea.prompts)?idea.prompts:[]);
  const promptText=String(idea.simplePrompt||idea.finalGenerationPrompt||idea.visualPrompt||'').trim();
@@ -3402,8 +3479,9 @@ async function saveAllToCloud(button){
 }
 
 async function saveAllFilesToCloud(button){
- // One click, no duplication: date folder YYYY-MM-DD/ is the main Drive
- // structure holding the exact-name raster masters plus metadata + manifest.
+ // One click, no duplication: YYYY-MM-DD/Card/ (flat) holds the extracted
+ // complete card package (single raster master), YYYY-MM-DD/Files/ holds
+ // the combined metadata.csv + manifest.
  if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');setSaveDownloadStatus('Belum terhubung ke Google. Klik Reconnect Google di Cloud Gallery, lalu coba lagi.','error');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan All Files.','error');return;}
  if(cloudBulkProgress){setSaveDownloadStatus('Proses simpan ke Cloud sedang berlangsung. Tunggu sampai selesai.','info');showToast('Proses simpan ke Cloud sedang berlangsung.','info');return;}
  const old=button?.innerHTML||'Cloud All Files<small>kartu + metadata.csv</small>';
@@ -3418,10 +3496,13 @@ async function saveAllFilesToCloud(button){
   const withMetadata=ideas.filter(i=>i.metadata||(i.productionType==='series'&&i.seriesScenes?.some(scene=>scene.metadata)));
   if(!withMetadata.length)throw new Error('Belum ada metadata untuk metadata.csv. Generate metadata kartu terlebih dahulu.');
   const csv=buildAdobeStockCsv(withMetadata);
-  const now=new Date(),dateFolder=localDateFolder(now),hhmm=String(now.getHours()).padStart(2,'0')+String(now.getMinutes()).padStart(2,'0');
-  const csvName='metadata_'+hhmm+'.csv';
-  const manifestName='manifest_'+hhmm+'.json';
-  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmm,dateFolder,svgFolder:dateFolder+'/svg',createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',filename,svgFilename:filename,rasterFilename:i.cloudAssetRefs?.cover?.fileName||getCardBaseFilename(i)+'.png'};})},null,2);
+  const now=new Date(),dateFolder=localDateFolder(now),hhmmss=String(now.getHours()).padStart(2,'0')+String(now.getMinutes()).padStart(2,'0')+String(now.getSeconds()).padStart(2,'0');
+  // Globally unique, self-describing names: date+seconds+card count keep
+  // the file identifiable beside other metadata and avoid same-minute
+  // collisions on repeat saves.
+  const csvName='metadata_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.csv';
+  const manifestName='manifest_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.json';
+  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmmss,dateFolder,cardFolder:dateFolder+'/Card',filesFolder:dateFolder+'/Files',svgFolder:dateFolder+'/Files/svg',createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i),base=getCardBaseFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',cardFolder:dateFolder+'/Card',filename,svgFilename:filename,rasterFilename:i.cloudAssetRefs?.cover?.fileName||base+'.png'};})},null,2);
   const batchId='export_'+Date.now().toString(36);
   const uploads=[
    {fileName:csvName,mimeType:'text/csv',blob:new Blob([csv],{type:'text/csv'})},
@@ -3429,11 +3510,11 @@ async function saveAllFilesToCloud(button){
   ];
   let fallback=false;
   for(const up of uploads){
-   const result=await sendCloudCommand('upload',{ideaId:batchId,assetId:'exp_'+up.fileName.replace(/[^a-zA-Z0-9]/g,'_').slice(0,48),sceneId:'',assetType:'export',fileName:up.fileName,mimeType:up.mimeType,size:up.blob.size,blob:up.blob,version:1,dateFolder});
+   const result=await sendCloudCommand('upload',{ideaId:batchId,assetId:'exp_'+up.fileName.replace(/[^a-zA-Z0-9]/g,'_').slice(0,48),sceneId:'',assetType:'export',fileName:up.fileName,mimeType:up.mimeType,size:up.blob.size,blob:up.blob,version:1,dateFolder,folderPath:['Files']});
    const asset=result.asset||result;
    if(asset.dateFolderFallback===true||result.dateFolderFallback===true||asset.exportFolderFallback===true||result.exportFolderFallback===true)fallback=true;
   }
-  const location='RIVIS CLOUD LIBRARY/'+(fallback?'':dateFolder+'/')+csvName;
+  const location='RIVIS CLOUD LIBRARY/'+(fallback?'':dateFolder+'/Files/')+csvName;
   const cardNote=cards.failures.length?cards.saved+'/'+cards.total+' kartu tersimpan ('+cards.failures.length+' gagal; pertama: '+cards.failures[0].name+' — '+cards.failures[0].error+')':cards.saved+' kartu tersimpan';
   const summary='Selesai: '+cardNote+' + metadata.csv & manifest di '+location+(fallback?' (folder tanggal tidak dapat dibuat, file masuk root)':'');
   cloudSyncStatus(summary);

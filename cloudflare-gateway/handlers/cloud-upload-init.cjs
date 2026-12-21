@@ -19,34 +19,58 @@ exports.handler=async(event)=>{
   const rasterMime=['image/png','image/jpeg','image/webp','image/gif'].includes(mime);
   const svgReference=mime==='image/svg+xml'&&assetType==='reference';
   const fileExport=assetType==='export'&&['application/zip','text/csv','application/json'].includes(mime);
-  if(!rasterMime&&!svgReference&&!fileExport)return h.json(415,{error:'Only PNG, JPEG, WEBP, or GIF images are accepted; SVG is supported for reference assets only; ZIP, CSV, and JSON are supported for export assets only'},headers);
+  const cardFile=assetType==='cardfile'&&['text/plain','text/csv','application/json'].includes(mime);
+  if(!rasterMime&&!svgReference&&!fileExport&&!cardFile)return h.json(415,{error:'Only PNG, JPEG, WEBP, or GIF images are accepted; SVG is supported for reference assets only; ZIP, CSV, and JSON are supported for export assets only; TXT, CSV, and JSON are supported for card package files only'},headers);
   const size=Number(body.size);
   if(!Number.isSafeInteger(size)||size<1||size>100*1024*1024)return h.json(413,{error:'Asset size must be between 1 byte and 100 MB'},headers);
   const fileName=safeName(body.fileName||assetId+'.'+(mime.split('/')[1]||'png'));
-  // Date is the main structure: every new asset (card master, reference,
-  // scene, metadata/manifest export) lands in RIVIS CLOUD LIBRARY/YYYY-MM-DD/
-  // with its exact original filename (no assetId_ prefix, no -cover rename),
-  // matching the filename stem in the combined metadata.csv. The client
-  // sends its local save date; the catalog JSON stays app-managed in root.
+  // Date is the main structure, split by purpose:
+  //   YYYY-MM-DD/Card/         extracted card packages, FLAT (unique code
+  //                            master raster + prompt/blueprint/metadata)
+  //   YYYY-MM-DD/Files/        combined metadata.csv + manifest
+  //                            (future SVG finals under Files/svg/)
+  // Exact original filenames, no assetId_ prefix, no -cover rename; the
+  // raster has no -edt, only the SVG/metadata filename uses -edt.svg.
+  // The client sends its local save date + folderPath segments; the
+  // catalog JSON stays app-managed in the library root.
   const today=new Date().toISOString().slice(0,10);
   const dateFolder=body.dateFolder===undefined||body.dateFolder==='' ? today : String(body.dateFolder);
   if(!h.isDateFolderName(dateFolder))return h.json(400,{error:'Invalid dateFolder (expected YYYY-MM-DD)'},headers);
+  const rawPath=Array.isArray(body.folderPath)?body.folderPath.map(x=>String(x)):(fileExport?['Files']:[]);
+  const segmentOk=x=>/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)&&x!=='.'&&x!=='..';
+  const pathOk=rawPath.length<=3&&rawPath.every(segmentOk)&&
+   (rawPath.length===0||rawPath[0]==='Card'||rawPath[0]==='Files')&&
+   (rawPath[0]!=='Files'||rawPath.length===1||(rawPath.length===2&&rawPath[1]==='svg'))&&
+   (rawPath[0]!=='Card'||rawPath.length===1);
+  if(!pathOk)return h.json(400,{error:'Invalid folderPath (expected Card or Files[/svg])'},headers);
+  const folderPath=rawPath;
+  const contentHash=/^[a-f0-9]{64}$/.test(String(body.contentHash||''))?String(body.contentHash):'';
+  const auth={'Authorization':'Bearer '+state.session.access_token};
+  async function findOrCreateFolder(name,parentId,description){
+   const q=`trashed = false and name = '${name.replace(/'/g,"\\'")}' and mimeType = 'application/vnd.google-apps.folder' and '${parentId}' in parents`;
+   const lookup='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields='+encodeURIComponent('files(id,name,mimeType,parents)')+'&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true';
+   const found=await fetch(lookup,{headers:auth});
+   const foundBody=found.ok?await found.json().catch(()=>({})):{} ;
+   const existing=(foundBody.files||[]).find(x=>h.validFileId(x.id)&&(x.parents||[]).includes(parentId));
+   if(existing)return existing.id;
+   const created=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,parents&supportsAllDrives=true',{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder',parents:[parentId],description})});
+   const createdBody=await created.json().catch(()=>({}));
+   return created.ok&&h.validFileId(createdBody.id)?createdBody.id:null;
+  }
   let targetFolderId=folderId,dateFolderFallback=false;
   try{
-   const q=`trashed = false and name = '${dateFolder}' and mimeType = 'application/vnd.google-apps.folder' and '${folderId}' in parents`;
-   const lookup='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields='+encodeURIComponent('files(id,name,mimeType,parents)')+'&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true';
-   const found=await fetch(lookup,{headers:{Authorization:'Bearer '+state.session.access_token}});
-   const foundBody=found.ok?await found.json().catch(()=>({})):{} ;
-   const existing=(foundBody.files||[]).find(x=>h.validFileId(x.id)&&(x.parents||[]).includes(folderId));
-   if(existing)targetFolderId=existing.id;
+   let cursor=await findOrCreateFolder(dateFolder,folderId,'RIVIS batch '+dateFolder+' · Card/ paket kartu terekstraksi + Files/ metadata gabungan');
+   if(!cursor)dateFolderFallback=true;
    else{
-    const created=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,parents&supportsAllDrives=true',{method:'POST',headers:{Authorization:'Bearer '+state.session.access_token,'Content-Type':'application/json'},body:JSON.stringify({name:dateFolder,mimeType:'application/vnd.google-apps.folder',parents:[folderId],description:'RIVIS batch '+dateFolder+' · master gambar + metadata.csv + manifest (SVG final di subfolder svg/)'})});
-    const createdBody=await created.json().catch(()=>({}));
-    if(created.ok&&h.validFileId(createdBody.id))targetFolderId=createdBody.id;
-    else dateFolderFallback=true; // drive.file may not allow a child of a pre-existing folder; exact-name root file is the fallback.
+    for(const segment of folderPath){
+     const desc=segment==='Card'?'RIVIS Card · ekstraksi semua card '+dateFolder:segment==='Files'?'RIVIS Files · metadata gabungan '+dateFolder+' (SVG final di svg/)':'RIVIS '+folderPath.join('/')+' · '+dateFolder;
+     cursor=await findOrCreateFolder(segment,cursor,desc);
+     if(!cursor){dateFolderFallback=true;break;}
+    }
+    if(cursor)targetFolderId=cursor;
    }
   }catch(_){dateFolderFallback=true;}
-  const folderInfo={dateFolder,dateFolderId:dateFolderFallback?undefined:targetFolderId,dateFolderFallback,exportFolderId:fileExport&&!dateFolderFallback?targetFolderId:undefined,exportFolderFallback:fileExport?dateFolderFallback:undefined};
+  const folderInfo={dateFolder,folderPath,dateFolderId:dateFolderFallback?undefined:targetFolderId,dateFolderFallback,exportFolderId:fileExport&&!dateFolderFallback?targetFolderId:undefined,exportFolderFallback:fileExport?dateFolderFallback:undefined};
   // Legacy asset with identical content (client fingerprint match): rename it
   // to the exact metadata filename and move it into the date folder instead
   // of uploading a duplicate. Ownership is verified before touching it.
@@ -54,7 +78,7 @@ exports.handler=async(event)=>{
    try{
     const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(body.existingDriveFileId)+'?fields=id,name,mimeType,size,parents,description&supportsAllDrives=true',{headers:{Authorization:'Bearer '+state.session.access_token}});
     const meta=metaRes.ok?await metaRes.json().catch(()=>({})):{};
-    const owned=String(meta.description||'').includes('RIVIS Cloud Asset · Idea '+body.ideaId+' ·')||String(meta.name||'').startsWith(assetId+'_');
+    const owned=String(meta.description||'').includes('RIVIS Cloud Asset · Idea '+body.ideaId+' ·')||String(meta.description||'').includes('RIVIS Card Package · Idea '+body.ideaId+' ·')||String(meta.name||'').startsWith(assetId+'_');
     if(meta.id&&meta.mimeType===mime&&Number(meta.size)===size&&owned&&await h.isInsideLibrary(state.session.access_token,folderId,meta.parents)){
      const oldParents=(meta.parents||[]).filter(x=>x!==targetFolderId);
      const move=oldParents.length&&!dateFolderFallback?'&addParents='+encodeURIComponent(targetFolderId)+'&removeParents='+oldParents.map(encodeURIComponent).join(','):'';
@@ -64,7 +88,8 @@ exports.handler=async(event)=>{
     }
    }catch(_){/* fall through to a fresh exact-name upload */}
   }
-  const metadata={name:fileName,mimeType:mime,parents:[targetFolderId],description:fileExport?'RIVIS All Files export · '+dateFolder+' · metadata.csv + manifest':'RIVIS Cloud Asset · Idea '+body.ideaId+' · '+assetType};
+  const ownerDesc=fileExport?'RIVIS All Files export · '+dateFolder+' · metadata.csv + manifest':cardFile?'RIVIS Card Package · Idea '+body.ideaId+' · '+assetType:'RIVIS Cloud Asset · Idea '+body.ideaId+' · '+assetType;
+  const metadata={name:fileName,mimeType:mime,parents:[targetFolderId],description:ownerDesc+(contentHash?' · sha256:'+contentHash:'')};
   // Reuse a previously uploaded Drive file when indexing failed on an earlier attempt.
   // This requires a stable assetId derived from idea + type + image fingerprint.
   try {
@@ -74,9 +99,19 @@ exports.handler=async(event)=>{
    let matches;try{matches=await fetch(lookup,{headers:{Authorization:'Bearer '+state.session.access_token},signal:lookupControl.signal});}finally{clearTimeout(lookupTimer);}
    if(matches.ok){
     const found=await matches.json();
-    const match=(found.files||[]).find(x=>x.id&&x.name===metadata.name&&x.mimeType===mime&&Number(x.size)===size&&(x.parents||[]).includes(targetFolderId)&&(fileExport||String(x.description||'').includes('RIVIS Cloud Asset · Idea '+body.ideaId+' ·')));
-    if(match)return h.json(200,{ok:true,recovered:true,existingFileId:match.id,assetId,ideaId:body.ideaId,fileName,mimeType:mime,size,
+    const ownedBy=x=>fileExport?String(x.description||'').includes('RIVIS All Files export · '+dateFolder+' ·'):(String(x.description||'').includes('RIVIS Cloud Asset · Idea '+body.ideaId+' ·')||String(x.description||'').includes('RIVIS Card Package · Idea '+body.ideaId+' ·'));
+    const sameName=(found.files||[]).filter(x=>x.id&&x.name===metadata.name&&x.mimeType===mime&&(x.parents||[]).includes(targetFolderId)&&ownedBy(x));
+    const identical=sameName.find(x=>Number(x.size)===size&&(!contentHash||String(x.description||'').includes('sha256:'+contentHash)));
+    if(identical)return h.json(200,{ok:true,recovered:true,existingFileId:identical.id,assetId,ideaId:body.ideaId,fileName,mimeType:mime,size,
       assetType,sceneId:String(body.sceneId||''),width:Number(body.width)||null,height:Number(body.height)||null,megapixels:Number(body.megapixels)||null,version:Number(body.version)||1,sourceAssetId:String(body.sourceAssetId||''),...folderInfo},headers);
+    // Same owned name, changed content: update that Drive file in place via
+    // a resumable media session instead of creating a duplicate name.
+    if(sameName.length){
+     const upd=await fetch('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(sameName[0].id)+'?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,webViewLink,size',{method:'PATCH',headers:{...auth,'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':mime,'X-Upload-Content-Length':String(size)},body:JSON.stringify({name:fileName,description:metadata.description})});
+     const updLocation=upd.headers?.get?.('location')||upd.headers?.get?.('Location')||'';
+     if(upd.ok&&/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(updLocation))
+      return h.json(200,{ok:true,updateFileId:sameName[0].id,assetId,ideaId:body.ideaId,fileName,mimeType:mime,size,uploadUrl:updLocation,assetType,sceneId:String(body.sceneId||''),width:Number(body.width)||null,height:Number(body.height)||null,megapixels:Number(body.megapixels)||null,version:Number(body.version)||1,sourceAssetId:String(body.sourceAssetId||''),...folderInfo},headers);
+    }
    }
   }catch(_){/* The lookup is optional; an inaccessible/missing index must not block a fresh upload. */}
 

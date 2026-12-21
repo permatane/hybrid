@@ -12,6 +12,7 @@ const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'imag
 // client declares assetType=export (init already enforces the same pairing
 // before issuing the resumable session URL).
 const EXPORT_MIME_TYPES = new Set(['application/zip', 'text/csv', 'application/json']);
+const CARDFILE_MIME_TYPES = new Set(['text/plain', 'text/csv', 'application/json']);
 const DRIVE_TIMEOUT_MS = 30000;
 
 function uploadSessionUrl(value) {
@@ -51,7 +52,7 @@ exports.handler = async (event) => {
     const assetType=event.headers?.['x-rivis-asset-type'] || event.headers?.['X-Rivis-Asset-Type'] || '';
     const contentRange=event.headers?.['content-range'] || event.headers?.['Content-Range'] || '';
     if (!uploadSessionUrl(uploadUrl)) return h.json(400,{error:'Invalid or expired Google Drive upload URL. Reconnect Google and retry.'},headers);
-    const mimeAllowed=IMAGE_MIME_TYPES.has(mimeType)||(assetType==='export'&&EXPORT_MIME_TYPES.has(mimeType));
+    const mimeAllowed=IMAGE_MIME_TYPES.has(mimeType)||(assetType==='export'&&EXPORT_MIME_TYPES.has(mimeType))||(assetType==='cardfile'&&CARDFILE_MIME_TYPES.has(mimeType));
     if (!mimeAllowed) return h.json(415,{error:'Unsupported upload MIME type for asset type '+(assetType||'(missing)')+': '+mimeType},headers);
     const auth={'Authorization':'Bearer '+state.session.access_token,'Content-Type':mimeType};
     const isStatus=String(event.headers?.['x-rivis-query-status'] || event.headers?.['X-Rivis-Query-Status'] || '') === '1';

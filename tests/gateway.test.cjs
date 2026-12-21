@@ -1799,7 +1799,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.182');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.183');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -1810,9 +1810,9 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/async function saveAllFilesToCloud/);
  assert.match(support,/assetType:'export',fileName:up\.fileName,mimeType:up\.mimeType/);
  assert.match(support,/async function buildAllFilesZip/);
- assert.match(support,/metadata_'\+hhmm\+'\.csv/);
+ assert.match(support,/metadata_'\+dateFolder\+'_'\+hhmmss\+'_'\+withMetadata\.length\+'cards\.csv/);
  const initSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
- assert.match(initSrc,/name:dateFolder,mimeType:'application\/vnd\.google-apps\.folder',parents:\[folderId\]/);
+ assert.match(initSrc,/findOrCreateFolder\(dateFolder,folderId/);
  assert.match(initSrc,/dateFolderFallback/);
  const init=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
  const complete=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-complete.cjs'),'utf8');
@@ -1857,11 +1857,11 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
  // Sequence: save all cards first, then upload only CSV + manifest.
  assert.ok(fn.indexOf('await saveAllToCloud(null)')<fn.indexOf("mimeType:'text/csv'"),'cards saved before metadata upload');
  assert.match(fn,/buildAdobeStockCsv\(withMetadata\)/);
- assert.match(fn,/metadata_'\+hhmm\+'\.csv/);
- assert.match(fn,/manifest_'\+hhmm\+'\.json/);
- assert.match(fn,/dateFolder,svgFolder:dateFolder\+'\/svg'/);
+ assert.match(fn,/metadata_'\+dateFolder\+'_'\+hhmmss\+'_'\+withMetadata\.length\+'cards\.csv/);
+ assert.match(fn,/manifest_'\+dateFolder\+'_'\+hhmmss\+'_'\+withMetadata\.length\+'cards\.json/);
+ assert.match(fn,/cardFolder:dateFolder\+'\/Card',filesFolder:dateFolder\+'\/Files',svgFolder:dateFolder\+'\/Files\/svg'/);
  assert.match(fn,/rasterFilename:/);
- assert.match(fn,/RIVIS CLOUD LIBRARY\/'\+\(fallback\?'':dateFolder\+'\/'\)\+csvName/);
+ assert.match(fn,/RIVIS CLOUD LIBRARY\/'\+\(fallback\?'':dateFolder\+'\/Files\/'\)\+csvName/);
  assert.match(fn,/mimeType:'application\/json'/);
  assert.doesNotMatch(fn,/buildAllFilesZip|application\/zip/,'no duplicate image ZIP in cloud save');
  // Partial-failure reporting + retry safety.
@@ -1896,7 +1896,7 @@ test('downloads restored to pre-2026-12-18 original: no WORKBENCH: no date folde
  assert.match(allFiles,/zip\.file\(`series\/\$\{getCardBaseFilename\(idea\)\}\/series_bible\.json`/);
  assert.match(allFiles,/zip\.file\('metadata\.csv','Filename,Title,Keywords,Category,Releases/,'combined metadata.csv at root, original name');
  // No date-main structure, manifest, or svg folder inside downloads.
- assert.doesNotMatch(allFiles,/dateFolder|manifest|svg\/|metadata_'\+hhmm/);
+ assert.doesNotMatch(allFiles,/dateFolder|manifest|svg\/|metadata_'\+dateFolder/);
  // Download All Cards (originally Download All Card): one ZIP per card named
  // <base>.zip; non-series entries at ZIP root with original base naming.
  const allCards=slice('async function handleDownloadAllCardsZip','function getResultZipFilename');
@@ -1933,7 +1933,7 @@ test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and
    ['application/zip','files_1037.zip','PK\x03\x04zip','zip']
   ]){
    const bytes=Buffer.from(content);
-   const driveFile={id:'exportfile_'+format,name:fileName,mimeType,size:String(bytes.length),parents:['datefolder1']};
+   const driveFile={id:'exportfile_'+format,name:fileName,mimeType,size:String(bytes.length),parents:['filesfolder1']};
    const seen=[];
    global.fetch=async(url,opts={})=>{
     const uri=String(url);seen.push((opts.method||'GET')+' '+uri.split('?')[0]);
@@ -1941,11 +1941,12 @@ test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and
     if(uri.includes('/drive/v3/files?q=')){
      const q=decodeURIComponent(uri);
      if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+     if(q.includes("name = 'Files'"))return resp({files:[{id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}]});
      return resp({files:[]});
     }
     if(uri.includes('/upload/drive/v3/files?uploadType=resumable')&&opts.method==='POST'){
      assert.equal(opts.headers['X-Upload-Content-Type'],mimeType);
-     assert.equal(JSON.parse(opts.body).parents[0],'datefolder1');assert.equal(JSON.parse(opts.body).name,fileName,'exact filename, no prefix');
+     assert.equal(JSON.parse(opts.body).parents[0],'filesfolder1','combined metadata lands in YYYY-MM-DD/Files/');assert.equal(JSON.parse(opts.body).name,fileName,'exact filename, no prefix');
      return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=export_'+format});
     }
     if(uri.includes('/upload/drive/v3/files')&&opts.method==='PUT'){
@@ -1957,6 +1958,8 @@ test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and
      return resp(driveFile,201);
     }
     if(uri.includes('/drive/v3/files/exportfile_'+format))return resp(driveFile);
+    if(uri.includes('/drive/v3/files/filesfolder1'))
+     return resp({id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']});
     if(uri.includes('/drive/v3/files/datefolder1'))
      return resp({id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']});
     throw Error('Unexpected Drive call '+uri);
@@ -1980,7 +1983,7 @@ test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and
   // Same MIME without assetType=export must still be rejected at chunk layer,
   // and card image MIME restrictions are unchanged.
   global.fetch=async()=>{throw Error('must not reach Drive');};
-  for(const [mimeType,assetType] of [['text/csv','generated'],['application/json',''],['application/zip','reference'],['text/plain','export'],['image/tiff','generated']]){
+  for(const [mimeType,assetType] of [['text/csv','generated'],['application/json',''],['application/zip','reference'],['text/plain','export'],['text/plain','generated'],['text/csv','reference'],['image/tiff','generated']]){
    const res=await cloudUploadChunk({httpMethod:'PUT',isBase64Encoded:true,headers:{...headers,'x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=x1','x-rivis-mime-type':mimeType,'x-rivis-asset-type':assetType,'content-range':'bytes 0-2/3'},body:Buffer.from('abc').toString('base64')});
    assert.equal(res.statusCode,415,mimeType+'/'+assetType+' '+res.body);
   }
@@ -2122,5 +2125,106 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
   assert.doesNotMatch(support,/base\+'-cover'/);
   const dataSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8');
   assert.match(dataSrc,/isInsideLibrary\(ctx\.token,ctx\.folderId,metadata\?\.parents/,'delete/GC parent check accepts date folder');
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-MM-DD/Files combined metadata',async()=>{
+ // Parent verification for the flat layout.
+ const metaById={
+  datefolder1:{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']},
+  cardfolder1:{id:'cardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']},
+  filesfolder1:{id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']},
+  filessvg1:{id:'filessvg1',name:'svg',mimeType:'application/vnd.google-apps.folder',parents:['filesfolder1']},
+  basefolder1:{id:'basefolder1',name:'1xdw_botanical_garde',mimeType:'application/vnd.google-apps.folder',parents:['cardfolder1']},
+  randomdate1:{id:'randomdate1',name:'Random',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}
+ };
+ const fakeFetch=async(url)=>{const id=String(url).split('/files/')[1].split('?')[0];const meta=metaById[id];
+  return {ok:!!meta,status:meta?200:404,json:async()=>meta||{}};};
+ const inside=parents=>h.isInsideLibrary('tok','folder12345',parents,{fetchImpl:fakeFetch});
+ assert.equal(await inside(['cardfolder1']),true,'flat Card package');
+ assert.equal(await inside(['filesfolder1']),true,'Files combined metadata');
+ assert.equal(await inside(['filessvg1']),true,'Files/svg finals');
+ assert.equal(await inside(['basefolder1']),false,'no per-card subfolder');
+ assert.equal(await inside(['randomdate1']),false,'random folder under date rejected');
+
+ setEnv();
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch;
+ const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+ const resp=(body,status=200,hdrs={})=>({ok:status>=200&&status<300,status,headers:{get:n=>hdrs[n.toLowerCase()]||null},text:async()=>JSON.stringify(body),json:async()=>body});
+ try{
+  const folders={'2026-12-21|folder12345':'datefolder1','Card|datefolder1':'cardfolder1','Files|datefolder1':'filesfolder1'};
+  const created=[],uploads=[];
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri);
+    const name=(q.match(/name = '([^']+)'/)||[])[1];
+    const parent=(q.match(/'([^']+)' in parents/)||[])[1];
+    const id=folders[name+'|'+parent];
+    if(id)return resp({files:[{id,name,mimeType:'application/vnd.google-apps.folder',parents:[parent]}]});
+    return resp({files:[]});
+   }
+   if(uri.includes('/drive/v3/files?fields=id,name,parents')&&opts.method==='POST'){
+    const body=JSON.parse(opts.body);created.push(body);
+    const id=body.name.toLowerCase()+'folder1';folders[body.name+'|'+body.parents[0]]=id;
+    return resp({id,name:body.name,mimeType:'application/vnd.google-apps.folder',parents:body.parents});
+   }
+   if(uri.includes('/upload/drive/v3/files?uploadType=resumable')&&opts.method==='POST'){
+    uploads.push(JSON.parse(opts.body));
+    return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=flat1'});
+   }
+   throw Error('Unexpected Drive call '+uri);
+  };
+  // Raster master + card package file land flat in Card/.
+  for(const body of [
+   {ideaId:'idea_flat1',assetId:'as_flat1',assetType:'generated',fileName:'1xdw_botanical_garde.png',mimeType:'image/png',size:1234,dateFolder:'2026-12-21',folderPath:['Card']},
+   {ideaId:'idea_flat1',assetId:'as_flat2',assetType:'cardfile',fileName:'1xdw_botanical_garde_prompt.txt',mimeType:'text/plain',size:42,dateFolder:'2026-12-21',folderPath:['Card'],contentHash:'a'.repeat(64)},
+   {ideaId:'idea_flat1',assetId:'as_flat3',assetType:'cardfile',fileName:'1xdw_botanical_garde_metadata.csv',mimeType:'text/csv',size:42,dateFolder:'2026-12-21',folderPath:['Card']}
+  ]){
+   const res=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify(body)});
+   assert.equal(res.statusCode,200,res.body);
+   assert.deepEqual(JSON.parse(res.body).folderPath,['Card']);
+  }
+  assert.deepEqual(uploads.map(u=>u.parents[0]),['cardfolder1','cardfolder1','cardfolder1'],'all card files flat in Card/');
+  assert.match(uploads[1].description,/RIVIS Card Package · Idea idea_flat1 · cardfile · sha256:/);
+  // Combined metadata lands in Files/.
+  const expRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_flat',assetId:'exp_flat',assetType:'export',fileName:'metadata_2026-12-21_112400_4cards.csv',mimeType:'text/csv',size:10,dateFolder:'2026-12-21',folderPath:['Files']})});
+  assert.equal(expRes.statusCode,200,expRes.body);
+  assert.equal(uploads.at(-1).parents[0],'filesfolder1');
+  // Per-card subfolder path is rejected.
+  const badRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_flat1',assetId:'as_bad',assetType:'generated',fileName:'x.png',mimeType:'image/png',size:10,dateFolder:'2026-12-21',folderPath:['Card','1xdw_botanical_garde']})});
+  assert.equal(badRes.statusCode,400,badRes.body);
+  // Changed card package content updates the owned file in place.
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri);
+    if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+    if(q.includes("name = 'Card'"))return resp({files:[{id:'cardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}]});
+    if(q.includes("name = '1xdw_botanical_garde_prompt.txt'"))return resp({files:[{id:'promptfile1',name:'1xdw_botanical_garde_prompt.txt',mimeType:'text/plain',size:'40',parents:['cardfolder1'],description:'RIVIS Card Package · Idea idea_flat1 · cardfile · sha256:'+'b'.repeat(64)}]});
+    return resp({files:[]});
+   }
+   if(uri.includes('/upload/drive/v3/files/promptfile1')&&opts.method==='PATCH')
+    return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=upd1'});
+   throw Error('Unexpected Drive call '+uri);
+  };
+  const updRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_flat1',assetId:'as_flat2',assetType:'cardfile',fileName:'1xdw_botanical_garde_prompt.txt',mimeType:'text/plain',size:42,dateFolder:'2026-12-21',folderPath:['Card'],contentHash:'a'.repeat(64)})});
+  assert.equal(updRes.statusCode,200,updRes.body);
+  const upd=JSON.parse(updRes.body);
+  assert.equal(upd.updateFileId,'promptfile1','changed package file updates in place, no duplicate');
+  assert.ok(upd.uploadUrl&&!upd.existingFileId);
+  // Client wiring: flat Card extraction + Files combined metadata.
+  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+  assert.match(support,/function buildCardPackageFiles/);
+  assert.match(support,/folderPath:\['Card'\]/);
+  assert.doesNotMatch(support,/\['Card',base/,'no per-card subfolder');
+  assert.match(support,/_prompt\.txt','text\/plain'/);
+  assert.match(support,/_blueprint\.json','application\/json'/);
+  assert.match(support,/_metadata\.csv','text\/csv',buildAdobeStockCsv/);
+  assert.match(support,/assetType:'cardfile'/);
+  assert.match(support,/folderPath:\['Files'\]/);
+  assert.match(support,/dateFolder\+'\/Files\/'\)\+csvName/);
+  assert.doesNotMatch(support,/WORKBENCH/);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
