@@ -496,7 +496,7 @@ function driveReferencedAssets(item){
   ...(Array.isArray(item?.assets)?item.assets:[]),
   ...(Array.isArray(item?.cloudAssets)?item.cloudAssets:[]),
   ...(refs.cover?[refs.cover]:[]),...(refs.reference?[refs.reference]:[]),
-  ...(Array.isArray(refs.scenes)?refs.scenes:[]),...(Array.isArray(refs.package)?refs.package:[])
+  ...(Array.isArray(refs.scenes)?refs.scenes:[]),...(Array.isArray(refs.package)?refs.package:[]),...(Array.isArray(refs.packageLegacy)?refs.packageLegacy:[])
  ].filter(x=>x&&h.validFileId(String(x.driveFileId||'')));
 }
 async function boundedCloudWork(items,limit,work){
@@ -603,6 +603,43 @@ async function trashVerifiedAssets(ctx,targets,ownerIdeaIds){
  const counts={trashed:0,alreadyTrashed:0,missing:0,skipped:0};
  for(const result of results)if(Object.hasOwn(counts,result.kind))counts[result.kind]++;
  return counts;
+}
+// Two-files-per-card migration: legacy redundant package files go to
+// Trash only after the merged <base>_data.json ref is present in this
+// save, ownership + inside-library verify, the name matches the legacy
+// redundant set (or a duplicate _data.json copy), and no other catalog
+// entry references the file. Master/current data/catalog never match.
+const REDUNDANT_PACKAGE_NAME=/(_prompt\.txt|_metadata\.txt|_metadata\.csv|_blueprint\.json|_series_bible\.json|_scene_prompts\.txt|_scene_metadata\.csv|_meta\.json|_tags\.json|_image\.jpe?g|_cover[^/]*)$/i;
+async function migrateRedundantPackageFiles(ctx,catalog,ideaId,assets,requested){
+ const result={trashedIds:[],alreadyTrashedIds:[],missingIds:[],retainedIds:[]};
+ const list=Array.isArray(requested)?requested.slice(0,40):[];
+ if(!list.length)return result;
+ const dataRef=(assets||[]).find(a=>/_data\.json$/i.test(String(a?.fileName||''))&&h.validFileId(String(a?.driveFileId||'')));
+ if(!dataRef){result.retainedIds=list.map(x=>String(x?.driveFileId||'')).filter(Boolean);return result;}
+ const keepIds=new Set((assets||[]).map(a=>String(a?.driveFileId||'')).filter(id=>id&&!list.some(x=>String(x?.driveFileId||'')===id)));
+ const otherRefs=new Set();
+ for(const entry of catalog?.document?.ideas||[]){
+  if(String(entry.ideaId)===String(ideaId))continue;
+  for(const id of entryAssetRefs(entry)||[])otherRefs.add(id);
+ }
+ const seen=new Set();
+ for(const item of list){
+  const fileId=String(item?.driveFileId||''),name=String(item?.fileName||'');
+  if(!h.validFileId(fileId)||seen.has(fileId))continue;seen.add(fileId);
+  const duplicateData=/_data\.json$/i.test(name)&&fileId!==String(dataRef.driveFileId);
+  if(keepIds.has(fileId)||otherRefs.has(fileId)||(!duplicateData&&!REDUNDANT_PACKAGE_NAME.test(name))){result.retainedIds.push(fileId);continue;}
+  try{
+   const outcome=await driveDeleteVerified(ctx,fileId,meta=>{
+    const description=String(meta.description||'');
+    return String(meta.name||'')===name&&(description.includes('RIVIS Card Package \u00b7 Idea '+ideaId+' \u00b7')||description.includes('RIVIS Cloud Asset \u00b7 Idea '+ideaId+' \u00b7'));
+   },'trash');
+   if(outcome.kind==='trashed')result.trashedIds.push(fileId);
+   else if(outcome.kind==='alreadyTrashed')result.alreadyTrashedIds.push(fileId);
+   else if(outcome.kind==='missing')result.missingIds.push(fileId);
+   else result.retainedIds.push(fileId);
+  }catch(_){result.retainedIds.push(fileId);}
+ }
+ return result;
 }
 const SOFT_DELETE_GRACE_MS=15000;
 async function softDeleteIdeas(ctx,ideaIds){
@@ -865,10 +902,14 @@ exports.handler=async(event)=>{
    const groups=Array.isArray(body.groups)&&body.groups.length?body.groups:(Array.isArray(idea.cloudGroups)?idea.cloudGroups:(existingDoc?.groups||[]));
    const groupItems=Array.isArray(body.groupItems)&&body.groupItems.length?body.groupItems:(Array.isArray(idea.cloudGroupItems)?idea.cloudGroupItems:(existingDoc?.groupItems||[]));
    const generationLogs=Array.isArray(body.generationLogs)&&body.generationLogs.length?body.generationLogs:(Array.isArray(idea.cloudGenerationLogs)?idea.cloudGenerationLogs:(existingDoc?.generationLogs||[]));
-   idea.cloudAssets=assets;idea.cloudPrompts=prompts;idea.cloudGroups=groups;idea.cloudGroupItems=groupItems;idea.cloudGenerationLogs=generationLogs;
-   const doc=cleanJsonValue({schemaVersion:2,idea,prompts,assets,groups,groupItems,generationLogs,updatedAt:idea.updatedAt});
+   const migration=await migrateRedundantPackageFiles(ctx,current,ideaId,assets,body.migrateRedundantRefs);
+   const migratedIds=new Set([...migration.trashedIds,...migration.alreadyTrashedIds,...migration.missingIds]);
+   const keptAssets=assets.filter(a=>!migratedIds.has(String(a?.driveFileId||'')));
+   if(idea.cloudAssetRefs&&Array.isArray(idea.cloudAssetRefs.packageLegacy))idea.cloudAssetRefs.packageLegacy=idea.cloudAssetRefs.packageLegacy.filter(a=>!migratedIds.has(String(a?.driveFileId||'')));
+   idea.cloudAssets=keptAssets;idea.cloudPrompts=prompts;idea.cloudGroups=groups;idea.cloudGroupItems=groupItems;idea.cloudGenerationLogs=generationLogs;
+   const doc=cleanJsonValue({schemaVersion:2,idea,prompts,assets:keptAssets,groups,groupItems,generationLogs,updatedAt:idea.updatedAt});
    const fileId=await writeIdeaDocument(ctx,doc,existingLoaded?.fileId||'',existingLoaded?.etag||'',existingLoaded?.version||'',existingLoaded?.checksum||'');await updateCatalogEntry(ctx,catalogSummary(doc,fileId),current);
-   return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',ideaId,result:{idea:existing?'updated':'created',prompts:prompts.length,assets:assets.length,groups:groups.length,groupItems:groupItems.length,generationLogs:generationLogs.length},fileId},headers);
+   return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',ideaId,migration,result:{idea:existing?'updated':'created',prompts:prompts.length,assets:keptAssets.length,groups:groups.length,groupItems:groupItems.length,generationLogs:generationLogs.length},fileId},headers);
   }
   if(body.action==='metadata'){
    const ideaId=text(body.ideaId,128);if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))return h.json(400,{error:'Invalid ideaId'},headers);
