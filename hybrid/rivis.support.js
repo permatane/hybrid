@@ -1988,7 +1988,9 @@ let gatewayFrame=null,gatewayPanel=null,gatewayClose=null,directGateway=null,dir
 let gatewayPopup=null,gatewayChannel='',gatewayConnected=false,gatewayVerified=false,gatewayPort=null,gatewayHelloId='',gatewayHelloAt=0;
 let cloudGalleryItems=[],cloudGalleryPage=1,cloudGalleryTotal=0;
 let cloudGallerySelectedIds=new Set();
-let cloudGalleryAllIds=new Set(),cloudGalleryAllIdsComplete=false,cloudGallerySelectionRevision=0;
+let cloudGalleryAllIds=new Set(),cloudGalleryAllIdsComplete=false,cloudGallerySelectionRevision=0,cloudGallerySelectionStatus='';
+const CLOUD_GALLERY_REFRESH_LABEL='↻ Refresh Gallery';
+let cloudGalleryRefreshOwner=0;
 function cloudRememberAllIds(ids,total){if(Array.isArray(ids)){cloudGalleryAllIds=new Set(ids.map(String).filter(Boolean));cloudGalleryAllIdsComplete=cloudGalleryAllIds.size>=Math.max(0,Number(total)||0);}}
 let cloudBulkProgress=null;
 const CLOUD_GALLERY_CACHE_KEY='rivis.cloud.gallery.cache.v1';
@@ -2311,7 +2313,12 @@ function updateCloudControls(){
   if(accountButton)accountButton.hidden=!enabled;
  }
  const refresh=$('rvCloudRefreshGallery');
- if(refresh)refresh.disabled=!enabled;
+ if(refresh){
+  const refreshing=cloudGalleryRefreshOwner!==0;
+  refresh.disabled=!enabled||refreshing;
+  refresh.textContent=refreshing?'Loading...':CLOUD_GALLERY_REFRESH_LABEL;
+  if(refreshing)refresh.setAttribute('aria-busy','true');else refresh.removeAttribute('aria-busy');
+ }
  const connect=$('rvCloudOpenGateway');
  if(connect){
   connect.textContent=enabled?'CLOUD CONNECTED · AKUN':'LOGIN';
@@ -2641,11 +2648,21 @@ function toggleCloudGalleryCardSelection(ideaId){
  const id=String(ideaId||'');if(!id)return;
  if(cloudGallerySelectedIds.has(id))cloudGallerySelectedIds.delete(id);else cloudGallerySelectedIds.add(id);cloudGallerySelectionRevision++;
  updateCloudGallerySelectionUI();
+ setCloudGallerySelectionStatus(cloudGallerySelectedIds.size?cloudGallerySelectedIds.size+' card dipilih.':'Pilihan dibatalkan. 0 card dipilih.');
+}
+function setCloudGallerySelectionStatus(message){
+ cloudGallerySelectionStatus=String(message||'');
+ cloudSyncStatus(cloudGallerySelectionStatus);
 }
 function updateCloudGallerySelectionUI(){
  const count=cloudGallerySelectedIds.size;
  const countEl=$('rvCloudSelectionCount'),selectAll=$('rvCloudSelectAll'),clear=$('rvCloudClearSelection'),remove=$('rvCloudDeleteSelected'),download=$('rvCloudDownloadSelected'),grid=$('rvCloudGalleryGrid');
  if(countEl)countEl.textContent=count+' card dipilih';
+ const syncStatus=$('rvCloudSyncStatus');
+ if(syncStatus&&cloudGallerySelectionStatus&&syncStatus.textContent===cloudGallerySelectionStatus){
+  const current=count?count+' card dipilih.':'Pilihan dibatalkan. 0 card dipilih.';
+  if(current!==cloudGallerySelectionStatus)setCloudGallerySelectionStatus(current);
+ }
  const pageIds=cloudGalleryItems.slice(0,CLOUD_GALLERY_PAGE_SIZE).map(item=>String(item?.ideaId||'')).filter(Boolean);
  if(selectAll)selectAll.disabled=cloudGalleryDeleteBusy||!pageIds.length||pageIds.every(id=>cloudGallerySelectedIds.has(id));
  if(clear)clear.disabled=cloudGalleryDeleteBusy||count===0;
@@ -2670,12 +2687,13 @@ function selectCurrentCloudGalleryPage(){
  for(const id of pageIds)cloudGallerySelectedIds.add(id);
  cloudGallerySelectionRevision++;
  updateCloudGallerySelectionUI();
- cloudSyncStatus(pageIds.length+' card di halaman ini dipilih. Total '+cloudGallerySelectedIds.size+' card dipilih.');
+ setCloudGallerySelectionStatus(pageIds.length+' card di halaman ini dipilih. Total '+cloudGallerySelectedIds.size+' card dipilih.');
 }
 function clearCloudGallerySelection(){
  if(cloudGalleryDeleteBusy)return;
  cloudGallerySelectedIds.clear();cloudGallerySelectionRevision++;
  updateCloudGallerySelectionUI();
+ setCloudGallerySelectionStatus('Pilihan dibatalkan. 0 card dipilih.');
 }
 function cloudGeneratedAssets(idea){
  const all=[...(Array.isArray(idea?.cloudAssets)?idea.cloudAssets:[])];
@@ -3196,21 +3214,41 @@ function cloudPrefetchNextPage(page,total){
  },700);
 }
 async function refreshCloudGallery(page=cloudGalleryPage,force=false){
- if(cloudGalleryDeleteBusy)return;
- if(!gatewayVerified){cloudSyncStatus('Hubungkan Google terlebih dahulu untuk membuka Cloud Gallery.');return;}
+ const btn=$('rvCloudRefreshGallery');
+ const restoreRefreshButton=owner=>{
+  if(owner!==undefined&&cloudGalleryRefreshOwner!==owner)return;
+  cloudGalleryRefreshOwner=0;
+  const current=$('rvCloudRefreshGallery');
+  if(current){
+   current.disabled=!gatewayVerified;
+   current.textContent=CLOUD_GALLERY_REFRESH_LABEL;
+   current.removeAttribute('aria-busy');
+  }
+ };
+ if(cloudGalleryDeleteBusy){cloudGalleryNavigationId++;restoreRefreshButton();return;}
+ if(!gatewayVerified){
+  cloudGalleryNavigationId++;
+  restoreRefreshButton();
+  cloudSyncStatus('Hubungkan Google terlebih dahulu untuk membuka Cloud Gallery.');
+  return;
+ }
  const requested=Math.max(1,Number(page)||1),nav=++cloudGalleryNavigationId;
  clearTimeout(cloudGalleryPrefetchTimer);
  const cached=cloudGalleryPageCache.get(requested);
  const saved=cached?[]:readCloudGalleryCache(requested);
  if(!force&&(cached||saved.length)){
   const ideas=cached?.ideas||saved,total=cached?.total??Math.max(ideas.length,cloudGalleryTotal);
+  // A cached page supersedes any older in-flight refresh: cards are already
+  // visible, so the older request must not leave the button in Loading...
+  cloudGalleryRefreshOwner=nav;
   renderCloudGallery(ideas,requested,total);
+  restoreRefreshButton(nav);
   cloudSyncStatus('Halaman '+requested+' dari cache. Klik Refresh Gallery untuk sinkronisasi terbaru.');
   cloudPrefetchNextPage(requested,total);
   return {ideas,page:requested,total,fromCache:true};
  }
- const btn=$('rvCloudRefreshGallery'),textBefore=btn?.textContent||'Refresh Gallery';
- if(btn){btn.disabled=true;btn.textContent='Loading...';}
+ cloudGalleryRefreshOwner=nav;
+ if(btn){btn.disabled=true;btn.textContent='Loading...';btn.setAttribute('aria-busy','true');}
  if(!cached&&!saved.length){
   const grid=$('rvCloudGalleryGrid');if(grid)grid.innerHTML='<div class="rv-cloud-empty">Memuat halaman '+requested+'…</div>';
  }
@@ -3229,7 +3267,9 @@ async function refreshCloudGallery(page=cloudGalleryPage,force=false){
   if(nav===cloudGalleryNavigationId)cloudSyncStatus('Gagal memuat halaman '+requested+': '+err.message);
   throw err;
  }finally{
-  if(btn&&nav===cloudGalleryNavigationId){btn.disabled=false;btn.textContent=textBefore;}
+  // Only the latest navigation owns the button. A superseded request must
+  // neither restore a stale Loading... label nor disable a newer refresh.
+  restoreRefreshButton(nav);
  }
 }
 async function loadCloudGalleryIdea(ideaId,button,mode='library'){

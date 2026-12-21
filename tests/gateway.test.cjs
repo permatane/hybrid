@@ -1860,14 +1860,14 @@ test('Pilih Semua (current page) is instant, page-scoped and preserves selection
  const start=source.indexOf('function selectCurrentCloudGalleryPage()'),end=source.indexOf('\nfunction clearCloudGallerySelection',start);
  const fn=source.slice(start,end);
  assert.doesNotMatch(fn,/cloudGalleryAllIds|sendCloudCommand|renderCloudGallery|loadCloudGalleryThumbnails|await /,'page select must not use all IDs, hit network or rerender');
- const uiStart=source.indexOf('function updateCloudGallerySelectionUI()'),uiEnd=source.indexOf('\nfunction selectCurrentCloudGalleryPage',uiStart);
+ const uiStart=source.indexOf('function setCloudGallerySelectionStatus(message)'),uiEnd=source.indexOf('\nfunction selectCurrentCloudGalleryPage',uiStart);
  const uiFn=source.slice(uiStart,uiEnd);
  let uiUpdates=0,status='';
- const elements={rvCloudSelectionCount:{textContent:''},rvCloudSelectAll:{disabled:false},rvCloudClearSelection:{disabled:false,dataset:{}},rvCloudDeleteSelected:{disabled:false,dataset:{}},rvCloudDownloadSelected:{disabled:false,dataset:{}},rvCloudGalleryGrid:{querySelectorAll:()=>[]}};
+ const elements={rvCloudSelectionCount:{textContent:''},rvCloudSelectAll:{disabled:false},rvCloudClearSelection:{disabled:false,dataset:{}},rvCloudDeleteSelected:{disabled:false,dataset:{}},rvCloudDownloadSelected:{disabled:false,dataset:{}},rvCloudGalleryGrid:{querySelectorAll:()=>[]},rvCloudSyncStatus:{textContent:''}};
  const ctx={gatewayVerified:true,cloudGalleryDeleteBusy:false,cloudGalleryTotal:5,CLOUD_GALLERY_PAGE_SIZE:2,
   cloudGalleryItems:[{ideaId:'a'},{ideaId:'b'}],cloudGallerySelectedIds:new Set(['manual-other-page']),
-  cloudGallerySelectionRevision:0,showToast(){throw Error('no toast expected')},
-  cloudSyncStatus(message){status=message;},$ :id=>elements[id]||null};
+  cloudGallerySelectionRevision:0,cloudGallerySelectionStatus:'',showToast(){throw Error('no toast expected')},
+  cloudSyncStatus(message){status=message;elements.rvCloudSyncStatus.textContent=message;},$ :id=>elements[id]||null};
  ctx.updateCloudGallerySelectionUI=vm.runInNewContext(uiFn+'\nupdateCloudGallerySelectionUI',ctx);
  const selectPage=vm.runInNewContext(fn+'\nselectCurrentCloudGalleryPage',ctx);
  selectPage();
@@ -1883,6 +1883,93 @@ test('Pilih Semua (current page) is instant, page-scoped and preserves selection
  assert.deepEqual([...ctx.cloudGallerySelectedIds].sort(),['a','b','c','d','manual-other-page'],'selections accumulate across pages');
  assert.equal(elements.rvCloudSelectAll.disabled,true);
  assert.match(fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8'),/ids:ideas\.map\(idea=>String\(idea\.ideaId\)\),gcPending,gcReady/,'list response still carries IDs + GC state for other uses');
+});
+
+test('Cloud Gallery refresh label and selection footer reset on success, error, cancel and page change',async()=>{
+ const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ // Selection footer: select page -> clear/toggle/page-change must never leave
+ // the old "N card di halaman ini dipilih" text under a different count.
+ const selStart=source.indexOf('function toggleCloudGalleryCardSelection(ideaId)');
+ const selEnd=source.indexOf('\nfunction cloudGeneratedAssets',selStart);
+ const elements={rvCloudSelectionCount:{textContent:''},rvCloudSelectAll:{disabled:false},rvCloudClearSelection:{disabled:false,dataset:{}},rvCloudDeleteSelected:{disabled:false,dataset:{}},rvCloudDownloadSelected:{disabled:false,dataset:{}},rvCloudGalleryGrid:{querySelectorAll:()=>[]},rvCloudSyncStatus:{textContent:''}};
+ const selCtx={gatewayVerified:true,cloudGalleryDeleteBusy:false,CLOUD_GALLERY_PAGE_SIZE:2,
+  cloudGalleryItems:[{ideaId:'a'},{ideaId:'b'}],cloudGallerySelectedIds:new Set(),
+  cloudGallerySelectionRevision:0,cloudGallerySelectionStatus:'',
+  showToast(){throw Error('no toast expected')},
+  cloudSyncStatus(message){elements.rvCloudSyncStatus.textContent=message;},
+  $:id=>elements[id]||null};
+ vm.runInNewContext(source.slice(selStart,selEnd),selCtx);
+ selCtx.selectCurrentCloudGalleryPage();
+ assert.equal(elements.rvCloudSyncStatus.textContent,'2 card di halaman ini dipilih. Total 2 card dipilih.');
+ selCtx.clearCloudGallerySelection();
+ assert.equal(elements.rvCloudSelectionCount.textContent,'0 card dipilih');
+ assert.equal(elements.rvCloudSyncStatus.textContent,'Pilihan dibatalkan. 0 card dipilih.','clear resets footer');
+ selCtx.toggleCloudGalleryCardSelection('a');
+ assert.equal(elements.rvCloudSyncStatus.textContent,'1 card dipilih.');
+ selCtx.toggleCloudGalleryCardSelection('a');
+ assert.equal(elements.rvCloudSyncStatus.textContent,'Pilihan dibatalkan. 0 card dipilih.','toggle-off resets footer');
+ selCtx.selectCurrentCloudGalleryPage();
+ selCtx.cloudGalleryItems=[{ideaId:'c'},{ideaId:'d'}];
+ selCtx.updateCloudGallerySelectionUI();
+ assert.equal(elements.rvCloudSyncStatus.textContent,'2 card dipilih.','page change drops stale page-selection footer');
+
+ // Refresh button: canonical label restored on every terminal path, and a
+ // superseded request cannot strand or overwrite the latest navigation.
+ const refStart=source.indexOf('async function refreshCloudGallery(');
+ const refEnd=source.indexOf('\nasync function loadCloudGalleryIdea',refStart);
+ const button={textContent:'Loading...',disabled:true,attrs:{},
+  setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];}};
+ const grid={innerHTML:''};
+ let pageRequest=null,status='';
+ const refCtx={gatewayVerified:true,cloudGalleryDeleteBusy:false,cloudGalleryPage:1,cloudGalleryTotal:2,
+  cloudGalleryNavigationId:0,cloudGalleryRefreshOwner:0,cloudGalleryPrefetchTimer:null,
+  cloudGalleryPageCache:new Map(),CLOUD_GALLERY_PAGE_SIZE:20,
+  CLOUD_GALLERY_REFRESH_LABEL:'↻ Refresh Gallery',
+  readCloudGalleryCache:()=>[],clearTimeout(){},
+  cloudPageRequest:page=>pageRequest(page),
+  cloudRememberAllIds(){},cloudRememberPage(){},renderCloudGallery(){},
+  scheduleCloudGc(){},cloudPrefetchNextPage(){},
+  cloudSyncStatus(message){status=message;},
+  $:id=>id==='rvCloudRefreshGallery'?button:id==='rvCloudGalleryGrid'?grid:null};
+ vm.runInNewContext(source.slice(refStart,refEnd),refCtx);
+ const assertRestored=(disabled=false)=>{
+  assert.equal(button.textContent,'↻ Refresh Gallery');
+  assert.equal(button.disabled,disabled);
+  assert.equal(button.attrs['aria-busy'],undefined);
+  assert.equal(refCtx.cloudGalleryRefreshOwner,0);
+ };
+ pageRequest=async()=>({ideas:[{ideaId:'a'}],page:1,total:1,totalPages:1,ids:['a']});
+ await refCtx.refreshCloudGallery(1,true);
+ assertRestored();
+ pageRequest=async()=>{throw Error('network down');};
+ await assert.rejects(refCtx.refreshCloudGallery(1,true),/network down/);
+ assertRestored();
+ assert.match(status,/Gagal memuat halaman 1: network down/);
+ // Older network refresh superseded by a cached page: cards visible, label back.
+ let resolveFirst;pageRequest=()=>new Promise(resolve=>{resolveFirst=resolve;});
+ const first=refCtx.refreshCloudGallery(1,true);
+ assert.equal(button.textContent,'Loading...');assert.equal(button.disabled,true);
+ refCtx.cloudGalleryPageCache.set(2,{ideas:[{ideaId:'c'}],total:21});
+ const cached=await refCtx.refreshCloudGallery(2,false);
+ assert.equal(cached.fromCache,true);assertRestored();
+ resolveFirst({ideas:[{ideaId:'a'}],page:1,total:1,totalPages:1,ids:['a']});
+ await first;assertRestored();
+ // Older network refresh superseded by a newer network refresh: the newer
+ // navigation keeps Loading... until it finishes.
+ refCtx.cloudGalleryPageCache.clear();
+ const resolvers=[];pageRequest=()=>new Promise(resolve=>resolvers.push(resolve));
+ const older=refCtx.refreshCloudGallery(1,true);
+ const newer=refCtx.refreshCloudGallery(1,true);
+ resolvers[0]({ideas:[],page:1,total:0,totalPages:1,ids:[]});
+ await older;
+ assert.equal(button.textContent,'Loading...','superseded request must not restore over newer refresh');
+ assert.equal(button.disabled,true);
+ resolvers[1]({ideas:[{ideaId:'a'}],page:1,total:1,totalPages:1,ids:['a']});
+ await newer;assertRestored();
+ refCtx.gatewayVerified=false;button.textContent='Loading...';
+ await refCtx.refreshCloudGallery(1,true);assertRestored(true);
+ refCtx.gatewayVerified=true;refCtx.cloudGalleryDeleteBusy=true;button.textContent='Loading...';
+ await refCtx.refreshCloudGallery(1,true);assertRestored(false);
 });
 
 test('GC trashes every card-owned file incl packageLegacy, assetRefs-only and orphan sweep; shared/unknown/exports retained',async()=>{
@@ -1948,7 +2035,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.189');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.190');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
