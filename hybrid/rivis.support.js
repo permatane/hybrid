@@ -1988,6 +1988,8 @@ let gatewayFrame=null,gatewayPanel=null,gatewayClose=null,directGateway=null,dir
 let gatewayPopup=null,gatewayChannel='',gatewayConnected=false,gatewayVerified=false,gatewayPort=null,gatewayHelloId='',gatewayHelloAt=0;
 let cloudGalleryItems=[],cloudGalleryPage=1,cloudGalleryTotal=0;
 let cloudGallerySelectedIds=new Set();
+let cloudGalleryAllIds=new Set(),cloudGalleryAllIdsComplete=false,cloudGallerySelectionRevision=0;
+function cloudRememberAllIds(ids,total){if(Array.isArray(ids)){cloudGalleryAllIds=new Set(ids.map(String).filter(Boolean));cloudGalleryAllIdsComplete=cloudGalleryAllIds.size>=Math.max(0,Number(total)||0);}}
 let cloudBulkProgress=null;
 const CLOUD_GALLERY_CACHE_KEY='rivis.cloud.gallery.cache.v1';
 const CLOUD_GALLERY_PAGE_SIZE=20;
@@ -2446,7 +2448,7 @@ async function uploadCloudImage(idea,source,assetType,sceneId,fileName,existingR
 function updateCloudGalleryCache(idea){
  cloudGalleryPageCache.clear();clearTimeout(cloudGalleryPrefetchTimer);
  const safe=cloudSafeIdea({...idea,updatedAt:new Date().toISOString()});
- cloudGalleryItems=[safe,...cloudGalleryItems.filter(item=>String(item.ideaId)!==String(safe.ideaId))];
+ cloudGalleryItems=[safe,...cloudGalleryItems.filter(item=>String(item.ideaId)!==String(safe.ideaId))];if(safe.ideaId&&!cloudGalleryAllIds.has(String(safe.ideaId))){cloudGalleryAllIds.add(String(safe.ideaId));cloudGalleryTotal=Math.max(cloudGalleryTotal,cloudGalleryAllIds.size);}
  if($('rvCloudGalleryGrid')&&!cloudBulkProgress)renderCloudGallery(cloudGalleryItems.slice(0,CLOUD_GALLERY_PAGE_SIZE),1,Math.max(cloudGalleryTotal,cloudGalleryItems.length));
 }
 
@@ -2637,7 +2639,7 @@ function cloudReferenceAsset(idea){
 function toggleCloudGalleryCardSelection(ideaId){
  if(cloudGalleryDeleteBusy)return;
  const id=String(ideaId||'');if(!id)return;
- if(cloudGallerySelectedIds.has(id))cloudGallerySelectedIds.delete(id);else cloudGallerySelectedIds.add(id);
+ if(cloudGallerySelectedIds.has(id))cloudGallerySelectedIds.delete(id);else cloudGallerySelectedIds.add(id);cloudGallerySelectionRevision++;
  updateCloudGallerySelectionUI();
 }
 function updateCloudGallerySelectionUI(){
@@ -2648,7 +2650,7 @@ function updateCloudGallerySelectionUI(){
  if(clear)clear.disabled=cloudGalleryDeleteBusy||count===0;
  if(download)download.disabled=cloudGalleryDeleteBusy||count===0||!gatewayVerified;
  if(remove){
-  if(remove.dataset.confirmSelection&&remove.dataset.confirmSelection!==JSON.stringify([...cloudGallerySelectedIds].sort())){delete remove.dataset.confirmSelection;remove.textContent='Hapus Pilihan';}
+  if(remove.dataset.confirmSelection&&remove.dataset.confirmSelection!==cloudGallerySelectionRevision+':'+count){delete remove.dataset.confirmSelection;remove.textContent='Hapus Pilihan';}
   remove.disabled=cloudGalleryDeleteBusy||count===0||!gatewayVerified;
  }
  if(grid)grid.querySelectorAll('[data-cloud-select-id]').forEach(preview=>{
@@ -2657,23 +2659,24 @@ function updateCloudGallerySelectionUI(){
   preview.closest('.rv-cloud-gallery-card')?.classList.toggle('is-selected',selected);
  });
 }
-async function selectAllCloudGalleryCards(){
+function selectAllCloudGalleryCards(){
  if(cloudGalleryDeleteBusy)return;
  if(!gatewayVerified){showToast('Hubungkan Google terlebih dahulu.','error');return;}
- const button=$('rvCloudSelectAll'),old=button?.textContent||'Pilih Semua';
- if(button){button.disabled=true;button.textContent='Memuat ID...';}
- try{
-  const result=await sendCloudCommand('list',{idsOnly:true});
-  const ids=Array.isArray(result.ids)?result.ids:[];
-  ids.forEach(id=>{if(id)cloudGallerySelectedIds.add(String(id));});
-  cloudGalleryTotal=Number(result.total)||ids.length;
-  cloudSyncStatus(ids.length+' card tersedia untuk dipilih.');
- }catch(error){showToast('Gagal mengambil daftar pilihan: '+error.message,'error');}
- finally{if(button){button.textContent=old;}updateCloudGallerySelectionUI();}
+ // Instant: IDs arrive with every gallery list response and are cached in
+ // memory, so Pilih Semua needs no network, no rerender and no thumbnail
+ // reload — only selection state, classes and the count change.
+ if(!cloudGalleryAllIdsComplete){
+  for(const item of cloudGalleryItems)if(item?.ideaId)cloudGalleryAllIds.add(String(item.ideaId));
+  cloudGalleryAllIdsComplete=cloudGalleryAllIds.size>=cloudGalleryTotal;
+ }
+ for(const id of cloudGalleryAllIds)cloudGallerySelectedIds.add(id);
+ cloudGallerySelectionRevision++;
+ updateCloudGallerySelectionUI();
+ cloudSyncStatus(cloudGallerySelectedIds.size+' card dipilih'+(cloudGalleryAllIdsComplete?'':' dari halaman yang termuat; klik Refresh Gallery untuk memuat semua ID')+'.');
 }
 function clearCloudGallerySelection(){
  if(cloudGalleryDeleteBusy)return;
- cloudGallerySelectedIds.clear();
+ cloudGallerySelectedIds.clear();cloudGallerySelectionRevision++;
  updateCloudGallerySelectionUI();
 }
 function cloudGeneratedAssets(idea){
@@ -3190,7 +3193,7 @@ function cloudPrefetchNextPage(page,total){
  cloudGalleryPrefetchTimer=setTimeout(()=>{
   if(revision!==cloudGalleryMutationRevision||!gatewayVerified||cloudGalleryPageRequests.size||cloudGalleryPageCache.has(next))return;
   cloudPageRequest(next).then(r=>{
-   if(revision===cloudGalleryMutationRevision)cloudRememberPage(Number(r.page)||next,r.ideas||[],Number(r.total)||0);
+   if(revision===cloudGalleryMutationRevision){cloudRememberAllIds(r.ids,r.total);cloudRememberPage(Number(r.page)||next,r.ideas||[],Number(r.total)||0);}
   }).catch(()=>{});
  },700);
 }
@@ -3218,8 +3221,9 @@ async function refreshCloudGallery(page=cloudGalleryPage,force=false){
   const result=await cloudPageRequest(requested);
   const loaded=Math.max(1,Number(result.page)||requested),total=Number(result.total)||0;
   if(nav!==cloudGalleryNavigationId)return result;
-  cloudRememberPage(loaded,result.ideas||[],total);
+  cloudRememberAllIds(result.ids,total);cloudRememberPage(loaded,result.ideas||[],total);
   renderCloudGallery(result.ideas||[],loaded,total);
+  if(Number(result.gcReady)>0)scheduleCloudGc(0);else if(Number(result.gcPending)>0)scheduleCloudGc(16000);
   cloudSyncStatus(total+' card tersedia · halaman '+loaded+'/'+(Number(result.totalPages)||Math.max(1,Math.ceil(total/CLOUD_GALLERY_PAGE_SIZE)))+'.');
   cloudPrefetchNextPage(loaded,total);
   return result;
@@ -3277,8 +3281,8 @@ async function deleteCloudGalleryIdea(ideaId,button){
  if(button?.dataset?.confirmDelete!==id){
   if(!button)return false;
   button.dataset.confirmDelete=id;button.textContent='Yakin?';
-  button.title='Konfirmasi: gambar dan referensi dipindah ke Trash Google Drive; JSON kartu dihapus permanen.';
-  showToast('Klik Yakin? untuk memindahkan gambar ke Trash dan menghapus data kartu.','info');
+  button.title='Konfirmasi: master, data.json, paket lama, scene dan referensi kartu dipindah ke Trash Google Drive setelah masa Urungkan; JSON kartu dihapus. Metadata gabungan dan manifest di folder Files tetap disimpan sebagai arsip batch.';
+  showToast('Klik Yakin? File kartu masuk Trash setelah masa Urungkan. Metadata gabungan/manifest di Files tetap disimpan.','info');
   setTimeout(()=>{if(button.isConnected&&button.dataset.confirmDelete===id){delete button.dataset.confirmDelete;button.textContent='Hapus';}},6500);
   return false;
  }
@@ -3289,11 +3293,11 @@ async function deleteCloudGalleryIdea(ideaId,button){
 async function deleteSelectedCloudGalleryIdeas(button){
  if(!gatewayVerified||cloudGalleryDeleteBusy)return;
  const ids=[...cloudGallerySelectedIds].sort();if(!ids.length)return;
- const selection=JSON.stringify(ids);
+ const selection=cloudGallerySelectionRevision+':'+ids.length;
  if(button?.dataset.confirmSelection!==selection){
   if(!button)return;
   button.dataset.confirmSelection=selection;button.textContent='Yakin hapus '+ids.length+'?';
-  showToast('Klik sekali lagi untuk menghapus '+ids.length+' card. Gambar ke Trash Google Drive; JSON kartu dihapus permanen.','warning');
+  showToast('Klik sekali lagi untuk menghapus '+ids.length+' card. File kartu ke Trash setelah masa Urungkan; metadata gabungan/manifest di Files tetap disimpan.','warning');
   setTimeout(()=>{if(button.isConnected&&button.dataset.confirmSelection===selection){delete button.dataset.confirmSelection;button.textContent='Hapus Pilihan';}},10000);
   return;
  }
@@ -3305,6 +3309,26 @@ function invalidateCloudGalleryDeleteCache(){
  cloudGalleryNavigationId++;cloudGalleryMutationRevision++;
  clearTimeout(cloudGalleryPrefetchTimer);cloudGalleryPageRequests.clear();cloudGalleryPageCache.clear();
  try{localStorage.removeItem(CLOUD_GALLERY_CACHE_KEY);}catch(_){}
+}
+let cloudGcToken=0,cloudGcRunning=false;
+function scheduleCloudGc(delay=20000){
+ const token=++cloudGcToken;
+ return setTimeout(async()=>{
+  if(token!==cloudGcToken||cloudGcRunning||!gatewayVerified)return;
+  cloudGcRunning=true;
+  try{
+   // GC is resumable (orphan scan, 20 tombstones, Drive budget): keep
+   // calling until the gateway reports nothing pending.
+   for(let round=0;round<40&&token===cloudGcToken;round++){
+    const result=await sendCloudCommand('gc',{});
+    const pending=Number(result?.gcPending)||0;
+    if(!pending){cloudSyncStatus('Pembersihan Drive selesai: file kartu terhapus sudah masuk Trash. Metadata gabungan/manifest di Files tetap disimpan.');break;}
+    if(Number(result?.gcReady)===0&&!result?.pending){scheduleCloudGc(16000);break;}
+    await new Promise(resolve=>setTimeout(resolve,800));
+   }
+  }catch(error){console.warn('Cloud GC:',error);}
+  finally{cloudGcRunning=false;}
+ },delay);
 }
 async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
  if(cloudGalleryDeleteBusy||!gatewayVerified)return {succeeded:0,failed:ids.length};
@@ -3326,17 +3350,23 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
    if(button?.isConnected)button.textContent='Hapus 0/'+ids.length;
    cloudSyncStatus('Menghapus '+ids.length+' card pilihan…');
    try{
-    const response=await sendCloudCommand('deleteMany',{ideaIds:ids.map(String)});
-    const result=response?.result&&typeof response.result==='object'?response.result:response;
-    if(!((result?.permanent===true&&result?.assetDisposition==='trash')||result?.softDeleted===true)||!(response?.ok===true||result?.ok===true))
-     throw new Error('Konfirmasi Trash tidak valid. Kartu dipertahankan; periksa respons Gateway.');
-    succeeded=(result.deletedIds?.length||0)+(result.missingIds?.length||0);
-    trashed=Number(result.trashedDriveFiles)||0;
-    retained=(Number(result.skippedSharedAssets)||0)+(Number(result.skippedUnverifiedAssets)||0);
-    for(const failure of result.failures||[]){
-     failed++;failures.push((titleById.get(String(failure.ideaId))||failure.ideaId)+': '+String(failure.error||'gagal'));
-     cloudGallerySelectedIds.add(String(failure.ideaId));
+    // Gateway accepts at most 20 IDs per deleteMany call.
+    for(let offset=0;offset<ids.length;offset+=20){
+     const chunk=ids.slice(offset,offset+20);
+     const response=await sendCloudCommand('deleteMany',{ideaIds:chunk.map(String)});
+     const result=response?.result&&typeof response.result==='object'?response.result:response;
+     if(!((result?.permanent===true&&result?.assetDisposition==='trash')||result?.softDeleted===true)||!(response?.ok===true||result?.ok===true))
+      throw new Error('Konfirmasi Trash tidak valid. Kartu dipertahankan; periksa respons Gateway.');
+     succeeded+=(result.deletedIds?.length||0)+(result.missingIds?.length||0);
+     trashed+=Number(result.trashedDriveFiles)||0;
+     retained+=(Number(result.skippedSharedAssets)||0)+(Number(result.skippedUnverifiedAssets)||0);
+     for(const failure of result.failures||[]){
+      failed++;failures.push((titleById.get(String(failure.ideaId))||failure.ideaId)+': '+String(failure.error||'gagal'));
+      cloudGallerySelectedIds.add(String(failure.ideaId));
+     }
+     if(button?.isConnected)button.textContent='Hapus '+Math.min(ids.length,offset+chunk.length)+'/'+ids.length;
     }
+    cloudGallerySelectionRevision++;
     if(failed)needsResync=true;
    }catch(error){
     failed=ids.length;failures.push(String(error?.message||error));needsResync=true;
@@ -3377,13 +3407,14 @@ async function deleteCloudGalleryBatch(ids,bulk=false,button=null){
  }finally{
   cloudGalleryDeleteBusy=false;updateCloudGallerySelectionUI();
  }
- const summary=succeeded+' card dihapus'+(trashed?' · '+trashed+' gambar ke Trash':'')+(retained?' · '+retained+' file bersama/tidak terverifikasi tetap disimpan':'')+(failed?' · '+failed+' gagal (tetap dipilih jika sebelumnya dipilih)':'');
+ if(succeeded>0&&!failed)for(const id of ids)cloudGalleryAllIds.delete(String(id));
+ const summary=succeeded+' card dihapus dari galeri'+(trashed?' · '+trashed+' gambar ke Trash':'')+(retained?' · '+retained+' file bersama/tidak terverifikasi tetap disimpan':'')+' · file kartu ke Trash setelah masa Urungkan · metadata gabungan/manifest di Files tetap disimpan'+(failed?' · '+failed+' gagal (tetap dipilih jika sebelumnya dipilih)':'');
  cloudSyncStatus(summary+(failures.length?' · '+failures[0]:''));
  if(succeeded>0&&!failed){
   // Soft delete: undo window first, permanent GC runs in the background.
-  const gcTimer=setTimeout(()=>{sendCloudCommand('gc',{}).catch(error=>console.warn('Cloud GC:',error));},20000);
+  const gcTimer=scheduleCloudGc(20000);
   showToast(summary,'success','Urungkan',async()=>{
-   clearTimeout(gcTimer);
+   clearTimeout(gcTimer);cloudGcToken++;
    try{await sendCloudCommand('restore',{ideaIds:ids.map(String)});showToast('Penghapusan dibatalkan.','success');refreshCloudGallery(cloudGalleryPage,true).catch(()=>{});}
    catch(error){showToast('Gagal mengurungkan: '+error.message,'error');}
   });

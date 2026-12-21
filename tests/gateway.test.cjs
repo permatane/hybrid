@@ -51,8 +51,9 @@ function driveJsonMock(options={}){
    })});
   }
   if(uri.includes('/drive/v3/files?q=')){
-   const nameMatch=new URL(uri).searchParams.get('q')?.match(/name = '([^']+)'/),name=nameMatch?.[1]||'';
-   return response({files:[...files.values()].filter(x=>x.name===name&&x.parents.includes('folder12345')).map(x=>({id:x.id,name:x.name,mimeType:x.mimeType,parents:x.parents,version:1}))});
+   const q=new URL(uri).searchParams.get('q')||'';
+   const name=q.match(/name = '([^']+)'/)?.[1]||'',parent=q.match(/'([^']+)' in parents/)?.[1]||'folder12345';
+   return response({files:[...files.values()].filter(x=>(!name||x.name===name)&&x.parents.includes(parent)&&!x.trashed).map(x=>({id:x.id,name:x.name,mimeType:x.mimeType,parents:x.parents,description:x.description||'',trashed:x.trashed===true,version:1}))});
   }
   if(uri.includes('/upload/drive/v3/files?uploadType=multipart')){
    const boundary=(opts.headers['Content-Type']||'').split('boundary=')[1],parts=String(opts.body).split('--'+boundary);
@@ -751,7 +752,7 @@ function createCloudDeleteHarness(){
   cloudGalleryItems:[{ideaId:'idea_one',conceptName:'Original'},{ideaId:'idea_two',conceptName:'Other'}],
   cloudGalleryTotal:2,cloudGalleryPage:1,cloudGalleryNavigationId:0,
   cloudGalleryMutationRevision:0,cloudGalleryPrefetchTimer:null,
-  cloudGallerySelectedIds:new Set(['idea_one']),
+  cloudGallerySelectedIds:new Set(['idea_one']),cloudGalleryAllIds:new Set(['idea_one','idea_two']),cloudGallerySelectionRevision:0,cloudGcToken:0,scheduleCloudGc(){return 0;},
   cloudGalleryPageRequests:new Map(),cloudGalleryPageCache:new Map(),
   CLOUD_GALLERY_CACHE_KEY:'test-cloud-cache',CLOUD_GALLERY_PAGE_SIZE:20,
   clearTimeout:()=>{},setTimeout:()=>0,
@@ -938,7 +939,7 @@ test('Permanent Gallery deletion avoids redundant gateway state check and requir
  assert.match(gateway,/delete-.*result\.phase/);
  assert.match(gateway,/d\.command==='delete'\?'Menghapus file Google Drive/);
  assert.match(support,/result\?\.softDeleted===true/);
- assert.match(support,/Klik Yakin\? untuk memindahkan gambar ke Trash dan menghapus data kartu/);
+ assert.match(support,/File kartu masuk Trash setelah masa Urungkan\. Metadata gabungan\/manifest di Files tetap disimpan/);
  assert.match(support,/trash-pending|softDeleted/);
  assert.match(support,/skippedSharedAssets/);
 });
@@ -1667,7 +1668,7 @@ test('Bulk Gallery deletion confirms selection, includes off-page IDs, preserves
  const start=source.indexOf('let cloudGalleryDeleteBusy=false;'),end=source.indexOf('\nasync function saveCardToCloud(',start);
  const calls=[],messages=[],ctx={
   gatewayVerified:true,cloudGalleryItems:[{ideaId:'visible'}],cloudGalleryPage:1,cloudGalleryTotal:4,cloudGallerySelectedIds:new Set(['visible','offpage','failed']),
-  cloudGalleryNavigationId:0,cloudGalleryMutationRevision:0,cloudGalleryPrefetchTimer:null,cloudGalleryPageRequests:new Map(),cloudGalleryPageCache:new Map(),
+  cloudGalleryNavigationId:0,cloudGalleryMutationRevision:0,cloudGallerySelectionRevision:0,cloudGalleryAllIds:new Set(['visible','offpage','failed']),cloudGcToken:0,scheduleCloudGc(){return 0;},cloudGalleryPrefetchTimer:null,cloudGalleryPageRequests:new Map(),cloudGalleryPageCache:new Map(),
   CLOUD_GALLERY_CACHE_KEY:'cache',CLOUD_GALLERY_PAGE_SIZE:20,clearTimeout(){},setTimeout(){},localStorage:{removeItem(){}},showToast:(...a)=>messages.push(a),cloudSyncStatus(){},updateCloudGallerySelectionUI(){},renderCloudGallery(){},refreshCloudGallery:async()=>{},
   sendCloudCommand:async(action,body)=>{assert.equal(action,'deleteMany');calls.push(body);return {ok:true,permanent:true,assetDisposition:'trash',deletedIds:['visible','offpage'],missingIds:[],failures:[{ideaId:'failed',error:'fixture failed'}],trashedDriveFiles:2};}
  };
@@ -1675,7 +1676,7 @@ test('Bulk Gallery deletion confirms selection, includes off-page IDs, preserves
  const button={dataset:{},isConnected:true,setAttribute(){},removeAttribute(){}};
  await del(button);assert.equal(calls.length,0);assert.match(button.textContent,/Yakin hapus 3/);
  const result=await del(button);
- assert.equal(result.succeeded,2);assert.equal(result.failed,1);assert.equal(calls.length,1,'Bulk delete is one deleteMany pass');
+ assert.equal(result.succeeded,2);assert.equal(result.failed,1);assert.equal(calls.length,1,'Bulk delete chunks deleteMany at 20 IDs');assert.match(messages.flat().join(' '),/metadata gabungan\/manifest di Files tetap disimpan/);
  assert.ok(calls[0].ideaIds.includes('offpage'),'Off-page selections are included');
  assert.deepEqual([...ctx.cloudGallerySelectedIds],['failed']);
  assert.equal(button.textContent,'Hapus Pilihan');
@@ -1779,6 +1780,66 @@ test('deleteMany backfills legacy catalog in its own request within the subreque
 });
 
 
+
+test('Pilih Semua is instant from cached list IDs: no network, no rerender',()=>{
+ const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const start=source.indexOf('function selectAllCloudGalleryCards()'),end=source.indexOf('\nfunction clearCloudGallerySelection',start);
+ const fn=source.slice(start,end);
+ assert.doesNotMatch(fn,/sendCloudCommand|renderCloudGallery|loadCloudGalleryThumbnails|await /,'select-all must not hit network or rerender');
+ let uiUpdates=0;
+ const ctx={gatewayVerified:true,cloudGalleryDeleteBusy:false,cloudGalleryTotal:3,cloudGalleryItems:[{ideaId:'a'}],
+  cloudGalleryAllIds:new Set(['a','b','c']),cloudGalleryAllIdsComplete:true,cloudGallerySelectedIds:new Set(['a']),
+  cloudGallerySelectionRevision:0,showToast(){throw Error('no toast expected')},cloudSyncStatus(){},updateCloudGallerySelectionUI(){uiUpdates++;}};
+ const selectAll=vm.runInNewContext(fn+'\nselectAllCloudGalleryCards',ctx);
+ selectAll();
+ assert.deepEqual([...ctx.cloudGallerySelectedIds].sort(),['a','b','c'],'off-page IDs selected from cache');
+ assert.equal(uiUpdates,1,'one selection UI pass');
+ assert.match(fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8'),/ids:ideas\.map\(idea=>String\(idea\.ideaId\)\),gcPending,gcReady/,'list response carries all IDs + GC state');
+});
+
+test('GC trashes every card-owned file incl packageLegacy, assetRefs-only and orphan sweep; shared/unknown/exports retained',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=async body=>{const r=await handler({httpMethod:'POST',headers,body:JSON.stringify(body)});assert.equal(r.statusCode,200,r.body);return JSON.parse(r.body);};
+  const F='application/vnd.google-apps.folder';
+  mock.files.set('datefolder1',{id:'datefolder1',name:'2026-12-21',mimeType:F,parents:['folder12345']});
+  mock.files.set('cardfolder1',{id:'cardfolder1',name:'Card',mimeType:F,parents:['datefolder1']});
+  mock.files.set('filesfolder1',{id:'filesfolder1',name:'Files',mimeType:F,parents:['datefolder1']});
+  const owned=(id,name,parents=['cardfolder1'],desc='RIVIS Card Package · Idea idea_gc_all · cardfile',mimeType='application/octet-stream')=>mock.files.set(id,{id,name,mimeType,parents,description:desc});
+  owned('master_gc01','abcd_master.png',['cardfolder1'],'RIVIS Cloud Asset · Idea idea_gc_all · generated','image/png');
+  owned('data_gc0001','abcd_master_data.json');
+  owned('legacy_gc01','abcd_master_prompt.txt');
+  owned('cover_gc001','abcd_master_cover.jpg',['cardfolder1'],'RIVIS Cloud Asset · Idea idea_gc_all · generated','image/jpeg');
+  owned('scene_gc001','abcd_scene1.png',['cardfolder1'],'RIVIS Cloud Asset · Idea idea_gc_all · generated','image/png');
+  owned('ref_gc00001','abcd_reference.png',['cardfolder1'],'RIVIS Cloud Asset · Idea idea_gc_all · reference','image/png');
+  owned('indexonly01','abcd_index_only.png'); // only in catalog assetRefs, not in doc
+  owned('orphan_gc01','abcd_orphan_data.json'); // no refs at all, provable by description + Card folder
+  owned('shared_gc01','abcd_shared.png');
+  mock.files.set('unknown_gc1',{id:'unknown_gc1',name:'catatan-pribadi.txt',mimeType:'text/plain',parents:['cardfolder1'],description:''});
+  mock.files.set('meta_gc0001',{id:'meta_gc0001',name:'metadata_2026-12-21_120000_1cards.csv',mimeType:'text/csv',parents:['filesfolder1'],description:'RIVIS All Files export · 2026-12-21 · metadata.csv + manifest'});
+  const asset=(driveFileId,assetType='cardfile',extra={})=>({assetId:'as_'+driveFileId,ideaId:'idea_gc_all',driveFileId,assetType,...extra});
+  const assets=[asset('master_gc01','generated'),asset('data_gc0001'),asset('legacy_gc01'),asset('cover_gc001','generated'),asset('scene_gc001','generated',{sceneId:'scene1'}),asset('ref_gc00001','reference'),asset('shared_gc01')];
+  await post({action:'save',idea:{ideaId:'idea_gc_all',conceptName:'GC All',cloudAssetRefs:{cover:assets[0],reference:assets[5],scenes:[assets[4]],package:[assets[1]],packageLegacy:[assets[2],assets[3]]}},assets});
+  await post({action:'save',idea:{ideaId:'idea_gc_keep'},assets:[{assetId:'as_keep',ideaId:'idea_gc_keep',driveFileId:'shared_gc01',assetType:'cardfile'}]});
+  const catalog=[...mock.files.values()].find(x=>x.name==='RIVIS_CLOUD_CATALOG.json');
+  catalog.doc.ideas.find(x=>x.ideaId==='idea_gc_all').assetRefs.push('indexonly01');
+  await post({action:'deleteMany',ideaIds:['idea_gc_all']});
+  let gc,rounds=0;
+  do{gc=await post({action:'gc',force:true});assert.ok(++rounds<10);}while(gc.gcPending>0);
+  assert.deepEqual(gc.gcDeletedIds,['idea_gc_all']);
+  for(const id of ['master_gc01','data_gc0001','legacy_gc01','cover_gc001','scene_gc001','ref_gc00001','indexonly01','orphan_gc01'])
+   assert.equal(mock.files.get(id)?.trashed,true,id+' trashed by GC');
+  assert.notEqual(mock.files.get('shared_gc01')?.trashed,true,'shared with remaining card retained');
+  assert.notEqual(mock.files.get('unknown_gc1')?.trashed,true,'unknown file never touched');
+  assert.notEqual(mock.files.get('meta_gc0001')?.trashed,true,'combined metadata batch export retained');
+  assert.equal([...mock.files.values()].some(x=>x.name==='RIVIS_IDEA_idea_gc_all.json'),false,'idea JSON removed');
+  assert.deepEqual(catalog.doc.ideas.map(x=>x.ideaId),['idea_gc_keep'],'catalog entry removed');
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
 test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export allowed only as export asset',()=>{
  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  assert.match(support,/rivisSaveDownloadPanel/);
@@ -1799,7 +1860,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.185');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.186');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
