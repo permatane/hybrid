@@ -202,7 +202,7 @@ function createRivisGateway(options={}) {
         response=await fetch(API+'cloud-upload-chunk',{
           method:'PUT',credentials,cache:'no-store',signal:controller.signal,
           headers:{'Content-Type':'application/octet-stream',...authHeaders(),...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{}),'X-RIVIS-Upload-Url':init.uploadUrl,
-            'X-RIVIS-Mime-Type':init.mimeType,'Content-Range':`bytes ${start}-${end}/${blob.size}`},
+            'X-RIVIS-Mime-Type':init.mimeType,'X-RIVIS-Asset-Type':init.assetType||'','Content-Range':`bytes ${start}-${end}/${blob.size}`},
           body:part
         });
       }catch(error){
@@ -217,7 +217,7 @@ function createRivisGateway(options={}) {
   }
   async function queryUploadStatus(init,total){
     return request('cloud-upload-chunk',{
-      method:'PUT',headers:{...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{}),'X-RIVIS-Upload-Url':init.uploadUrl,'X-RIVIS-Mime-Type':init.mimeType,
+      method:'PUT',headers:{...(pairedEmail?{'X-RIVIS-Account':pairedEmail}:{}),'X-RIVIS-Upload-Url':init.uploadUrl,'X-RIVIS-Mime-Type':init.mimeType,'X-RIVIS-Asset-Type':init.assetType||'',
         'X-RIVIS-Query-Status':'1','X-RIVIS-Total-Bytes':String(total)}
     },21000);
   }
