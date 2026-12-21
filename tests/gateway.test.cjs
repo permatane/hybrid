@@ -1799,7 +1799,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.180');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.181');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -1880,6 +1880,46 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
   const src=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers',f),'utf8');
   assert.match(src,/fileExport=assetType==='export'&&\['application\/zip','text\/csv','application\/json'\]\.includes\(mime\)/);
  }
+});
+
+test('downloads restored to pre-PR#59 original: no date folder/manifest, original ZIP names and entries',()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const slice=(a,b)=>support.slice(support.indexOf(a),support.indexOf(b,support.indexOf(a)));
+ // Download All Files (originally Download Result): one combined ZIP named
+ // WORKBENCH_<theme>_dan_<n-1>_lainnya_<YYYY-MM-DD>.zip, entries at ZIP root.
+ const allFiles=slice('async function buildAllFilesZip','async function handleDownloadResultsZip');
+ assert.match(allFiles,/filename:'WORKBENCH_'\+getResultZipFilename\(generated\[0\],generated\.length\)/);
+ assert.match(support,/function getResultZipFilename\(idea,count\)\{const date=new Date\(\)\.toISOString\(\)\.slice\(0,10\);[\s\S]*?_dan_\$\{count-1\}_lainnya/);
+ assert.match(allFiles,/zip\.file\(exported\.filename,exported\.data/,'raster at ZIP root, original base name');
+ assert.match(allFiles,/zip\.file\(`series\/\$\{getCardBaseFilename\(idea\)\}\/\$\{exported\.filename\}`/,'series scenes under series/<base>/ as before');
+ assert.match(allFiles,/zip\.file\(`series\/\$\{getCardBaseFilename\(idea\)\}\/series_bible\.json`/);
+ assert.match(allFiles,/zip\.file\('WORKBENCH\.txt','DRAFT ONLY/);
+ assert.match(allFiles,/zip\.file\('metadata\.csv','Filename,Title,Keywords,Category,Releases/,'combined metadata.csv at root, original name');
+ // No date-main structure, manifest, or svg folder inside downloads.
+ assert.doesNotMatch(allFiles,/dateFolder|manifest|svg\/|metadata_'\+hhmm/);
+ // Download All Cards (originally Download All Card): one ZIP per card named
+ // <base>.zip; non-series entries at ZIP root with original base naming.
+ const allCards=slice('async function handleDownloadAllCardsZip','function getResultZipFilename');
+ assert.match(allCards,/filename:getCardBaseFilename\(idea\)\+'\.zip'/);
+ assert.doesNotMatch(allCards,/dateFolder|manifest/);
+ const fourFile=slice('async function createFourFileCardZip','/* Canvas can suppress');
+ assert.match(fourFile,/zip\.file\(exported\.filename,exported\.data/);
+ assert.match(fourFile,/zip\.file\(base\+'_prompt\.txt'/);
+ assert.match(fourFile,/zip\.file\(base\+'_blueprint\.json'/);
+ assert.match(fourFile,/zip\.file\('WORKBENCH\.txt','DRAFT ONLY/);
+ assert.match(fourFile,/zip\.file\(base\+'_metadata\.csv','Filename,Title,Keywords,Category,Releases/);
+ assert.doesNotMatch(fourFile,/dateFolder|manifest|svg\//);
+ // Series card ZIP keeps original helper layout: scenes/ + scene metadata.
+ const helper=slice('async function helperCreateCardZipContent','function qualityDownloadNotice');
+ assert.match(helper,/zip\.file\(`\$\{prefix\}scenes\/\$\{exported\.filename\}`/);
+ assert.match(helper,/\$\{baseName\}_scene_metadata\.csv/);
+ assert.match(helper,/\$\{baseName\}_series_bible\.json/);
+ assert.match(helper,/\$\{baseName\}_data\.json/);
+ // Original naming rule: raster filename is base name without -edt/prefix/cover;
+ // only metadata filename (CSV row) carries -edt.svg for vector assets.
+ assert.match(support,/const filename=`\$\{getCardBaseFilename\(idea\)\}\.\$\{format\}`/,'exported raster keeps original base name');
+ assert.match(support,/if\(!isRasterIdea\(idea\)\)return`\$\{base\}-edt\.svg`;/,'metadata filename is -edt.svg');
+ assert.doesNotMatch(allFiles+fourFile,/-cover|-edt\.(?:png|jpe?g)/,'no -cover or -edt raster names in downloads');
 });
 
 test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and JSON only as export',async()=>{
