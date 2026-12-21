@@ -1784,7 +1784,22 @@ test('save/download UX: 2x2 panel, All Files ZIP cloud export allowed only as ex
   assert.match(support,/All Files<small>1 ZIP gabungan<\/small>/);
  assert.match(support,/All Cards<small>ZIP per kartu<\/small>/);
  assert.match(support,/All Files = kartu \+ metadata\.csv · Cards = arsip proyek/);
- assert.match(support,/min-height:64px/);
+ assert.match(support,/min-height:36px/);
+ assert.match(support,/padding:8px 12px;font-size:12px/);
+ assert.doesNotMatch(support,/min-height:64px/);
+ // Distinct color per button: green save, blue download files, purple download cards.
+ assert.match(support,/\.rsd-save\{background:#047857\}/);
+ assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
+ assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
+ // Chris rule: bump RIVIS patch version on every change/PR.
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.178');
+ // CORS preflight must allow every custom header the gateway client sends,
+ // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
+ const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
+ const allow=buildSrc.match(/Access-Control-Allow-Headers':'([^']+)'/)[1];
+ for(const h of ['Authorization','Content-Type','X-RIVIS-Account','X-RIVIS-Upload-Url','X-RIVIS-Mime-Type','X-RIVIS-Asset-Type','Content-Range','X-RIVIS-Query-Status','X-RIVIS-Total-Bytes'])
+  assert.ok(allow.includes(h),'CORS allow-headers missing '+h);
+ assert.match(buildSrc,/Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS'/);
  assert.match(support,/async function saveAllFilesToCloud/);
  assert.match(support,/assetType:'export',fileName:up\.fileName,mimeType:up\.mimeType/);
  assert.match(support,/async function buildAllFilesZip/);

@@ -3439,7 +3439,7 @@ async function saveAllFilesToCloud(button){
   cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');
  }finally{if(button){button.disabled=false;button.removeAttribute('aria-busy');button.innerHTML=old;}}
 }
-/* RIVIS save/download UX: 2 destinations x 2 contents, thumb-friendly on mobile. */
+/* RIVIS save/download UX: compact toolbar-sized panel, sticky on mobile. */
 function ensureSaveDownloadPanel(){
  const section=byId('tabSectionSavedIdeas');if(!section||byId('rivisSaveDownloadPanel'))return;
  const header=section.querySelector(':scope > div:first-child');if(!header)return;
@@ -3450,32 +3450,36 @@ function ensureSaveDownloadPanel(){
  });
  const panel=document.createElement('section');panel.id='rivisSaveDownloadPanel';panel.setAttribute('aria-label','Simpan dan download semua kartu Library');
  panel.innerHTML=`<style>
- #rivisSaveDownloadPanel{box-sizing:border-box;width:100%;margin:.25rem 0 .75rem;padding:12px;border:1px solid #334155;border-radius:16px;background:rgba(15,23,42,.92)}
- #rivisSaveDownloadPanel .rsd-group{font-size:11px;font-weight:800;letter-spacing:.08em;color:#94a3b8;margin:2px 0 6px}
- #rivisSaveDownloadPanel .rsd-group+.rsd-grid{margin-bottom:12px}
- #rivisSaveDownloadPanel .rsd-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
- #rivisSaveDownloadPanel .rsd-grid.rsd-single{grid-template-columns:1fr}
- #rivisSaveDownloadPanel button{min-height:64px;border-radius:14px;padding:10px 8px;font-size:14px;font-weight:800;line-height:1.2;cursor:pointer;touch-action:manipulation}
- #rivisSaveDownloadPanel button small{display:block;margin-top:3px;font-size:11px;font-weight:500;opacity:.85}
- #rivisSaveDownloadPanel .rsd-primary{border:0;background:#059669;color:#fff}
- #rivisSaveDownloadPanel .rsd-neutral{border:1px solid #475569;background:#1e293b;color:#e2e8f0}
+ #rivisSaveDownloadPanel{box-sizing:border-box;width:100%;margin:.25rem 0 .75rem;padding:8px 10px;border:1px solid #334155;border-radius:12px;background:rgba(15,23,42,.92)}
+ #rivisSaveDownloadPanel .rsd-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+ #rivisSaveDownloadPanel .rsd-row+.rsd-row{margin-top:6px}
+ #rivisSaveDownloadPanel .rsd-group{flex:0 0 104px;font-size:10px;font-weight:800;letter-spacing:.08em;color:#94a3b8}
+ #rivisSaveDownloadPanel .rsd-grid{display:flex;gap:8px;flex:1;flex-wrap:wrap}
+ /* Same size as Library toolbar Image All / Meta All: px-3 py-2, text-xs, rounded-lg. */
+ #rivisSaveDownloadPanel button{min-height:36px;border:0;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:700;line-height:1.25;color:#fff;cursor:pointer;touch-action:manipulation;white-space:nowrap;transition:background .15s ease,opacity .15s ease}
+ #rivisSaveDownloadPanel button small{margin-left:5px;font-size:10px;font-weight:500;opacity:.85}
+ #rivisSaveDownloadPanel .rsd-save{background:#047857}
+ #rivisSaveDownloadPanel .rsd-save:hover:not(:disabled){background:#059669}
+ #rivisSaveDownloadPanel .rsd-download-files{background:#1d4ed8}
+ #rivisSaveDownloadPanel .rsd-download-files:hover:not(:disabled){background:#2563eb}
+ #rivisSaveDownloadPanel .rsd-download-cards{background:#6d28d9}
+ #rivisSaveDownloadPanel .rsd-download-cards:hover:not(:disabled){background:#7c3aed}
+ #rivisSaveDownloadPanel button:active:not(:disabled){transform:scale(.98)}
  #rivisSaveDownloadPanel button:disabled{opacity:.55;cursor:wait}
  #rivisSaveDownloadPanel button:focus-visible{outline:2px solid #a78bfa;outline-offset:2px}
- #rivisSaveDownloadPanel .rsd-foot{margin-top:10px;text-align:center;font-size:11px;color:#94a3b8}
- #rivisSaveDownloadPanel .rsd-status{margin-top:10px;padding:9px 10px;border-radius:10px;border:1px solid #334155;background:#0b1220;color:#cbd5e1;font-size:12px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
+ #rivisSaveDownloadPanel .rsd-foot{margin-top:6px;text-align:center;font-size:10px;color:#94a3b8}
+ #rivisSaveDownloadPanel .rsd-status{margin-top:8px;padding:7px 9px;border-radius:8px;border:1px solid #334155;background:#0b1220;color:#cbd5e1;font-size:12px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
  #rivisSaveDownloadPanel .rsd-status[data-state=success]{border-color:#059669;color:#a7f3d0}
  #rivisSaveDownloadPanel .rsd-status[data-state=error]{border-color:#dc2626;color:#fecaca}
- @media(max-width:767px){#rivisSaveDownloadPanel{position:sticky;bottom:calc(.5rem + env(safe-area-inset-bottom,0px));z-index:40;box-shadow:0 12px 32px rgba(2,6,23,.55);background:rgba(15,23,42,.97)}}
+ @media(max-width:767px){#rivisSaveDownloadPanel{position:sticky;bottom:calc(.5rem + env(safe-area-inset-bottom,0px));z-index:40;box-shadow:0 12px 32px rgba(2,6,23,.55);background:rgba(15,23,42,.97)}#rivisSaveDownloadPanel .rsd-group{flex-basis:100%}#rivisSaveDownloadPanel .rsd-grid button{flex:1}}
  </style>
- <div class="rsd-group">SAVE TO CLOUD</div>
- <div class="rsd-grid rsd-single">
-  <button type="button" class="rsd-primary" title="Save All Files to Cloud · semua kartu + metadata.csv gabungan, tanpa ZIP gambar ganda" data-rsd-action="save-files">All Files<small>kartu + metadata.csv</small></button>
- </div>
- <div class="rsd-group">DOWNLOAD</div>
- <div class="rsd-grid">
-  <button type="button" class="rsd-primary" title="Download All Files · 1 ZIP gabungan gambar + metadata.csv" data-rsd-action="download-files">All Files<small>1 ZIP gabungan</small></button>
-  <button type="button" class="rsd-neutral" title="Download All Cards · ZIP lengkap per kartu" data-rsd-action="download-cards">All Cards<small>ZIP per kartu</small></button>
- </div>
+ <div class="rsd-row"><div class="rsd-group">SAVE TO CLOUD</div><div class="rsd-grid rsd-single">
+  <button type="button" class="rsd-save" title="Save All Files to Cloud · semua kartu + metadata.csv gabungan, tanpa ZIP gambar ganda" data-rsd-action="save-files">All Files<small>kartu + metadata.csv</small></button>
+ </div></div>
+ <div class="rsd-row"><div class="rsd-group">DOWNLOAD</div><div class="rsd-grid">
+  <button type="button" class="rsd-download-files" title="Download All Files · 1 ZIP gabungan gambar + metadata.csv" data-rsd-action="download-files">All Files<small>1 ZIP gabungan</small></button>
+  <button type="button" class="rsd-download-cards" title="Download All Cards · ZIP lengkap per kartu" data-rsd-action="download-cards">All Cards<small>ZIP per kartu</small></button>
+ </div></div>
  <div id="rivisSaveDownloadStatus" class="rsd-status" role="status" aria-live="polite" hidden></div>
  <div class="rsd-foot">All Files = kartu + metadata.csv · Cards = arsip proyek</div>`;
  header.insertAdjacentElement('afterend',panel);

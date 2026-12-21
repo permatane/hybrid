@@ -139,7 +139,7 @@ generated.push("'qc-launch':handler_qc_launch,");
 generated.push('};');
 generated.push(String.raw`
 const bridgeEndpoints=new Set(['session','logout','cloud-test','cloud-data','cloud-upload-init','cloud-upload-chunk','cloud-upload-complete','cloud-thumbnail','cloud-download','admin-users','user-heartbeat']);
-const bridgeCors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type, X-RIVIS-Account, X-RIVIS-Upload-Url, X-RIVIS-Mime-Type, Content-Range, X-RIVIS-Query-Status, X-RIVIS-Total-Bytes','Cache-Control':'no-store'};
+const bridgeCors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type, X-RIVIS-Account, X-RIVIS-Upload-Url, X-RIVIS-Mime-Type, X-RIVIS-Asset-Type, Content-Range, X-RIVIS-Query-Status, X-RIVIS-Total-Bytes','Cache-Control':'no-store'};
 export async function dispatch(ctx,endpoint){
  const request=ctx.request,url=new URL(request.url);
  const env={...ctx.env,RIVIS_MULTI_USER_ENABLED:'true',RIVIS_BASE_URL:ctx.env.RIVIS_BASE_URL||url.origin};
