@@ -282,6 +282,7 @@ test('Cloud upload init accepts SVG reference assets but rejects SVG generated a
   const originalFetch=global.fetch;let uploadStarts=0;
   global.fetch=async(url,opts={})=>{
     if(String(url).includes('/drive/v3/files?q='))return{ok:true,status:200,json:async()=>({files:[]})};
+    if(String(url).includes('/drive/v3/files?fields=id,name,parents'))return{ok:true,status:200,json:async()=>({id:'datefolder1',name:'2026-12-21',parents:['folder12345']})};
     uploadStarts++;
     assert.equal(opts.headers['X-Upload-Content-Type'],'image/svg+xml');
     return{ok:true,status:200,headers:{get:name=>name.toLowerCase()==='location'?'https://www.googleapis.com/upload/drive/v3/files?upload_id=svg_resume123':null}};
@@ -479,12 +480,15 @@ test('Re-running a failed indexed upload finds existing Google Drive file and pr
  global.fetch=async(url,options)=>{
   calls++;assert.match(String(url),/drive\/v3\/files\?q=/);
   assert.equal(options.method,undefined);
-  return{ok:true,status:200,json:async()=>({files:[{id:'file12345',name:'as_stable123_my-cover.png',mimeType:'image/png',size:'4096',parents:['folder12345']}]})};
+  const q=decodeURIComponent(String(url));
+  if(q.includes('mimeType = \'application/vnd.google-apps.folder\''))
+   return{ok:true,status:200,json:async()=>({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]})};
+  return{ok:true,status:200,json:async()=>({files:[{id:'file12345',name:'my.png',mimeType:'image/png',size:'4096',parents:['datefolder1'],description:'RIVIS Cloud Asset · Idea idea_12345678 · generated'}]})};
  };
  try{
-  const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'as_stable123',assetType:'generated',fileName:'my-cover.png',mimeType:'image/png',size:4096})});
+  const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'as_stable123',assetType:'generated',fileName:'my.png',mimeType:'image/png',size:4096,dateFolder:'2026-12-21'})});
   assert.equal(res.statusCode,200,res.body);const body=JSON.parse(res.body);
-  assert.equal(body.existingFileId,'file12345');assert.equal(body.recovered,true);assert.equal(calls,1);
+  assert.equal(body.existingFileId,'file12345');assert.equal(body.recovered,true);assert.equal(calls,2);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
 
@@ -1795,7 +1799,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.179');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.180');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -1806,10 +1810,10 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/async function saveAllFilesToCloud/);
  assert.match(support,/assetType:'export',fileName:up\.fileName,mimeType:up\.mimeType/);
  assert.match(support,/async function buildAllFilesZip/);
- assert.match(support,/RIVIS_metadata_/);
+ assert.match(support,/metadata_'\+hhmm\+'\.csv/);
  const initSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
- assert.match(initSrc,/name:'Files',mimeType:'application\/vnd\.google-apps\.folder',parents:\[folderId\]/);
- assert.match(initSrc,/exportFolderFallback/);
+ assert.match(initSrc,/name:dateFolder,mimeType:'application\/vnd\.google-apps\.folder',parents:\[folderId\]/);
+ assert.match(initSrc,/dateFolderFallback/);
  const init=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
  const complete=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-complete.cjs'),'utf8');
  for(const src of [init,complete]){
@@ -1853,8 +1857,11 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
  // Sequence: save all cards first, then upload only CSV + manifest.
  assert.ok(fn.indexOf('await saveAllToCloud(null)')<fn.indexOf("mimeType:'text/csv'"),'cards saved before metadata upload');
  assert.match(fn,/buildAdobeStockCsv\(withMetadata\)/);
- assert.match(fn,/RIVIS_metadata_/);
- assert.match(fn,/RIVIS_manifest_/);
+ assert.match(fn,/metadata_'\+hhmm\+'\.csv/);
+ assert.match(fn,/manifest_'\+hhmm\+'\.json/);
+ assert.match(fn,/dateFolder,svgFolder:dateFolder\+'\/svg'/);
+ assert.match(fn,/rasterFilename:/);
+ assert.match(fn,/RIVIS CLOUD LIBRARY\/'\+\(fallback\?'':dateFolder\+'\/'\)\+csvName/);
  assert.match(fn,/mimeType:'application\/json'/);
  assert.doesNotMatch(fn,/buildAllFilesZip|application\/zip/,'no duplicate image ZIP in cloud save');
  // Partial-failure reporting + retry safety.
@@ -1868,7 +1875,7 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
  assert.doesNotMatch(support,/data-rsd-action="save-cards"/);
  assert.match(support,/data-rsd-action="download-files"/);
  assert.match(support,/data-rsd-action="download-cards"/);
- // Backend accepts csv/json only as export assets into Files/.
+ // Backend accepts csv/json only as export assets into the date folder.
  for(const f of ['cloud-upload-init.cjs','cloud-upload-complete.cjs']){
   const src=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers',f),'utf8');
   assert.match(src,/fileExport=assetType==='export'&&\['application\/zip','text\/csv','application\/json'\]\.includes\(mime\)/);
@@ -1882,24 +1889,24 @@ test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and
  const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
  try{
   for(const [mimeType,fileName,content,format] of [
-   ['text/csv','RIVIS_metadata_2026-12-21_1037_4_cards.csv','Filename,Title\nx.svg,Test\n','csv'],
-   ['application/json','RIVIS_manifest_2026-12-21_1037_4_cards.json','{"cards":4}','json'],
-   ['application/zip','RIVIS_Files_2026-12-21_1037_4_cards.zip','PK\x03\x04zip','zip']
+   ['text/csv','metadata_1037.csv','Filename,Title\nx.svg,Test\n','csv'],
+   ['application/json','manifest_1037.json','{"cards":4}','json'],
+   ['application/zip','files_1037.zip','PK\x03\x04zip','zip']
   ]){
    const bytes=Buffer.from(content);
-   const driveFile={id:'exportfile_'+format,name:fileName,mimeType,size:String(bytes.length),parents:['filesfolder1']};
+   const driveFile={id:'exportfile_'+format,name:fileName,mimeType,size:String(bytes.length),parents:['datefolder1']};
    const seen=[];
    global.fetch=async(url,opts={})=>{
     const uri=String(url);seen.push((opts.method||'GET')+' '+uri.split('?')[0]);
     const resp=(body,status=200,hdrs={})=>({ok:status>=200&&status<300,status,headers:{get:n=>hdrs[n.toLowerCase()]||null},text:async()=>JSON.stringify(body),json:async()=>body});
     if(uri.includes('/drive/v3/files?q=')){
      const q=decodeURIComponent(uri);
-     if(q.includes("name = 'Files'"))return resp({files:[{id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+     if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
      return resp({files:[]});
     }
     if(uri.includes('/upload/drive/v3/files?uploadType=resumable')&&opts.method==='POST'){
      assert.equal(opts.headers['X-Upload-Content-Type'],mimeType);
-     assert.equal(JSON.parse(opts.body).parents[0],'filesfolder1');
+     assert.equal(JSON.parse(opts.body).parents[0],'datefolder1');assert.equal(JSON.parse(opts.body).name,fileName,'exact filename, no prefix');
      return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=export_'+format});
     }
     if(uri.includes('/upload/drive/v3/files')&&opts.method==='PUT'){
@@ -1911,11 +1918,11 @@ test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and
      return resp(driveFile,201);
     }
     if(uri.includes('/drive/v3/files/exportfile_'+format))return resp(driveFile);
-    if(uri.includes('/drive/v3/files/filesfolder1'))
-     return resp({id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']});
+    if(uri.includes('/drive/v3/files/datefolder1'))
+     return resp({id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']});
     throw Error('Unexpected Drive call '+uri);
    };
-   const initRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_20261221',assetId:'exp_'+format+'_test',assetType:'export',fileName,mimeType,size:bytes.length})});
+   const initRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_20261221',assetId:'exp_'+format+'_test',assetType:'export',fileName,mimeType,size:bytes.length,dateFolder:'2026-12-21'})});
    assert.equal(initRes.statusCode,200,initRes.body);
    const init=JSON.parse(initRes.body);assert.equal(init.assetType,'export');assert.ok(init.uploadUrl);
    const chunkHeaders={...headers,'x-rivis-upload-url':init.uploadUrl,'x-rivis-mime-type':mimeType,'x-rivis-asset-type':init.assetType};
@@ -1925,7 +1932,7 @@ test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and
    const statusRes=await cloudUploadChunk({httpMethod:'PUT',headers:{...chunkHeaders,'x-rivis-query-status':'1','x-rivis-total-bytes':String(bytes.length)}});
    assert.equal(statusRes.statusCode,200,statusRes.body);
    assert.equal(JSON.parse(statusRes.body).done,true);
-   const completeRes=await cloudUploadComplete({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_20261221',assetId:'exp_'+format+'_test',driveFileId:driveFile.id,assetType:'export',mimeType,fileName,size:bytes.length})});
+   const completeRes=await cloudUploadComplete({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_20261221',assetId:'exp_'+format+'_test',driveFileId:driveFile.id,assetType:'export',mimeType,fileName,size:bytes.length,dateFolder:'2026-12-21'})});
    assert.equal(completeRes.statusCode,200,completeRes.body);
    const asset=JSON.parse(completeRes.body).asset;
    assert.equal(asset.format,format);assert.equal(asset.mimeType,mimeType);
@@ -1943,5 +1950,138 @@ test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and
    const src=fs.readFileSync(path.join(root,f),'utf8');
    assert.equal((src.match(/X-RIVIS-Asset-Type/g)||[]).length,2,f);
   }
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('date is main structure: exact metadata filename in YYYY-MM-DD folder, legacy root kept, outside rejected',async()=>{
+ // Helper-level parent verification.
+ assert.equal(h.isDateFolderName('2026-12-21'),true);
+ assert.equal(h.isDateFolderName('2026-02-30'),false);
+ assert.equal(h.isDateFolderName('Files'),false);
+ const metaById={
+  datefolder1:{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']},
+  svgfolder1:{id:'svgfolder1',name:'svg',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']},
+  filesfolder1:{id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']},
+  randomfolder1:{id:'randomfolder1',name:'Random',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']},
+  outsidefolder1:{id:'outsidefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['someoneelse1']}
+ };
+ const fakeFetch=async(url)=>{const id=String(url).split('/files/')[1].split('?')[0];const meta=metaById[id];
+  return {ok:!!meta,status:meta?200:404,json:async()=>meta||{}};};
+ const inside=parents=>h.isInsideLibrary('tok','folder12345',parents,{fetchImpl:fakeFetch});
+ assert.equal(await inside(['folder12345']),true,'legacy root asset');
+ assert.equal(await inside(['datefolder1']),true,'date folder asset');
+ assert.equal(await inside(['svgfolder1']),true,'svg subfolder asset');
+ assert.equal(await inside(['filesfolder1']),true,'legacy Files export');
+ assert.equal(await inside(['randomfolder1']),false,'non-date subfolder rejected');
+ assert.equal(await inside(['outsidefolder1']),false,'date folder outside library rejected');
+ assert.equal(await inside(['unknownfolder1']),false,'unknown parent rejected');
+ assert.equal(await inside([]),false);
+
+ setEnv();
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000,email:'member@gmail.com',user:{email:'member@gmail.com',role:'user',drive_folder_id:'folder12345'}});
+ const orig=global.fetch;
+ const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+ const resp=(body,status=200,hdrs={})=>({ok:status>=200&&status<300,status,headers:{get:n=>hdrs[n.toLowerCase()]||null},text:async()=>JSON.stringify(body),json:async()=>body});
+ try{
+  // 1) New card master: date folder is created, filename is the exact
+  // metadata stem (no assetId_ prefix, no -cover).
+  let createdFolder=null,uploadMeta=null;
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q='))return resp({files:[]});
+   if(uri.includes('/drive/v3/files?fields=id,name,parents')&&opts.method==='POST'){
+    createdFolder=JSON.parse(opts.body);
+    return resp({id:'datefolder1',name:createdFolder.name,mimeType:'application/vnd.google-apps.folder',parents:['folder12345']});
+   }
+   if(uri.includes('/upload/drive/v3/files?uploadType=resumable')&&opts.method==='POST'){
+    uploadMeta=JSON.parse(opts.body);
+    return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=date1'});
+   }
+   throw Error('Unexpected Drive call '+uri);
+  };
+  const initRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date1',assetId:'as_date1',assetType:'generated',fileName:'1xdw_botanical_garde.png',mimeType:'image/png',size:1234,dateFolder:'2026-12-21'})});
+  assert.equal(initRes.statusCode,200,initRes.body);
+  assert.equal(createdFolder.name,'2026-12-21');
+  assert.deepEqual(createdFolder.parents,['folder12345']);
+  assert.equal(uploadMeta.name,'1xdw_botanical_garde.png','original base name, no -edt/prefix/cover');
+  assert.deepEqual(uploadMeta.parents,['datefolder1']);
+  const init=JSON.parse(initRes.body);
+  assert.equal(init.dateFolder,'2026-12-21');assert.equal(init.dateFolderFallback,false);
+
+  // 2) Existing date folder is reused (no second folder created).
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri);
+    if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+    return resp({files:[]});
+   }
+   if(uri.includes('/drive/v3/files?fields=id,name,parents')&&opts.method==='POST')throw Error('must reuse date folder');
+   if(uri.includes('/upload/drive/v3/files?uploadType=resumable'))return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=date2'});
+   throw Error('Unexpected Drive call '+uri);
+  };
+  const reuseRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date2',assetId:'as_date2',assetType:'generated',fileName:'kd23_easter_egg_hunt.png',mimeType:'image/png',size:99,dateFolder:'2026-12-21'})});
+  assert.equal(reuseRes.statusCode,200,reuseRes.body);
+
+  // 3) Legacy prefixed root asset with identical content is renamed to the
+  // exact name and moved into the date folder, not re-uploaded.
+  let patchUrl='',patchBody=null;
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri);
+    if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+    return resp({files:[]});
+   }
+   if(uri.includes('/drive/v3/files/legacyfile1')&&opts.method==='PATCH'){
+    patchUrl=uri;patchBody=JSON.parse(opts.body);
+    return resp({id:'legacyfile1',name:patchBody.name,mimeType:'image/png',size:'1234',parents:['datefolder1']});
+   }
+   if(uri.includes('/drive/v3/files/legacyfile1'))
+    return resp({id:'legacyfile1',name:'as_date1_1xdw_botanical_garde-cover.png',mimeType:'image/png',size:'1234',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_date1 · generated'});
+   throw Error('Unexpected Drive call '+uri);
+  };
+  const renameRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date1',assetId:'as_date1',assetType:'generated',fileName:'1xdw_botanical_garde.png',mimeType:'image/png',size:1234,dateFolder:'2026-12-21',existingDriveFileId:'legacyfile1'})});
+  assert.equal(renameRes.statusCode,200,renameRes.body);
+  const renamed=JSON.parse(renameRes.body);
+  assert.equal(renamed.recovered,true);assert.equal(renamed.renamed,true);
+  assert.equal(patchBody.name,'1xdw_botanical_garde.png');
+  assert.ok(decodeURIComponent(patchUrl).includes('addParents=datefolder1'));
+  assert.ok(decodeURIComponent(patchUrl).includes('removeParents=folder12345'));
+
+  // 4) Complete/download/thumbnail accept date-folder and legacy-root
+  // parents, reject outside folders.
+  const fileMeta={id:'assetfile1',name:'1xdw_botanical_garde.png',mimeType:'image/png',size:'4',parents:['datefolder1'],thumbnailLink:'https://thumb.example/x'};
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files/assetfile1'))return resp(fileMeta);
+   if(uri.includes('/drive/v3/files/datefolder1'))return resp(metaById.datefolder1);
+   if(uri.includes('/drive/v3/files/outsidefolder1'))return resp(metaById.outsidefolder1);
+   if(uri.startsWith('https://thumb.example/'))return {ok:true,status:200,headers:{get:()=>'image/jpeg'},arrayBuffer:async()=>Buffer.from([1,2,3]).buffer,json:async()=>({})};
+   throw Error('Unexpected Drive call '+uri);
+  };
+  const completeBody={ideaId:'idea_date1',assetId:'as_date1',driveFileId:'assetfile1',assetType:'generated',mimeType:'image/png',fileName:fileMeta.name,size:4,dateFolder:'2026-12-21'};
+  const completeRes=await cloudUploadComplete({httpMethod:'POST',headers,body:JSON.stringify(completeBody)});
+  assert.equal(completeRes.statusCode,200,completeRes.body);
+  assert.equal(JSON.parse(completeRes.body).asset.dateFolder,'2026-12-21');
+  assert.equal(JSON.parse(completeRes.body).asset.fileName,'1xdw_botanical_garde.png');
+  const thumbRes=await cloudThumbnail({httpMethod:'GET',headers,queryStringParameters:{fileId:'assetfile1'}});
+  assert.equal(thumbRes.statusCode,200,thumbRes.body);
+  fileMeta.parents=['folder12345']; // legacy root still works
+  assert.equal((await cloudUploadComplete({httpMethod:'POST',headers,body:JSON.stringify(completeBody)})).statusCode,200);
+  fileMeta.parents=['outsidefolder1']; // outside library rejected everywhere
+  assert.equal((await cloudUploadComplete({httpMethod:'POST',headers,body:JSON.stringify(completeBody)})).statusCode,403);
+  assert.equal((await cloudThumbnail({httpMethod:'GET',headers,queryStringParameters:{fileId:'assetfile1'}})).statusCode,404);
+  assert.equal((await cloudDownload({httpMethod:'GET',headers,queryStringParameters:{fileId:'assetfile1'}})).statusCode,404);
+
+  // Client wiring: local date folder sent, exact stem names, no -cover.
+  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+  assert.match(support,/function localDateFolder/);
+  assert.match(support,/dateFolder:localDateFolder\(\)/);
+  assert.match(support,/uploadCloudImage\(idea,idea\.generatedImageUrl,'generated','',base,old\.cover,/,'raster master uses original base name without -edt');
+  assert.match(support,/svgFilename:filename,rasterFilename:/);
+  assert.doesNotMatch(support,/base\+'-cover'/);
+  const dataSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8');
+  assert.match(dataSrc,/isInsideLibrary\(ctx\.token,ctx\.folderId,metadata\?\.parents/,'delete/GC parent check accepts date folder');
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
