@@ -18,23 +18,43 @@ exports.handler=async(event)=>{
   const assetType=String(body.assetType||'reference');
   const rasterMime=['image/png','image/jpeg','image/webp','image/gif'].includes(mime);
   const svgReference=mime==='image/svg+xml'&&assetType==='reference';
-  if(!rasterMime&&!svgReference)return h.json(415,{error:'Only PNG, JPEG, WEBP, or GIF images are accepted; SVG is supported for reference assets only'},headers);
+  const zipExport=mime==='application/zip'&&assetType==='export';
+  if(!rasterMime&&!svgReference&&!zipExport)return h.json(415,{error:'Only PNG, JPEG, WEBP, or GIF images are accepted; SVG is supported for reference assets only; ZIP is supported for export assets only'},headers);
   const size=Number(body.size);
   if(!Number.isSafeInteger(size)||size<1||size>100*1024*1024)return h.json(413,{error:'Asset size must be between 1 byte and 100 MB'},headers);
   const fileName=safeName(body.fileName||assetId+'.'+(mime.split('/')[1]||'png'));
-  const metadata={name:assetId+'_'+fileName,mimeType:mime,parents:[folderId],description:'RIVIS Cloud Asset · Idea '+body.ideaId+' · '+assetType};
+  // All Files exports live in RIVIS CLOUD LIBRARY/Files/; Card assets keep the
+  // existing root structure and catalog untouched (no migration).
+  let targetFolderId=folderId,exportFolderFallback=false;
+  if(zipExport){
+   try{
+    const q=`trashed = false and name = 'Files' and mimeType = 'application/vnd.google-apps.folder' and '${folderId}' in parents`;
+    const lookup='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields='+encodeURIComponent('files(id,name,mimeType,parents)')+'&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true';
+    const found=await fetch(lookup,{headers:{Authorization:'Bearer '+state.session.access_token}});
+    const foundBody=found.ok?await found.json().catch(()=>({})):{};
+    const existing=(foundBody.files||[]).find(x=>h.validFileId(x.id)&&(x.parents||[]).includes(targetFolderId));
+    if(existing)targetFolderId=existing.id;
+    else{
+     const created=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,parents&supportsAllDrives=true',{method:'POST',headers:{Authorization:'Bearer '+state.session.access_token,'Content-Type':'application/json'},body:JSON.stringify({name:'Files',mimeType:'application/vnd.google-apps.folder',parents:[folderId],description:'RIVIS All Files exports (gambar + metadata.csv ZIP)'})});
+     const createdBody=await created.json().catch(()=>({}));
+     if(created.ok&&h.validFileId(createdBody.id))targetFolderId=createdBody.id;
+     else exportFolderFallback=true; // drive.file may not allow a child of a pre-existing folder; prefixed root file is the fallback.
+    }
+   }catch(_){exportFolderFallback=true;}
+  }
+  const metadata={name:zipExport?fileName:assetId+'_'+fileName,mimeType:mime,parents:[targetFolderId],description:zipExport?'RIVIS All Files export · gambar + metadata.csv':'RIVIS Cloud Asset · Idea '+body.ideaId+' · '+assetType};
   // Reuse a previously uploaded Drive file when indexing failed on an earlier attempt.
   // This requires a stable assetId derived from idea + type + image fingerprint.
   try {
-   const q=`trashed = false and name = '${metadata.name}' and '${folderId}' in parents`;
+   const q=`trashed = false and name = '${metadata.name}' and '${targetFolderId}' in parents`;
    const lookup='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields='+encodeURIComponent('files(id,name,mimeType,size,parents),nextPageToken')+'&pageSize=15&supportsAllDrives=true&includeItemsFromAllDrives=true';
    const lookupControl=new AbortController();const lookupTimer=setTimeout(()=>lookupControl.abort(),7000);
    let matches;try{matches=await fetch(lookup,{headers:{Authorization:'Bearer '+state.session.access_token},signal:lookupControl.signal});}finally{clearTimeout(lookupTimer);}
    if(matches.ok){
     const found=await matches.json();
-    const match=(found.files||[]).find(x=>x.id&&x.name===metadata.name&&x.mimeType===mime&&Number(x.size)===size&&(x.parents||[]).includes(folderId));
+    const match=(found.files||[]).find(x=>x.id&&x.name===metadata.name&&x.mimeType===mime&&Number(x.size)===size&&(x.parents||[]).includes(targetFolderId));
     if(match)return h.json(200,{ok:true,recovered:true,existingFileId:match.id,assetId,ideaId:body.ideaId,fileName,mimeType:mime,size,
-      assetType,sceneId:String(body.sceneId||''),width:Number(body.width)||null,height:Number(body.height)||null,megapixels:Number(body.megapixels)||null,version:Number(body.version)||1,sourceAssetId:String(body.sourceAssetId||'')},headers);
+      assetType,sceneId:String(body.sceneId||''),width:Number(body.width)||null,height:Number(body.height)||null,megapixels:Number(body.megapixels)||null,version:Number(body.version)||1,sourceAssetId:String(body.sourceAssetId||''),exportFolderId:zipExport?targetFolderId:undefined,exportFolderFallback:zipExport?exportFolderFallback:undefined},headers);
    }
   }catch(_){/* The lookup is optional; an inaccessible/missing index must not block a fresh upload. */}
 
@@ -46,6 +66,6 @@ exports.handler=async(event)=>{
   const location=response.headers?.get?.('location')||response.headers?.get?.('Location')||'';
   if(!response.ok||!location){const error=await response.json().catch(()=>({}));return h.json(502,{error:'Could not start Google Drive resumable upload ('+response.status+'): '+(error.error?.message||'Google Drive did not return an upload session')},headers);}
   if(!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(location))return h.json(502,{error:'Google Drive returned an unexpected upload session URL'},headers);
-  return h.json(200,{ok:true,assetId,ideaId:body.ideaId,fileName,mimeType:mime,size,uploadUrl:location,assetType,sceneId:String(body.sceneId||''),width:Number(body.width)||null,height:Number(body.height)||null,megapixels:Number(body.megapixels)||null,version:Number(body.version)||1,sourceAssetId:String(body.sourceAssetId||'')},headers);
+  return h.json(200,{ok:true,assetId,ideaId:body.ideaId,fileName,mimeType:mime,size,uploadUrl:location,assetType,sceneId:String(body.sceneId||''),width:Number(body.width)||null,height:Number(body.height)||null,megapixels:Number(body.megapixels)||null,version:Number(body.version)||1,sourceAssetId:String(body.sourceAssetId||''),exportFolderId:zipExport?targetFolderId:undefined,exportFolderFallback:zipExport?exportFolderFallback:undefined},headers);
  }catch(error){const timeout=error?.name==='AbortError'||error?.name==='TimeoutError';return h.json(timeout?504:502,{error:timeout?'Google Drive resumable upload initialization timed out (18 s).':(error.message||'Drive upload initialization failed')},headers);}
 };
