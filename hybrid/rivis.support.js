@@ -380,6 +380,7 @@ async function safeCopyToClipboard(text){if(!text)return false;try{if(navigator.
 return true;}}catch(e){}try{const textArea=document.createElement("textarea");textArea.value=text;textArea.style.position="fixed";
 textArea.style.left="-999999px";document.body.appendChild(textArea);textArea.focus();textArea.select();const ok=document.execCommand('copy');
 document.body.removeChild(textArea);return ok;}catch(e){return false;}}
+function setSaveDownloadStatus(message,type='info'){const el=byId('rivisSaveDownloadStatus');if(!el)return;el.hidden=false;el.textContent=String(message||'');el.dataset.state=type;}
 function clearSimplePrompt(){const input=byId('simplePromptInput');
 if(!input)return;input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();showToast('Simple Prompt cleared.',
 'info');}
@@ -1224,13 +1225,14 @@ async function confirmIncompleteLibraryExport(kind,ideas){
   });
 }
 async function handleDownloadAllCardsZip(btnEl){
-  if(typeof JSZip==='undefined'){showToast('JSZip library failed to load.','error');return;}
+  if(typeof JSZip==='undefined'){setSaveDownloadStatus('JSZip library failed to load.','error');showToast('JSZip library failed to load.','error');return;}
   const all=state.savedIdeas.filter(i=>!isOfflineDemo(i));
-  if(!all.length){showToast('Library is empty. Nothing to download.','error');return;}
+  if(!all.length){setSaveDownloadStatus('Library kosong. Tidak ada yang diunduh.','info');showToast('Library is empty. Nothing to download.','error');return;}
+  setSaveDownloadStatus('Menyiapkan Download All Cards...');
   const complete=all.filter(i=>seriesIsComplete(i,true));
   const skipped=all.length-complete.length;
-  if(skipped&&!(await confirmIncompleteLibraryExport('cards',all)))return;
-  if(!complete.length){showToast('All Cards: belum ada kartu dengan gambar dan metadata lengkap. Tidak ada file yang diunduh.',
+  if(skipped&&!(await confirmIncompleteLibraryExport('cards',all))){setSaveDownloadStatus('Download All Cards dibatalkan.','info');return;}
+  if(!complete.length){setSaveDownloadStatus('All Cards: belum ada kartu dengan gambar dan metadata lengkap.','error');showToast('All Cards: belum ada kartu dengan gambar dan metadata lengkap. Tidak ada file yang diunduh.',
 'error');return;}
   qualityDownloadNotice(complete);
   const btn=btnEl||byId('downloadAllZipBtn'),old=btn?.innerHTML||'';
@@ -1246,10 +1248,11 @@ async function handleDownloadAllCardsZip(btnEl){
       if(ok)downloaded++;
       if(i<complete.length-1)await new Promise(resolve=>setTimeout(resolve,350));
     }
+    setSaveDownloadStatus(downloaded===complete.length?`${downloaded} ZIP kartu berhasil diunduh.`:`${downloaded}/${complete.length} ZIP terunduh. Izinkan multiple downloads di browser.`,downloaded===complete.length?'success':'info');
     showToast(downloaded===complete.length?`${downloaded} ZIP kartu berhasil diunduh.`:`${downloaded}/${complete.length} ZIP terunduh. Izinkan multiple downloads di browser.`,
 downloaded===complete.length?'success':'info');
     if(skipped)showToast(`${skipped} kartu/Series dilewati karena gambar atau metadata scene belum lengkap.`,'info');
-  }catch(err){console.error('Download All Cards ZIP error:',err);showToast('Gagal membuat ZIP kartu: '+err.message,'error');}
+  }catch(err){console.error('Download All Cards ZIP error:',err);setSaveDownloadStatus('Gagal membuat ZIP kartu: '+err.message,'error');showToast('Gagal membuat ZIP kartu: '+err.message,'error');}
   finally{if(btn){btn.disabled=false;btn.innerHTML=old||'All Cards';}}
 }
 function getResultZipFilename(idea,count){const date=new Date().toISOString().slice(0,10);const theme=idea?.metadata?.stockTitle||idea?.conceptName||idea?.mainSubject||'rich_vector_results';
@@ -1278,12 +1281,14 @@ async function buildAllFilesZip(){
   return {blob,filename:'WORKBENCH_'+getResultZipFilename(generated[0],generated.length),count:generated.length};
 }
 async function handleDownloadResultsZip(btnEl){
+  setSaveDownloadStatus('Menyiapkan Download All Files (gambar + metadata.csv)...');
   const btn=btnEl||byId('downloadResultsZipBtn'),old=btn?.innerHTML||'';
   if(btn){btn.disabled=true;btn.textContent='Packaging...';}
   try{
-    const built=await buildAllFilesZip();if(!built)return;
+    const built=await buildAllFilesZip();if(!built){setSaveDownloadStatus('Download All Files dibatalkan.','info');return;}
     await executeDownloadManager({data:built.blob,filename:built.filename,mimeType:'application/zip'});
-  }catch(err){console.error('Download All Files ZIP error:',err);showToast('Gagal membuat ZIP All Files: '+err.message,'error');}
+    setSaveDownloadStatus('Download All Files selesai: '+built.filename+' ('+built.count+' kartu).','success');
+  }catch(err){console.error('Download All Files ZIP error:',err);setSaveDownloadStatus('Gagal membuat ZIP All Files: '+err.message,'error');showToast('Gagal membuat ZIP All Files: '+err.message,'error');}
   finally{if(btn){btn.disabled=false;btn.innerHTML=old||'All Files';}}
 }
 async function downloadGeneratedImage(ideaId){const idea=state.savedIdeas.find(i=>i.ideaId===ideaId);if(!idea?.generatedImageUrl)return;
@@ -3325,10 +3330,10 @@ async function saveCardToCloud(ideaId,button){
  finally{if(button){button.disabled=false;button.textContent=old;}}
 }
 async function saveAllToCloud(button){
- if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan semua card.','error');return;}
+ if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');setSaveDownloadStatus('Belum terhubung ke Google. Klik Reconnect Google di Cloud Gallery, lalu coba lagi.','error');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan semua card.','error');return{saved:0,total:0,failures:[],error:'Belum terhubung ke Google.'};}
  const ideaIds=window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[];
- if(!ideaIds.length){cloudSyncStatus('Library lokal masih kosong.');showToast('Library lokal masih kosong.','info');return;}
- if(cloudBulkProgress){showToast('Save All Cards to Cloud sedang berlangsung.','info');return;}
+ if(!ideaIds.length){cloudSyncStatus('Library lokal masih kosong.');setSaveDownloadStatus('Library lokal masih kosong.','info');showToast('Library lokal masih kosong.','info');return{saved:0,total:0,failures:[],error:'Library lokal masih kosong.'};}
+ if(cloudBulkProgress){setSaveDownloadStatus('Proses simpan ke Cloud sedang berlangsung. Tunggu sampai selesai.','info');showToast('Save All Cards to Cloud sedang berlangsung.','info');return{saved:0,total:ideaIds.length,failures:[],error:'Proses simpan ke Cloud sedang berlangsung.'};}
  const total=ideaIds.length,old=button?.innerHTML||'All Cards';
  let saved=0,progressPercent=0,cursor=0;
  const failures=[];
@@ -3363,7 +3368,7 @@ async function saveAllToCloud(button){
    if(index>=total)return;
    const idea=window.RIVIS_LIBRARY_BRIDGE?.getCloudSource?.(ideaIds[index]);
    if(!idea){failures.push({name:ideaIds[index],error:'Card tidak ditemukan di Library.'});paint(((saved+failures.length)/total)*100);continue;}
-   cloudSyncStatus('Menyimpan '+(index+1)+'/'+total+' · '+(idea.conceptName||idea.ideaId));
+   cloudSyncStatus('Menyimpan '+(index+1)+'/'+total+' · '+(idea.conceptName||idea.ideaId));setSaveDownloadStatus('Menyimpan All Cards '+(index+1)+'/'+total+' ke Cloud Gallery...');
    try{await saveIdeaToCloud(idea);saved++;}
    catch(error){failures.push({name:idea.conceptName||idea.ideaId,error:String(error?.message||error)});}
    paint(((saved+failures.length)/total)*100);
@@ -3378,12 +3383,13 @@ async function saveAllToCloud(button){
   }
   if(failures.length){
    const first=failures[0];
-   cloudSyncStatus(saved+' dari '+total+' card tersimpan. '+failures.length+' gagal; pertama: '+first.name+' — '+first.error);
+   cloudSyncStatus(saved+' dari '+total+' card tersimpan. '+failures.length+' gagal; pertama: '+first.name+' — '+first.error);setSaveDownloadStatus(saved+' dari '+total+' card tersimpan. '+failures.length+' gagal; pertama: '+first.name+' — '+first.error,'error');
    showToast(saved+' tersimpan · '+failures.length+' gagal. Periksa status Cloud.','error');
   }else{
-   cloudSyncStatus(saved+' card berhasil disimpan ke Cloud Gallery.');
+   cloudSyncStatus(saved+' card berhasil disimpan ke Cloud Gallery.');setSaveDownloadStatus(saved+' card berhasil disimpan ke Cloud Gallery.','success');
    showToast(saved+' card berhasil disimpan ke Cloud Gallery.','success');
   }
+  return{saved,total,failures};
  }finally{
   if(cloudBulkProgress===bulk)cloudBulkProgress=null;
   if(button){clearInnerProgress(button);button.disabled=false;button.removeAttribute('aria-busy');button.innerHTML=old;button.title='Save All Cards to Cloud · paket lengkap semua kartu Library';}
@@ -3391,23 +3397,47 @@ async function saveAllToCloud(button){
 }
 
 async function saveAllFilesToCloud(button){
- if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan All Files.','error');return;}
- if(cloudBulkProgress){showToast('Proses simpan ke Cloud sedang berlangsung.','info');return;}
- const old=button?.innerHTML||'All Files';
- if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Packaging...';}
+ // One click, no duplication: cards are the single raster master in Cloud
+ // Gallery; Files/ only receives the combined metadata.csv + batch manifest.
+ if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');setSaveDownloadStatus('Belum terhubung ke Google. Klik Reconnect Google di Cloud Gallery, lalu coba lagi.','error');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan All Files.','error');return;}
+ if(cloudBulkProgress){setSaveDownloadStatus('Proses simpan ke Cloud sedang berlangsung. Tunggu sampai selesai.','info');showToast('Proses simpan ke Cloud sedang berlangsung.','info');return;}
+ const old=button?.innerHTML||'All Files<small>kartu + metadata.csv</small>';
+ if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Menyimpan kartu...';}
  try{
-  const built=await buildAllFilesZip();if(!built)return;
-  if(built.blob.size>100*1024*1024)throw new Error('ZIP All Files melebihi batas aman 100 MB. Download All Files lalu upload manual, atau bagi Library menjadi batch lebih kecil.');
-  if(button)button.textContent='Uploading...';
-  cloudSyncStatus('Mengupload All Files ('+built.count+' kartu) ke Google Drive...');
-  const stamp=Date.now().toString(36);
-  const now=new Date(),batchName='RIVIS_Files_'+now.toISOString().slice(0,10)+'_'+String(now.getHours()).padStart(2,'0')+String(now.getMinutes()).padStart(2,'0')+'_'+built.count+'_cards.zip';
-  const result=await sendCloudCommand('upload',{ideaId:'export_'+stamp,assetId:'exp_'+stamp+'_'+Math.random().toString(36).slice(2,9),sceneId:'',assetType:'export',fileName:batchName,mimeType:'application/zip',size:built.blob.size,blob:built.blob,version:1});
-  const asset=result.asset||result;
-  cloudSyncStatus('All Files tersimpan di Drive: RIVIS CLOUD LIBRARY/Files/'+(asset.fileName||batchName));
-  showToast('All Files berhasil disimpan ke Cloud Drive.','success');
- }catch(error){cloudSyncStatus('Gagal menyimpan All Files: '+error.message);showToast('Gagal menyimpan All Files ke Cloud: '+error.message,'error');}
- finally{if(button){button.disabled=false;button.removeAttribute('aria-busy');button.innerHTML=old;}}
+  setSaveDownloadStatus('Fase 1/2: menyimpan semua kartu ke Cloud Gallery...');
+  const cards=await saveAllToCloud(null);
+  if(cards.error){setSaveDownloadStatus('Gagal menyimpan kartu: '+cards.error,'error');return;}
+  if(button)button.textContent='Menyimpan metadata...';
+  setSaveDownloadStatus('Fase 2/2: menyimpan metadata.csv + manifest ('+cards.saved+'/'+cards.total+' kartu tersimpan)...');
+  const ideas=(window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[]).map(id=>window.RIVIS_LIBRARY_BRIDGE.getCloudSource(id)).filter(Boolean);
+  const withMetadata=ideas.filter(i=>i.metadata||(i.productionType==='series'&&i.seriesScenes?.some(scene=>scene.metadata)));
+  if(!withMetadata.length)throw new Error('Belum ada metadata untuk metadata.csv. Generate metadata kartu terlebih dahulu.');
+  const csv=buildAdobeStockCsv(withMetadata);
+  const now=new Date(),stamp=now.toISOString().slice(0,10)+'_'+String(now.getHours()).padStart(2,'0')+String(now.getMinutes()).padStart(2,'0');
+  const csvName='RIVIS_metadata_'+stamp+'_'+withMetadata.length+'_cards.csv';
+  const manifestName='RIVIS_manifest_'+stamp+'_'+withMetadata.length+'_cards.json';
+  const manifest=JSON.stringify({batch:stamp,createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>({ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',filename:getMetadataAssetFilename(i)}))},null,2);
+  const batchId='export_'+Date.now().toString(36);
+  const uploads=[
+   {fileName:csvName,mimeType:'text/csv',blob:new Blob([csv],{type:'text/csv'})},
+   {fileName:manifestName,mimeType:'application/json',blob:new Blob([manifest],{type:'application/json'})}
+  ];
+  let fallback=false;
+  for(const up of uploads){
+   const result=await sendCloudCommand('upload',{ideaId:batchId,assetId:'exp_'+up.fileName.replace(/[^a-zA-Z0-9]/g,'_').slice(0,48),sceneId:'',assetType:'export',fileName:up.fileName,mimeType:up.mimeType,size:up.blob.size,blob:up.blob,version:1});
+   const asset=result.asset||result;
+   if(asset.exportFolderFallback===true||result.exportFolderFallback===true)fallback=true;
+  }
+  const location='RIVIS CLOUD LIBRARY/'+(fallback?'':'Files/')+csvName;
+  const cardNote=cards.failures.length?cards.saved+'/'+cards.total+' kartu tersimpan ('+cards.failures.length+' gagal; pertama: '+cards.failures[0].name+' — '+cards.failures[0].error+')':cards.saved+' kartu tersimpan';
+  const summary='Selesai: '+cardNote+' + metadata.csv & manifest di '+location+(fallback?' (folder Files tidak dapat dibuat, file masuk root)':'');
+  cloudSyncStatus(summary);
+  setSaveDownloadStatus(summary,cards.failures.length?'info':'success');
+  showToast(summary,cards.failures.length?'info':'success');
+ }catch(error){
+  const message='Kartu sudah diproses, tetapi metadata.csv/manifest gagal: '+error.message+' Klik All Files lagi untuk retry; kartu yang sudah tersimpan tidak akan dobel.';
+  cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');
+ }finally{if(button){button.disabled=false;button.removeAttribute('aria-busy');button.innerHTML=old;}}
 }
 /* RIVIS save/download UX: 2 destinations x 2 contents, thumb-friendly on mobile. */
 function ensureSaveDownloadPanel(){
@@ -3424,6 +3454,7 @@ function ensureSaveDownloadPanel(){
  #rivisSaveDownloadPanel .rsd-group{font-size:11px;font-weight:800;letter-spacing:.08em;color:#94a3b8;margin:2px 0 6px}
  #rivisSaveDownloadPanel .rsd-group+.rsd-grid{margin-bottom:12px}
  #rivisSaveDownloadPanel .rsd-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+ #rivisSaveDownloadPanel .rsd-grid.rsd-single{grid-template-columns:1fr}
  #rivisSaveDownloadPanel button{min-height:64px;border-radius:14px;padding:10px 8px;font-size:14px;font-weight:800;line-height:1.2;cursor:pointer;touch-action:manipulation}
  #rivisSaveDownloadPanel button small{display:block;margin-top:3px;font-size:11px;font-weight:500;opacity:.85}
  #rivisSaveDownloadPanel .rsd-primary{border:0;background:#059669;color:#fff}
@@ -3431,20 +3462,31 @@ function ensureSaveDownloadPanel(){
  #rivisSaveDownloadPanel button:disabled{opacity:.55;cursor:wait}
  #rivisSaveDownloadPanel button:focus-visible{outline:2px solid #a78bfa;outline-offset:2px}
  #rivisSaveDownloadPanel .rsd-foot{margin-top:10px;text-align:center;font-size:11px;color:#94a3b8}
- @media(max-width:639px){#rivisSaveDownloadPanel{position:sticky;bottom:.5rem;z-index:40;box-shadow:0 12px 32px rgba(2,6,23,.55)}}
+ #rivisSaveDownloadPanel .rsd-status{margin-top:10px;padding:9px 10px;border-radius:10px;border:1px solid #334155;background:#0b1220;color:#cbd5e1;font-size:12px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
+ #rivisSaveDownloadPanel .rsd-status[data-state=success]{border-color:#059669;color:#a7f3d0}
+ #rivisSaveDownloadPanel .rsd-status[data-state=error]{border-color:#dc2626;color:#fecaca}
+ @media(max-width:767px){#rivisSaveDownloadPanel{position:sticky;bottom:calc(.5rem + env(safe-area-inset-bottom,0px));z-index:40;box-shadow:0 12px 32px rgba(2,6,23,.55);background:rgba(15,23,42,.97)}}
  </style>
  <div class="rsd-group">SAVE TO CLOUD</div>
- <div class="rsd-grid">
-  <button type="button" class="rsd-primary" title="Save All Files to Cloud · gambar + CSV gabungan sebagai ZIP ke Drive" onclick="saveAllFilesToCloud(this)">All Files<small>gambar + CSV</small></button>
-  <button type="button" class="rsd-neutral" title="Save All Cards to Cloud · paket lengkap semua kartu" onclick="saveAllToCloud(this)">All Cards<small>paket lengkap</small></button>
+ <div class="rsd-grid rsd-single">
+  <button type="button" class="rsd-primary" title="Save All Files to Cloud · semua kartu + metadata.csv gabungan, tanpa ZIP gambar ganda" data-rsd-action="save-files">All Files<small>kartu + metadata.csv</small></button>
  </div>
  <div class="rsd-group">DOWNLOAD</div>
  <div class="rsd-grid">
-  <button type="button" class="rsd-primary" title="Download All Files · 1 ZIP gabungan gambar + metadata.csv" onclick="handleDownloadResultsZip(this)">All Files<small>1 ZIP gabungan</small></button>
-  <button type="button" class="rsd-neutral" title="Download All Cards · ZIP lengkap per kartu" onclick="handleDownloadAllCardsZip(this)">All Cards<small>ZIP per kartu</small></button>
+  <button type="button" class="rsd-primary" title="Download All Files · 1 ZIP gabungan gambar + metadata.csv" data-rsd-action="download-files">All Files<small>1 ZIP gabungan</small></button>
+  <button type="button" class="rsd-neutral" title="Download All Cards · ZIP lengkap per kartu" data-rsd-action="download-cards">All Cards<small>ZIP per kartu</small></button>
  </div>
- <div class="rsd-foot">Files = hasil akhir · Cards = arsip proyek</div>`;
+ <div id="rivisSaveDownloadStatus" class="rsd-status" role="status" aria-live="polite" hidden></div>
+ <div class="rsd-foot">All Files = kartu + metadata.csv · Cards = arsip proyek</div>`;
  header.insertAdjacentElement('afterend',panel);
+ // Bind directly: save handlers live inside the gateway IIFE and are not globals,
+ // so inline onclick handlers for them failed silently in Canvas.
+ const actions={'save-files':saveAllFilesToCloud,'download-files':handleDownloadResultsZip,'download-cards':handleDownloadAllCardsZip};
+ panel.querySelectorAll('[data-rsd-action]').forEach(btn=>btn.addEventListener('click',()=>{
+  const action=actions[btn.dataset.rsdAction];
+  if(typeof action!=='function'){setSaveDownloadStatus('Aksi tidak tersedia. Klik \u21bb untuk update RIVIS lalu coba lagi.','error');return;}
+  Promise.resolve(action(btn)).catch(error=>{console.error('Save/download panel action failed:',error);setSaveDownloadStatus('Gagal: '+String(error?.message||error),'error');showToast('Gagal: '+String(error?.message||error),'error');});
+ }));
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ensureSaveDownloadPanel,{once:true});else ensureSaveDownloadPanel();
 const rivisSaveDownloadObserver=new MutationObserver(()=>{ensureSaveDownloadPanel();if(byId('rivisSaveDownloadPanel'))rivisSaveDownloadObserver.disconnect();});
