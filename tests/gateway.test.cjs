@@ -1780,23 +1780,79 @@ test('save/download UX: 2x2 panel, All Files ZIP cloud export allowed only as ex
  assert.match(support,/rivisSaveDownloadPanel/);
  assert.match(support,/SAVE TO CLOUD/);
  assert.match(support,/DOWNLOAD/);
- assert.match(support,/All Files<small>gambar \+ CSV<\/small>/);
- assert.match(support,/All Cards<small>paket lengkap<\/small>/);
- assert.match(support,/All Files<small>1 ZIP gabungan<\/small>/);
+ assert.match(support,/All Files<small>kartu \+ metadata\.csv<\/small>/);
+  assert.match(support,/All Files<small>1 ZIP gabungan<\/small>/);
  assert.match(support,/All Cards<small>ZIP per kartu<\/small>/);
- assert.match(support,/Files = hasil akhir · Cards = arsip proyek/);
+ assert.match(support,/All Files = kartu \+ metadata\.csv · Cards = arsip proyek/);
  assert.match(support,/min-height:64px/);
  assert.match(support,/async function saveAllFilesToCloud/);
- assert.match(support,/assetType:'export',fileName:batchName,mimeType:'application\/zip'/);
+ assert.match(support,/assetType:'export',fileName:up\.fileName,mimeType:up\.mimeType/);
  assert.match(support,/async function buildAllFilesZip/);
- assert.match(support,/RIVIS_Files_/);
+ assert.match(support,/RIVIS_metadata_/);
  const initSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
  assert.match(initSrc,/name:'Files',mimeType:'application\/vnd\.google-apps\.folder',parents:\[folderId\]/);
  assert.match(initSrc,/exportFolderFallback/);
  const init=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
  const complete=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-complete.cjs'),'utf8');
  for(const src of [init,complete]){
-  assert.match(src,/zipExport=mime==='application\/zip'&&assetType==='export'/);
-  assert.match(src,/ZIP is supported for export assets only/);
+  assert.match(src,/fileExport=assetType==='export'&&\['application\/zip','text\/csv','application\/json'\]\.includes\(mime\)/);
+  assert.match(src,/ZIP, CSV, and JSON are supported for export assets only/);
+ }
+});
+
+test('save/download panel: handlers bound directly with visible feedback, sticky on mobile',()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ // Regression: save handlers live inside the gateway IIFE, not on window, so
+ // inline onclick="saveAllFilesToCloud(this)" was a silent ReferenceError in Canvas.
+ assert.doesNotMatch(support,/onclick="saveAllFilesToCloud\(this\)"/);
+ assert.doesNotMatch(support,/onclick="saveAllToCloud\(this\)"/);
+ assert.doesNotMatch(support,/onclick="handleDownloadResultsZip\(this\)"/);
+ assert.doesNotMatch(support,/onclick="handleDownloadAllCardsZip\(this\)"/);
+ for(const action of ['save-files','download-files','download-cards'])
+  assert.match(support,new RegExp('data-rsd-action="'+action+'"'));
+ assert.match(support,/panel\.querySelectorAll\('\[data-rsd-action\]'\)\.forEach\(btn=>btn\.addEventListener\('click'/);
+ assert.match(support,/'save-files':saveAllFilesToCloud,'download-files':handleDownloadResultsZip,'download-cards':handleDownloadAllCardsZip/);
+ // Visible status line inside the panel for every action outcome.
+ assert.match(support,/id="rivisSaveDownloadStatus" class="rsd-status" role="status" aria-live="polite"/);
+ assert.match(support,/function setSaveDownloadStatus\(message,type='info'\)/);
+ assert.match(support,/setSaveDownloadStatus\('Fase 1\/2: menyimpan semua kartu/);
+ assert.match(support,/setSaveDownloadStatus\('Fase 2\/2: menyimpan metadata\.csv \+ manifest/);
+ assert.match(support,/metadata\.csv & manifest di '\+location/);
+ assert.match(support,/metadata\.csv\/manifest gagal: '/);
+ assert.match(support,/setSaveDownloadStatus\('Belum terhubung ke Google/);
+ assert.match(support,/setSaveDownloadStatus\(saved\+' card berhasil disimpan ke Cloud Gallery\.'/);
+ assert.match(support,/setSaveDownloadStatus\('Download All Files selesai: '/);
+ assert.match(support,/setSaveDownloadStatus\('Gagal membuat ZIP kartu: '/);
+ // Busy state on the clicked button.
+ assert.match(support,/button\.disabled=true;button\.setAttribute\('aria-busy','true'\);button\.textContent='Menyimpan kartu\.\.\.'/);
+ // Sticky bottom panel on mobile widths with safe-area padding.
+ assert.match(support,/@media\(max-width:767px\)\{#rivisSaveDownloadPanel\{position:sticky;bottom:calc\(\.5rem \+ env\(safe-area-inset-bottom,0px\)\);z-index:40/);
+});
+
+test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP duplicate',()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const fn=support.slice(support.indexOf('async function saveAllFilesToCloud'),support.indexOf('/* RIVIS save/download UX:'));
+ // Sequence: save all cards first, then upload only CSV + manifest.
+ assert.ok(fn.indexOf('await saveAllToCloud(null)')<fn.indexOf("mimeType:'text/csv'"),'cards saved before metadata upload');
+ assert.match(fn,/buildAdobeStockCsv\(withMetadata\)/);
+ assert.match(fn,/RIVIS_metadata_/);
+ assert.match(fn,/RIVIS_manifest_/);
+ assert.match(fn,/mimeType:'application\/json'/);
+ assert.doesNotMatch(fn,/buildAllFilesZip|application\/zip/,'no duplicate image ZIP in cloud save');
+ // Partial-failure reporting + retry safety.
+ assert.match(fn,/metadata\.csv\/manifest gagal/);
+ assert.match(fn,/tidak akan dobel/);
+ assert.match(fn,/cards\.failures\.length/);
+ assert.match(fn,/Fase 1\/2/);
+ assert.match(fn,/Fase 2\/2/);
+ // Single full-width Save button; Download keeps two buttons.
+ assert.match(support,/rsd-grid rsd-single/);
+ assert.doesNotMatch(support,/data-rsd-action="save-cards"/);
+ assert.match(support,/data-rsd-action="download-files"/);
+ assert.match(support,/data-rsd-action="download-cards"/);
+ // Backend accepts csv/json only as export assets into Files/.
+ for(const f of ['cloud-upload-init.cjs','cloud-upload-complete.cjs']){
+  const src=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers',f),'utf8');
+  assert.match(src,/fileExport=assetType==='export'&&\['application\/zip','text\/csv','application\/json'\]\.includes\(mime\)/);
  }
 });
