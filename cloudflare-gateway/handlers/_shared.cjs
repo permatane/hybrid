@@ -147,7 +147,7 @@ function loginProof(state,expires){
 // Date is the main Drive structure: RIVIS CLOUD LIBRARY/YYYY-MM-DD/<files>,
 // with final SVGs reserved under YYYY-MM-DD/svg/. Legacy root assets and the
 // old Files/ export folder stay readable/deletable; anything outside the
-// library root (or a non-date, non-Files subfolder) is rejected.
+// library root structure (date/Card, date/Files) is rejected.
 const DATE_FOLDER_RE=/^\d{4}-\d{2}-\d{2}$/;
 function isDateFolderName(name){
  if(!DATE_FOLDER_RE.test(String(name||'')))return false;
@@ -169,19 +169,40 @@ async function isInsideLibrary(accessToken,folderId,parents,options={}){
  if(!validFileId(folderId)||!Array.isArray(parents)||!parents.length)return false;
  if(parents.includes(folderId))return true; // legacy root asset / catalog JSON
  const cache=options.cache||new Map();
- for(const parentId of parents){
-  if(!validFileId(String(parentId||'')))continue;
-  const parent=await driveFileMeta(accessToken,parentId,cache,options.fetchImpl);
-  if(!parent||parent.mimeType!=='application/vnd.google-apps.folder'||!Array.isArray(parent.parents))continue;
-  if(parent.parents.includes(folderId)&&(isDateFolderName(parent.name)||parent.name==='Files'))return true;
-  if(parent.name==='svg'){
-   for(const grandId of parent.parents){
-    if(!validFileId(String(grandId||'')))continue;
-    const grand=await driveFileMeta(accessToken,grandId,cache,options.fetchImpl);
-    if(grand&&grand.mimeType==='application/vnd.google-apps.folder'&&isDateFolderName(grand.name)&&Array.isArray(grand.parents)&&grand.parents.includes(folderId))return true;
+ const meta=id=>driveFileMeta(accessToken,id,cache,options.fetchImpl);
+ const isFolder=m=>m&&m.mimeType==='application/vnd.google-apps.folder'&&Array.isArray(m.parents);
+ // Accepted chains (date is the main structure):
+ //   YYYY-MM-DD/                      (legacy date-root master)
+ //   YYYY-MM-DD/Card/         (extracted card packages, flat)
+ //   YYYY-MM-DD/Files/[/svg/]         (combined metadata + future SVG finals)
+ //   YYYY-MM-DD/svg/                  (legacy reserved SVG folder)
+ //   Files/                           (legacy export folder)
+ // Anything else (random subfolder, outside library) is rejected.
+ async function chainOk(id,depth){
+  if(id===folderId)return depth>=1;
+  if(depth>4||!validFileId(String(id||'')))return false;
+  const m=await meta(id);if(!isFolder(m))return false;
+  for(const pid of m.parents){
+   if(pid===folderId){
+    if(isDateFolderName(m.name)||m.name==='Files')return true;
+    continue;
+   }
+   const parent=await meta(pid);if(!isFolder(parent))continue;
+   if(isDateFolderName(parent.name)&&parent.parents.includes(folderId)){
+    if(m.name==='Card'||m.name==='Files'||m.name==='svg')return true;
+    continue;
+   }
+   if(parent.name==='Files'&&m.name==='svg'){
+    for(const gid of parent.parents){
+     const grand=await meta(gid);
+     if(isFolder(grand)&&isDateFolderName(grand.name)&&grand.parents.includes(folderId))return true;
+    }
+    continue;
    }
   }
+  return false;
  }
+ for(const parentId of parents){if(await chainOk(parentId,1))return true;}
  return false;
 }
 
