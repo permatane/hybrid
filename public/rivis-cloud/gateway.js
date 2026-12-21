@@ -406,9 +406,9 @@ function createRivisGateway(options={}) {
       } else if (d.command === 'upload') {
         const payload=d.payload||{};
         const streamed=payload.streamedBlob===true;
-        if(!streamed&&(!(payload.blob instanceof Blob)||!payload.blob.size))throw new Error('Binary image asset tidak ditemukan.');
+        if(!streamed&&(!(payload.blob instanceof Blob)||!payload.blob.size))throw new Error('Binary asset tidak ditemukan.');
         const total=streamed?Number(payload.size):payload.blob.size;
-        if(!Number.isSafeInteger(total)||total<1||total>100*1024*1024)throw new Error('Ukuran gambar tidak valid untuk upload.');
+        if(!Number.isSafeInteger(total)||total<1||total>100*1024*1024)throw new Error('Ukuran file tidak valid untuk upload.');
         const uploadBlob=streamed?{size:total,slice:(start,end)=>remoteChunk(d.requestId,start,end)}:payload.blob;
         const initPayload={...payload};delete initPayload.blob;delete initPayload.streamedBlob;
         progress(d.requestId,'init',0,total,'Menyiapkan sesi upload Google Drive...');
@@ -453,10 +453,10 @@ function createRivisGateway(options={}) {
             }else offset=next;
           }
           failures=0;
-          progress(d.requestId,'upload',offset,total,'Upload gambar '+Math.round(offset/total*100)+'%');
+          progress(d.requestId,'upload',offset,total,'Upload file '+Math.round(offset/total*100)+'%');
         }
         if(!uploaded?.id)throw new Error('Drive tidak mengonfirmasi file setelah semua chunk dikirim.');
-        progress(d.requestId,'index',total,total,'Upload gambar 100% · memverifikasi aset di Drive...');
+        progress(d.requestId,'index',total,total,'Upload file 100% · memverifikasi aset di Drive...');
         let indexed=null;
         for(let attempt=1;attempt<=2;attempt++){
           try{
@@ -466,12 +466,12 @@ function createRivisGateway(options={}) {
             break;
           }catch(error){
             if(attempt>=2)throw new Error('File sudah tersimpan di Drive (ID '+uploaded.id+'), tetapi indeks ASSETS gagal: '+error.message);
-            progress(d.requestId,'index-retry',total,total,'Gambar tersimpan, mengulang verifikasi aset...');
+            progress(d.requestId,'index-retry',total,total,'File tersimpan, mengulang verifikasi aset...');
             await delay(700);
           }
         }
         result=indexed;
-        progress(d.requestId,'done',total,total,'Gambar berhasil disimpan dan diverifikasi di Drive.');
+        progress(d.requestId,'done',total,total,'File berhasil disimpan dan diverifikasi di Drive.');
       } else if (d.command === 'download') {
         const fileId = String(d.payload?.fileId || '');
         if (!/^[A-Za-z0-9_-]{8,128}$/.test(fileId)) throw new Error('Drive file ID tidak valid.');

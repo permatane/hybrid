@@ -1773,3 +1773,30 @@ test('deleteMany backfills legacy catalog in its own request within the subreque
   assert.ok(catalog.doc.ideas.every(x=>Array.isArray(x.assetRefs)),'Remaining entries are backfilled');
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
+
+
+test('save/download UX: 2x2 panel, All Files ZIP cloud export allowed only as export asset',()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ assert.match(support,/rivisSaveDownloadPanel/);
+ assert.match(support,/SAVE TO CLOUD/);
+ assert.match(support,/DOWNLOAD/);
+ assert.match(support,/All Files<small>gambar \+ CSV<\/small>/);
+ assert.match(support,/All Cards<small>paket lengkap<\/small>/);
+ assert.match(support,/All Files<small>1 ZIP gabungan<\/small>/);
+ assert.match(support,/All Cards<small>ZIP per kartu<\/small>/);
+ assert.match(support,/Files = hasil akhir · Cards = arsip proyek/);
+ assert.match(support,/min-height:64px/);
+ assert.match(support,/async function saveAllFilesToCloud/);
+ assert.match(support,/assetType:'export',fileName:batchName,mimeType:'application\/zip'/);
+ assert.match(support,/async function buildAllFilesZip/);
+ assert.match(support,/RIVIS_Files_/);
+ const initSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
+ assert.match(initSrc,/name:'Files',mimeType:'application\/vnd\.google-apps\.folder',parents:\[folderId\]/);
+ assert.match(initSrc,/exportFolderFallback/);
+ const init=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
+ const complete=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-complete.cjs'),'utf8');
+ for(const src of [init,complete]){
+  assert.match(src,/zipExport=mime==='application\/zip'&&assetType==='export'/);
+  assert.match(src,/ZIP is supported for export assets only/);
+ }
+});
