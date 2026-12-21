@@ -177,6 +177,7 @@ async function isInsideLibrary(accessToken,folderId,parents,options={}){
  //   YYYY-MM-DD/Files/[/svg/]         (combined metadata + future SVG finals)
  //   YYYY-MM-DD/svg/                  (legacy reserved SVG folder)
  //   Files/                           (legacy export folder)
+ //   _system/                         (catalog + per-idea JSON database)
  // Anything else (random subfolder, outside library) is rejected.
  async function chainOk(id,depth){
   if(id===folderId)return depth>=1;
@@ -184,7 +185,7 @@ async function isInsideLibrary(accessToken,folderId,parents,options={}){
   const m=await meta(id);if(!isFolder(m))return false;
   for(const pid of m.parents){
    if(pid===folderId){
-    if(isDateFolderName(m.name)||m.name==='Files')return true;
+    if(isDateFolderName(m.name)||m.name==='Files'||m.name==='_system')return true;
     continue;
    }
    const parent=await meta(pid);if(!isFolder(parent))continue;
@@ -224,6 +225,11 @@ function canonicalFolder(folders){
   return String(a.id)<String(b.id)?-1:String(a.id)>String(b.id)?1:0;
  })[0];
 }
+// System database files live in _system/ so the library root holds only
+// date folders + _system. Variants cover older catalog/idea naming.
+const SYSTEM_FOLDER_NAME='_system';
+const SYSTEM_JSON_NAME=/^(RIVIS_CLOUD_CATALOG\.json|RIVIS_IDEA_.+\.json|RIVIS_CATALOG.*\.json|catalog_rivis_.*\.json|rivis-catalog\.json|idea_.+\.json)$/i;
+function isSystemJsonName(name){return SYSTEM_JSON_NAME.test(String(name||''));}
 function isOwnedDriveFile(file){
  if(!file||file.mimeType===FOLDER_MIME)return false;
  const name=String(file.name||'');
@@ -308,7 +314,9 @@ async function consolidateDuplicateFolders(accessToken,canonical,duplicates,expe
      }else{
       await consolidateDuplicateFolders(accessToken,target,[child,...targets.filter(x=>x.id!==target.id)],child.name,canonical.id,fetchImpl,depth+1);
      }
-    }else if(isOwnedDriveFile(child)){
+    }else if(isOwnedDriveFile(child)||(expectedName===SYSTEM_FOLDER_NAME&&child.mimeType==='application/json'&&isSystemJsonName(child.name))){
+     // Duplicate _system folders: catalog/idea JSON moves (never deleted)
+     // into the canonical folder; unknown files stay and block trashing.
      await moveDriveFile(accessToken,child,dup.id,canonical.id,fetchImpl);
     }
    }
@@ -355,4 +363,4 @@ async function resolveDriveFolder(accessToken,name,parentId,description,options=
  return id;
 }
 
-module.exports={canonicalFolder,isOwnedDriveFile,consolidateDuplicateFolders,resolveDriveFolder,isDateFolderName,isInsideLibrary,registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
+module.exports={canonicalFolder,isOwnedDriveFile,consolidateDuplicateFolders,resolveDriveFolder,isDateFolderName,isInsideLibrary,SYSTEM_FOLDER_NAME,isSystemJsonName,driveList,listNamedFolders,listFolderChildren,moveDriveFile,registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};

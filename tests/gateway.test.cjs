@@ -53,7 +53,7 @@ function driveJsonMock(options={}){
   if(uri.includes('/drive/v3/files?q=')){
    const q=new URL(uri).searchParams.get('q')||'';
    const name=q.match(/name = '([^']+)'/)?.[1]||'',parent=q.match(/'([^']+)' in parents/)?.[1]||'folder12345';
-   return response({files:[...files.values()].filter(x=>(!name||x.name===name)&&x.parents.includes(parent)&&!x.trashed).map(x=>({id:x.id,name:x.name,mimeType:x.mimeType,parents:x.parents,description:x.description||'',trashed:x.trashed===true,version:1}))});
+   return response({files:[...files.values()].filter(x=>(!name||x.name===name)&&x.parents.includes(parent)&&!x.trashed).map(x=>({id:x.id,name:x.name,mimeType:x.mimeType,parents:x.parents,description:x.description||'',trashed:x.trashed===true,version:1,createdTime:x.createdTime||'2026-12-21T00:00:00.000Z'}))});
   }
   if(uri.includes('/upload/drive/v3/files?uploadType=multipart')){
    const boundary=(opts.headers['Content-Type']||'').split('boundary=')[1],parts=String(opts.body).split('--'+boundary);
@@ -73,14 +73,28 @@ function driveJsonMock(options={}){
    file.doc=JSON.parse(opts.body);file.etag='"rev-'+(Number(file.etag.match(/(\d+)/)?.[1]||1)+1)+'"';
    return response({id:file.id,name:file.name,mimeType:file.mimeType,modifiedTime:new Date().toISOString(),version:2},200,file.etag);
   }
+  if(method==='POST'&&uri.includes('/drive/v3/files?fields=')){
+   const meta=JSON.parse(String(opts.body||'{}'));
+   const id='folder_'+String(++seq).padStart(8,'0');
+   const file={id,name:meta.name,mimeType:meta.mimeType,parents:meta.parents||[],description:meta.description||'',createdTime:new Date(Date.now()+seq*1000).toISOString(),etag:'"rev-1"'};
+   files.set(id,file);return response({id,name:file.name,mimeType:file.mimeType,parents:file.parents,createdTime:file.createdTime});
+  }
   const metaMatch=uri.match(/\/drive\/v3\/files\/([^?]+)/);
   if(metaMatch){
    const id=decodeURIComponent(metaMatch[1]),file=files.get(id);
    if(!file)return response({error:{message:'not found'}},404);
    if(method==='DELETE'){files.delete(id);return response({},204);}
-   if(method==='PATCH'&&opts.body){
-    const patch=JSON.parse(String(opts.body));
-    if(patch.trashed===true){file.trashed=true;return response({id:file.id,trashed:true},200,file.etag);}
+   if(method==='PATCH'){
+    const params=new URL(uri).searchParams,add=params.get('addParents'),remove=params.get('removeParents');
+    if(add||remove){
+     if(options.rejectMove?.(file))return response({error:{message:'simulated move failure'}},500);
+     file.parents=[...new Set([...(file.parents||[]).filter(p=>p!==remove),...(add?[add]:[])])];
+     return response({id:file.id,name:file.name,mimeType:file.mimeType,parents:file.parents,createdTime:file.createdTime||'2026-12-21T00:00:00.000Z'},200,file.etag);
+    }
+    if(opts.body){
+     const patch=JSON.parse(String(opts.body));
+     if(patch.trashed===true){file.trashed=true;return response({id:file.id,trashed:true},200,file.etag);}
+    }
    }
    if(uri.includes('alt=media'))return response(JSON.stringify(file.doc),200,options.missingEtag?.(file)?'':file.etag);
    return response({id:file.id,name:file.name,mimeType:file.mimeType,parents:file.parents,description:file.description||'',trashed:file.trashed===true,version:options.metaVersion?.(file)??1},200,file.etag);
@@ -89,6 +103,64 @@ function driveJsonMock(options={}){
  };
  return {fetch,files,response};
 }
+test('System JSON is written into _system, root stays clean',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const saved=await handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',idea:{ideaId:'idea_syswrite1',conceptName:'Sys Write'}})});
+  assert.equal(saved.statusCode,200,saved.body);
+  const system=[...mock.files.values()].find(x=>x.name==='_system'&&x.mimeType==='application/vnd.google-apps.folder');
+  assert.ok(system,'_system folder created');assert.deepEqual(system.parents,['folder12345']);
+  for(const name of ['RIVIS_CLOUD_CATALOG.json','RIVIS_IDEA_idea_syswrite1.json']){
+   const file=[...mock.files.values()].find(x=>x.name===name);
+   assert.ok(file,name+' exists');assert.deepEqual(file.parents,[system.id],name+' in _system');
+  }
+  const rootNames=[...mock.files.values()].filter(x=>x.parents.includes('folder12345')).map(x=>x.name);
+  assert.deepEqual(rootNames,['_system'],'root holds only _system (plus date folders in production)');
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Root system JSON migrates into canonical _system on list, IDs preserved, duplicates consolidated',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const catalogDoc={schema:'rivis-drive-json',schemaVersion:5,revision:1,migration:{status:'complete',offset:0,total:1},ideas:[{ideaId:'idea_sys123',fileId:'idea_file_sys1',conceptName:'Sys',status:'Saved',updatedAt:'2026-12-21T00:00:00.000Z',assetRefs:[]}]};
+  const ideaDoc={schemaVersion:2,idea:{ideaId:'idea_sys123',conceptName:'Sys',simplePrompt:'p'},prompts:[],assets:[],groups:[],groupItems:[],generationLogs:[]};
+  mock.files.set('folder_sys_old1',{id:'folder_sys_old1',name:'_system',mimeType:'application/vnd.google-apps.folder',parents:['folder12345'],createdTime:'2026-12-20T00:00:00.000Z'});
+  mock.files.set('folder_sys_new1',{id:'folder_sys_new1',name:'_system',mimeType:'application/vnd.google-apps.folder',parents:['folder12345'],createdTime:'2026-12-21T00:00:00.000Z'});
+  mock.files.set('idea_file_sys2',{id:'idea_file_sys2',name:'RIVIS_IDEA_idea_other99.json',mimeType:'application/json',parents:['folder_sys_new1'],doc:{schemaVersion:2,idea:{ideaId:'idea_other99'}},etag:'"rev-1"'});
+  mock.files.set('catalog_file_sys',{id:'catalog_file_sys',name:'RIVIS_CLOUD_CATALOG.json',mimeType:'application/json',parents:['folder12345'],doc:catalogDoc,etag:'"rev-1"'});
+  mock.files.set('idea_file_sys1',{id:'idea_file_sys1',name:'RIVIS_IDEA_idea_sys123.json',mimeType:'application/json',parents:['folder12345'],doc:ideaDoc,etag:'"rev-1"'});
+  mock.files.set('variant_file_sys',{id:'variant_file_sys',name:'catalog_rivis_2026-12-21.json',mimeType:'application/json',parents:['folder12345'],doc:{},etag:'"rev-1"'});
+  mock.files.set('keep_file_root1',{id:'keep_file_root1',name:'keep.png',mimeType:'image/png',parents:['folder12345']});
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const listed=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}});
+  assert.equal(listed.statusCode,200,listed.body);
+  assert.equal(JSON.parse(listed.body).ideas.length,1);
+  for(const id of ['catalog_file_sys','idea_file_sys1','variant_file_sys','idea_file_sys2'])
+   assert.deepEqual(mock.files.get(id).parents,['folder_sys_old1'],id+' moved into canonical _system, ID preserved');
+  assert.equal(mock.files.get('folder_sys_new1').trashed,true,'duplicate _system trashed once empty');
+  assert.deepEqual(mock.files.get('keep_file_root1').parents,['folder12345'],'unknown root file untouched');
+  const loaded=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'load',ideaId:'idea_sys123'}});
+  assert.equal(loaded.statusCode,200,loaded.body);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('Catalog read falls back to root copy when system migration move fails',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000}),orig=global.fetch,mock=driveJsonMock({rejectMove:()=>true});global.fetch=mock.fetch;
+ try{
+  mock.files.set('catalog_file_fb1',{id:'catalog_file_fb1',name:'RIVIS_CLOUD_CATALOG.json',mimeType:'application/json',parents:['folder12345'],doc:{schemaVersion:5,revision:1,migration:{status:'complete'},ideas:[{ideaId:'idea_fb12345',fileId:'idea_file_fb12',conceptName:'Fallback',status:'Saved',updatedAt:'2026-12-21T00:00:00.000Z',assetRefs:[]}]},etag:'"rev-1"'});
+  mock.files.set('idea_file_fb12',{id:'idea_file_fb12',name:'RIVIS_IDEA_idea_fb12345.json',mimeType:'application/json',parents:['folder12345'],doc:{schemaVersion:2,idea:{ideaId:'idea_fb12345',conceptName:'Fallback'}},etag:'"rev-1"'});
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const listed=await handler({httpMethod:'GET',headers,queryStringParameters:{action:'list'}});
+  assert.equal(listed.statusCode,200,listed.body);
+  assert.equal(JSON.parse(listed.body).ideas.length,1,'root fallback keeps gallery readable');
+  assert.deepEqual(mock.files.get('catalog_file_fb1').parents,['folder12345'],'failed move leaves file in place, no data loss');
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
 test('VectorichQC source is not published in RIVIS GitHub source root',()=>{
   const html=fs.readFileSync(path.join(root,'public/index.html'),'utf8');
   assert.match(html,/https:\/\/vectorichqc-prv\.pages\.dev\//);
@@ -1467,10 +1539,10 @@ test('Drive save retries an orphan without creating a duplicate and preserves it
   const save=body=>handler({httpMethod:'POST',headers,body:JSON.stringify({action:'save',...body})});
   const ideaId='orphan_fixture';
   const first=await save({idea:{ideaId,conceptName:'first'},assets:[{assetId:'fixture_asset',driveFileId:'fixture_drive',assetType:'generated'}]});
-  assert.equal(first.statusCode,502,first.body);assert.equal(mock.files.size,2);
+  assert.equal(first.statusCode,502,first.body);assert.equal([...mock.files.values()].filter(x=>x.mimeType==='application/json').length,2,'catalog+idea JSON, no duplicate');
   failCatalog=false;
   const retry=await save({idea:{ideaId,conceptName:'retry'}});
-  assert.equal(retry.statusCode,200,retry.body);assert.equal(mock.files.size,2);
+  assert.equal(retry.statusCode,200,retry.body);assert.equal([...mock.files.values()].filter(x=>x.mimeType==='application/json').length,2,'retry creates no duplicate JSON');
   const doc=mock.files.get(JSON.parse(retry.body).fileId).doc;
   assert.equal(doc.idea.conceptName,'retry');assert.equal(doc.assets.length,1);
  }finally{global.fetch=orig;process.env={...oldEnv};}
@@ -1876,7 +1948,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.187');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.188');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');

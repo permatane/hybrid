@@ -242,20 +242,78 @@ async function driveFetch(ctx,url,options={},timeout=22000){
  try{return await fetch(url,{...options,signal:controller.signal,headers:{Authorization:'Bearer '+ctx.token,...(options.headers||{})}});}
  finally{clearTimeout(timer);if(ctx.timing){ctx.timing.driveCalls++;ctx.timing.driveMs+=Date.now()-started;}}
 }
-async function driveFindJson(ctx,name){
- const q="'"+ctx.folderId+"' in parents and name = '"+String(name).replace(/'/g,"\\'")+"' and trashed = false";
+// System JSON (catalog + per-idea documents) lives in _system/ so the
+// library root holds only date folders + _system. Migration is idempotent
+// and runs on catalog access (list/save/refresh/delete): root system files
+// are moved (Drive file IDs preserved, so catalog refs stay valid), never
+// copied or deleted. Reads fall back to the root copy while a move is
+// pending or fails, so a failed migration never loses data. POST mutations
+// are serialized by the FIFO lease; concurrent GET moves are idempotent
+// (a second move of an already-moved file is verified, not fatal).
+async function systemFolderId(ctx,create=false){
+ if(ctx.systemFolderId)return ctx.systemFolderId;
+ if(create){
+  const id=await h.resolveDriveFolder(ctx.token,h.SYSTEM_FOLDER_NAME,ctx.folderId,'RIVIS system · katalog dan JSON kartu',{cache:ctx.folderCache||(ctx.folderCache=new Map()),fetchImpl:(url,options)=>driveFetch(ctx,url,options)});
+  if(id)ctx.systemFolderId=id;
+  return id||null;
+ }
+ const found=await h.listNamedFolders(ctx.token,h.SYSTEM_FOLDER_NAME,ctx.folderId,(url,options)=>driveFetch(ctx,url,options));
+ const canonical=h.canonicalFolder(found);
+ if(canonical)ctx.systemFolderId=canonical.id;
+ return ctx.systemFolderId||null;
+}
+async function migrateSystemFiles(ctx){
+ if(ctx.systemMigrated)return;
+ ctx.systemMigrated=true;
+ const children=await driveListChildren(ctx,ctx.folderId);
+ const systemFolders=children.filter(x=>x.name===h.SYSTEM_FOLDER_NAME&&x.mimeType==='application/vnd.google-apps.folder'&&!x.trashed);
+ const rootSystemFiles=children.filter(x=>!x.trashed&&x.mimeType==='application/json'&&h.isSystemJsonName(x.name)&&(x.parents||[]).includes(ctx.folderId));
+ if(systemFolders.length===1&&!rootSystemFiles.length){ctx.systemFolderId=systemFolders[0].id;return;}
+ // Read-only list/state on a fresh library must not create anything:
+ // _system is created by the first write, or here only to receive
+ // root system files that actually need migrating.
+ if(!systemFolders.length&&!rootSystemFiles.length)return;
+ const systemId=await systemFolderId(ctx,true);
+ if(!systemId||!rootSystemFiles.length)return;
+ const existingNames=new Set((await driveListChildren(ctx,systemId)).filter(x=>!x.trashed).map(x=>x.name));
+ for(const file of rootSystemFiles){
+  // A same-name file already in _system wins; the root duplicate is left
+  // untouched rather than merged blindly (reads prefer _system).
+  if(existingNames.has(file.name))continue;
+  const moved=await h.moveDriveFile(ctx.token,file,ctx.folderId,systemId,(url,options)=>driveFetch(ctx,url,options));
+  if(moved){existingNames.add(file.name);continue;}
+  // Concurrent migration may have moved it first; verify before giving up.
+  try{
+   const meta=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(file.id)+'?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed');
+   const body=await meta.json().catch(()=>({}));
+   if(meta.ok&&body.parents?.includes(systemId))existingNames.add(file.name);
+  }catch(_){/* root fallback read keeps the file usable */}
+ }
+}
+async function driveFindJsonIn(ctx,name,parentId){
+ const q="'"+parentId+"' in parents and name = '"+String(name).replace(/'/g,"\\'")+"' and trashed = false";
  const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=10&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,modifiedTime,version,parents,trashed,sha256Checksum)');
  const res=await driveFetch(ctx,url),data=await res.json().catch(()=>({}));if(!res.ok)throw driveError('Drive JSON index search failed',res,data);
- const matches=(data.files||[]).filter(file=>file.name===name&&file.mimeType==='application/json'&&file.parents?.includes(ctx.folderId));
+ const matches=(data.files||[]).filter(file=>file.name===name&&file.mimeType==='application/json'&&file.parents?.includes(parentId));
  if(matches.length>1||data.nextPageToken)throw new Error('DRIVE_JSON_CONFLICT: Ambiguous Drive JSON filename; resolve duplicates before writing.');
  return matches[0]||null;
+}
+async function driveFindJson(ctx,name){
+ const systemId=await systemFolderId(ctx,false);
+ if(systemId){
+  const inSystem=await driveFindJsonIn(ctx,name,systemId);
+  if(inSystem)return inSystem;
+ }
+ // Backward-compatible fallback: pre-migration root copy.
+ return driveFindJsonIn(ctx,name,ctx.folderId);
 }
 async function validateJsonOwnership(ctx,fileId,name){
  if(!h.validFileId(fileId))throw new Error('Invalid Drive JSON ID');
  const meta=await driveFetch(ctx,'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?supportsAllDrives=true&fields=id,name,mimeType,parents,trashed,version,sha256Checksum');
  const file=await meta.json().catch(()=>({}));
  if(!meta.ok)throw driveError('Drive JSON read failed',meta,file);
- if(file.trashed||file.name!==name||file.mimeType!=='application/json'||!file.parents?.includes(ctx.folderId))throw new Error('Drive JSON ownership or filename mismatch');
+ const systemId=file.parents?.includes(ctx.folderId)?null:await systemFolderId(ctx,false);
+ if(file.trashed||file.name!==name||file.mimeType!=='application/json'||!(file.parents?.includes(ctx.folderId)||(systemId&&file.parents?.includes(systemId))))throw new Error('Drive JSON ownership or filename mismatch');
  return file;
 }
 function driveFileVersion(file){
@@ -318,13 +376,15 @@ async function driveWriteJson(ctx,{fileId=null,name,document,etag='',version='',
   if(res.status===412)throw new Error('DRIVE_JSON_CONFLICT: File changed during save. Retry the operation.');
   if(!res.ok)throw driveError('Drive JSON update failed',res,data);return {fileId:data.id||fileId,etag:res.headers?.get?.('etag')||''};
  }
- const boundary='rivis_'+crypto.randomBytes(12).toString('hex'),metadata={name,mimeType:'application/json',parents:[ctx.folderId],description:'RIVIS Cloud JSON Database · '+name};
+ const parentId=await systemFolderId(ctx,true)||ctx.folderId;
+ const boundary='rivis_'+crypto.randomBytes(12).toString('hex'),metadata={name,mimeType:'application/json',parents:[parentId],description:'RIVIS Cloud JSON Database · '+name};
  const body='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(metadata)+'\r\n--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+payload+'\r\n--'+boundary+'--';
  const url='https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,parents';
  const res=await driveFetch(ctx,url,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body}),data=await res.json().catch(()=>({}));
  if(!res.ok)throw driveError('Drive JSON create failed',res,data);return {fileId:data.id,etag:res.headers?.get?.('etag')||''};
 }
 async function getCatalog(ctx){
+ await migrateSystemFiles(ctx);
  const file=await driveFindJson(ctx,CATALOG_NAME);
  if(!file)return null;
  const current=await driveReadJson(ctx,file.id,CATALOG_NAME,file);
@@ -776,11 +836,17 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
 // are never touched. Traversal is resumable via catalog state so a large
 // date-folder history cannot blow the Worker subrequest budget.
 async function driveListChildren(ctx,parentId){
- const q="'"+parentId+"' in parents and trashed = false";
- const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,parents,description,trashed)');
- const res=await driveFetch(ctx,url),data=await res.json().catch(()=>({}));
- if(!res.ok)throw driveError('Drive orphan scan failed',res,data);
- return data.files||[];
+ const q="'"+parentId+"' in parents and trashed = false",files=[];
+ let pageToken='';
+ for(let page=0;page<10;page++){
+  const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,parents,description,trashed,createdTime)')+(pageToken?'&pageToken='+encodeURIComponent(pageToken):'');
+  const res=await driveFetch(ctx,url),data=await res.json().catch(()=>({}));
+  if(!res.ok)throw driveError('Drive folder scan failed',res,data);
+  files.push(...(data.files||[]));
+  pageToken=data.nextPageToken||'';
+  if(!pageToken)break;
+ }
+ return files;
 }
 function orphanOwnerIdeaId(file,ideaIds){
  const desc=String(file?.description||'');
