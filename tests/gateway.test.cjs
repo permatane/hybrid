@@ -1799,7 +1799,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.181');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.182');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -1882,18 +1882,18 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
  }
 });
 
-test('downloads restored to pre-PR#59 original: no date folder/manifest, original ZIP names and entries',()=>{
+test('downloads restored to pre-2026-12-18 original: no WORKBENCH: no date folder/manifest, original ZIP names and entries',()=>{
  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  const slice=(a,b)=>support.slice(support.indexOf(a),support.indexOf(b,support.indexOf(a)));
  // Download All Files (originally Download Result): one combined ZIP named
- // WORKBENCH_<theme>_dan_<n-1>_lainnya_<YYYY-MM-DD>.zip, entries at ZIP root.
+ // <theme>_dan_<n-1>_lainnya_<YYYY-MM-DD>.zip (no WORKBENCH_ prefix), entries at ZIP root.
  const allFiles=slice('async function buildAllFilesZip','async function handleDownloadResultsZip');
- assert.match(allFiles,/filename:'WORKBENCH_'\+getResultZipFilename\(generated\[0\],generated\.length\)/);
+ assert.match(allFiles,/filename:getResultZipFilename\(generated\[0\],generated\.length\)/);
+ assert.doesNotMatch(support,/WORKBENCH/,'no WORKBENCH.txt or WORKBENCH_ prefix in any download path');
  assert.match(support,/function getResultZipFilename\(idea,count\)\{const date=new Date\(\)\.toISOString\(\)\.slice\(0,10\);[\s\S]*?_dan_\$\{count-1\}_lainnya/);
  assert.match(allFiles,/zip\.file\(exported\.filename,exported\.data/,'raster at ZIP root, original base name');
  assert.match(allFiles,/zip\.file\(`series\/\$\{getCardBaseFilename\(idea\)\}\/\$\{exported\.filename\}`/,'series scenes under series/<base>/ as before');
  assert.match(allFiles,/zip\.file\(`series\/\$\{getCardBaseFilename\(idea\)\}\/series_bible\.json`/);
- assert.match(allFiles,/zip\.file\('WORKBENCH\.txt','DRAFT ONLY/);
  assert.match(allFiles,/zip\.file\('metadata\.csv','Filename,Title,Keywords,Category,Releases/,'combined metadata.csv at root, original name');
  // No date-main structure, manifest, or svg folder inside downloads.
  assert.doesNotMatch(allFiles,/dateFolder|manifest|svg\/|metadata_'\+hhmm/);
@@ -1906,7 +1906,6 @@ test('downloads restored to pre-PR#59 original: no date folder/manifest, origina
  assert.match(fourFile,/zip\.file\(exported\.filename,exported\.data/);
  assert.match(fourFile,/zip\.file\(base\+'_prompt\.txt'/);
  assert.match(fourFile,/zip\.file\(base\+'_blueprint\.json'/);
- assert.match(fourFile,/zip\.file\('WORKBENCH\.txt','DRAFT ONLY/);
  assert.match(fourFile,/zip\.file\(base\+'_metadata\.csv','Filename,Title,Keywords,Category,Releases/);
  assert.doesNotMatch(fourFile,/dateFolder|manifest|svg\//);
  // Series card ZIP keeps original helper layout: scenes/ + scene metadata.

@@ -1118,7 +1118,7 @@ meta.stockTitle,'',`Adobe Stock Category (${meta.adobeCategoryCode}): ${meta.ado
 meta.keywords.join(', ')].join('\r\n');}
 async function helperCreateCardZipContent(zip,idea,folderName="",includeBlueprint=true){
 if(isOfflineDemo(idea))throw new Error('Demo offline bukan aset produksi.');
-zip.file((folderName?folderName+'/':'')+'WORKBENCH.txt','DRAFT ONLY — edit source externally. CSV Filename refers to the future -edt asset, not the included raster. Review metadata against the edited final asset.');const baseName=getCardBaseFilename(idea);const metadataFilename=getMetadataAssetFilename(idea);
+const baseName=getCardBaseFilename(idea);const metadataFilename=getMetadataAssetFilename(idea);
 const prefix=folderName?`${folderName}/`:"";const promptContent=`RICH VECTOR IDEA STUDIO - ASSET BRIEF
 --------------------------------------------------
 Card Code: ${getCardUniqueCode(idea).toUpperCase()}
@@ -1172,7 +1172,6 @@ async function createFourFileCardZip(idea){
   zip.file(exported.filename,exported.data,{compression:'STORE'});
   zip.file(base+'_prompt.txt',String(idea.finalGenerationPrompt||''));
   zip.file(base+'_blueprint.json',readonlyBlueprintText(idea));
-  zip.file('WORKBENCH.txt','DRAFT ONLY — edit source externally, then name final asset exactly as Filename in CSV. Metadata must be reviewed against edited asset before submission.');
   zip.file(base+'_metadata.csv','Filename,Title,Keywords,Category,Releases\r\n'+buildAdobeStockCsvRow(idea,idea.metadata,exported.filename));
 
   return zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});
@@ -1275,10 +1274,9 @@ async function buildAllFilesZip(){
       if(idea.metadata)metadataRows.push(buildAdobeStockCsvRow(idea,idea.metadata,exported?.filename||''));
     }
   }
-  zip.file('WORKBENCH.txt','DRAFT ONLY — source images are not final -edt files. Edit externally and rename to CSV Filename; verify metadata against final asset.');
   if(metadataRows.length)zip.file('metadata.csv','Filename,Title,Keywords,Category,Releases\r\n'+metadataRows.join('\r\n'));
   const blob=await zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});
-  return {blob,filename:'WORKBENCH_'+getResultZipFilename(generated[0],generated.length),count:generated.length};
+  return {blob,filename:getResultZipFilename(generated[0],generated.length),count:generated.length};
 }
 async function handleDownloadResultsZip(btnEl){
   setSaveDownloadStatus('Menyiapkan Download All Files (gambar + metadata.csv)...');
@@ -2729,7 +2727,6 @@ async function downloadSelectedCloudResultsZip(btnEl){
     completed++;progress('Preparing '+Math.min(completed,totalWork)+'/'+totalWork+'...');
    }
   }
-  zip.file('WORKBENCH.txt','DRAFT ONLY — source images are not final -edt files. Edit externally and rename to CSV Filename; verify metadata against final asset.');
     if(metadataRows.length)zip.file('metadata.csv','Filename,Title,Keywords,Category,Releases\r\n'+metadataRows.join('\r\n'));
   if(missingMetadata.length)zip.file('metadata_missing.txt','Metadata belum tersedia untuk item berikut:\r\n'+missingMetadata.join('\r\n')+'\r\n\r\nBuat atau perbarui metadata pada Library, lalu simpan kembali ke Cloud Gallery.');
   if(!metadataRows.length)zip.file('README_METADATA.txt','Tidak ada metadata yang tersedia untuk card terpilih. Periksa metadata_missing.txt. Metadata tidak dibuat otomatis agar judul dan keyword tidak direkayasa.');
