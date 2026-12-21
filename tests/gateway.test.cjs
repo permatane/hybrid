@@ -167,6 +167,46 @@ test('VectorichQC source is not published in RIVIS GitHub source root',()=>{
   assert.doesNotMatch(html,/<script\b|Vectorich QC Studio v4\.02|Content-Security-Policy/);
   assert.ok(Buffer.byteLength(html)<2048,'Only the Cloudflare redirect should be public');
 });
+test('VectorichQC launch: any active RIVIS user passes, no separate email allowlist',async()=>{
+  const build=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
+  assert.doesNotMatch(build,/VQC_ALLOWED_EMAIL/,'qc-launch must not depend on a separate allowlist');
+  const start=build.indexOf('function handler_qc_launch');
+  const src=build.slice(start,build.indexOf('\n`);',start));
+  let authResult;
+  const makeShared=()=>({
+    onlyGet:event=>event.httpMethod==='GET',
+    json:(statusCode,object)=>({statusCode,body:JSON.stringify(object)}),
+    redirect:location=>({statusCode:302,headers:{Location:location}}),
+    baseUrl:()=>'https://rivis-cloud.pages.dev',
+    activeSession:async()=>authResult
+  });
+  const handlerQcLaunch=new Function('makeShared','crypto','Buffer',src+';return handler_qc_launch;')(makeShared,crypto,Buffer);
+  const key=crypto.randomBytes(32);
+  // Regression: email absent from the old VQC_ALLOWED_EMAIL list still passes.
+  const env={VQC_LAUNCH_SECRET:key.toString('base64url'),VQC_ALLOWED_EMAIL:'someone-else@example.com'};
+  authResult={session:{access_token:'token_test',user:{email:'rivis-user@example.com',status:'active'}}};
+  const ok=await handlerQcLaunch(env)({httpMethod:'GET',headers:{}});
+  assert.equal(ok.statusCode,302);
+  const target=new URL(ok.headers.Location);
+  assert.equal(target.origin+target.pathname,'https://vectorichqc-prv.pages.dev/open');
+  const [exp,nonce,sig]=target.searchParams.get('t').split('.');
+  assert.ok(Number(exp)>Math.floor(Date.now()/1000)&&Number(exp)<=Math.floor(Date.now()/1000)+30,'30 second launch window');
+  assert.equal(sig,crypto.createHmac('sha256',key).update('vqc:launch:v1\n'+exp+'\n'+nonce).digest('base64url'),'signed launch token');
+  // No session, disabled account, and a session without an active user all
+  // fall back to the RIVIS login flow instead of receiving a signed link.
+  for(const denied of [{error:'not_connected'},{error:'account_disabled'},{session:{access_token:'token_test',user:{email:'x@example.com',status:'disabled'}}},{session:{access_token:'token_test'}}]){
+    authResult=denied;
+    const res=await handlerQcLaunch(env)({httpMethod:'GET',headers:{}});
+    assert.equal(res.statusCode,302);
+    assert.equal(res.headers.Location,'https://rivis-cloud.pages.dev/rivis-cloud/?qc=connect');
+  }
+  // Missing or malformed signing secret stays a hard 503.
+  authResult={session:{access_token:'token_test',user:{email:'rivis-user@example.com',status:'active'}}};
+  for(const badEnv of [{},{VQC_LAUNCH_SECRET:'too-short'}]){
+    const res=await handlerQcLaunch(badEnv)({httpMethod:'GET',headers:{}});
+    assert.equal(res.statusCode,503);
+  }
+});
 test('AES-GCM session: auth and tamper detection',()=>{
   setEnv();const obj={access_token:'secret_token',refresh_token:'refresh_test',expires_at:1234};
   const cipher=h.seal(obj);assert.deepEqual(h.unseal(cipher),obj);
@@ -2035,7 +2075,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.191');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.192');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');

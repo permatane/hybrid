@@ -110,8 +110,10 @@ for(const name of names){
   '}'
  );
 }
-// Secure VectorichQC launch: requires an existing Google Drive OAuth session.
-// The key and allowed email exist only in Cloudflare Secrets, never in this repository.
+// Secure VectorichQC launch: any registered, active RIVIS user may open it.
+// activeSession already rejects unregistered/disabled users and invalid or
+// revoked sessions against D1, so there is no separate email allowlist.
+// The signing key exists only in Cloudflare Secrets, never in this repository.
 generated.push(String.raw`
 function handler_qc_launch(env){
  const h=makeShared(env);
@@ -119,16 +121,10 @@ function handler_qc_launch(env){
   if(!h.onlyGet(event))return h.json(405,{error:'Method not allowed'});
   try{
    const secret=String(env.VQC_LAUNCH_SECRET||'').trim();
-   const allowed=new Set(String(env.VQC_ALLOWED_EMAIL||'').toLowerCase().split(/[,;\s]+/).filter(Boolean));
    const key=Buffer.from(secret,'base64url');
-   if(key.length!==32||allowed.size===0)return h.json(503,{error:'VectorichQC signed access belum dikonfigurasi'});
+   if(key.length!==32)return h.json(503,{error:'VectorichQC signed access belum dikonfigurasi'});
    const auth=await h.activeSession(event);
-   if(auth.error||!auth.session?.access_token)return h.redirect(h.baseUrl()+'/rivis-cloud/?qc=connect');
-   const about=await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',{headers:{Authorization:'Bearer '+auth.session.access_token},cache:'no-store'});
-   if(!about.ok)return h.json(403,{error:'Gagal memverifikasi akun Google Drive'});
-   const info=await about.json();
-   const email=String(info?.user?.emailAddress||'').trim().toLowerCase();
-   if(!email||!allowed.has(email))return h.json(403,{error:'Akun Google ini tidak memiliki izin VectorichQC',account_hint:email?email.replace(/^(.).*(@.*)$/,'$1***$2'):'tidak tersedia'});
+   if(auth.error||!auth.session?.access_token||auth.session.user?.status!=='active')return h.redirect(h.baseUrl()+'/rivis-cloud/?qc=connect');
    const exp=Math.floor(Date.now()/1000)+30;
    const nonce=Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(16))).toString('base64url');
    const msg='vqc:launch:v1\n'+exp+'\n'+nonce;
