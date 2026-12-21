@@ -2035,7 +2035,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.190');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.191');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2657,5 +2657,94 @@ test('two files per card: legacy redundant package migrates to Trash on save, ma
    migrateRedundantRefs:[{driveFileId:'prompt_two2',fileName:'abcd_asset_prompt.txt'}]});
   assert.deepEqual(noData.migration.retainedIds,['prompt_two2']);
   assert.equal(mock.files.get('prompt_two2').trashed,undefined);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('dedupe resurrect-after-trash: trashed master still referenced is untrashed+moved to Card, complete rejects trashed, manifest only saved cards',async()=>{
+ setEnv();
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000,email:'member@gmail.com',user:{email:'member@gmail.com',role:'user',drive_folder_id:'folder12345'}});
+ const orig=global.fetch;
+ const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+ const resp=(body,status=200,hdrs={})=>({ok:status>=200&&status<300,status,headers:{get:n=>hdrs[n.toLowerCase()]||null},text:async()=>JSON.stringify(body),json:async()=>body});
+ const hash='b'.repeat(64);
+ try{
+  // Master was GC-trashed but the catalog/local cache still reference it.
+  // Save must verify through the gateway and restore it into Card/,
+  // never skip the upload on a local-cache dedupe hit.
+  let patchUrl='',patchBody=null;
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri);
+    if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+    if(q.includes("name = 'Card'"))return resp({files:[{id:'cardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}]});
+    return resp({files:[]});
+   }
+   if(uri.includes('/drive/v3/files/trashedmaster1')&&opts.method==='PATCH'){
+    patchUrl=uri;patchBody=JSON.parse(opts.body);
+    return resp({id:'trashedmaster1',name:patchBody.name,mimeType:'image/jpeg',size:'1234',parents:['cardfolder1'],trashed:false});
+   }
+   if(uri.includes('/drive/v3/files/trashedmaster1'))
+    return resp({id:'trashedmaster1',name:'aoa8_gen_z_skateboar.jpg',mimeType:'image/jpeg',size:'1234',parents:['oldcardfolder1'],trashed:true,description:'RIVIS Cloud Asset · Idea idea_trash1 · generated · sha256:'+hash});
+   if(uri.includes('/drive/v3/files/oldcardfolder1'))
+    return resp({id:'oldcardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']});
+   if(uri.includes('/drive/v3/files/datefolder1'))
+    return resp({id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']});
+   throw Error('Unexpected Drive call '+uri);
+  };
+  const initRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_trash1',assetId:'as_trash1',assetType:'generated',fileName:'aoa8_gen_z_skateboar.jpg',mimeType:'image/jpeg',size:1234,dateFolder:'2026-12-21',folderPath:['Card'],contentHash:hash,existingDriveFileId:'trashedmaster1'})});
+  assert.equal(initRes.statusCode,200,initRes.body);
+  const init=JSON.parse(initRes.body);
+  assert.equal(init.recovered,true,'trashed master recovered, not re-uploaded or skipped');
+  assert.equal(init.existingFileId,'trashedmaster1');
+  assert.equal(patchBody.trashed,false,'gateway untrashes the verified master');
+  assert.equal(patchBody.name,'aoa8_gen_z_skateboar.jpg');
+  assert.ok(decodeURIComponent(patchUrl).includes('addParents=cardfolder1'),'moved into current YYYY-MM-DD/Card');
+  assert.ok(decodeURIComponent(patchUrl).includes('removeParents=oldcardfolder1'));
+
+  // A trashed file whose hash does not verify must NOT be untrashed;
+  // init falls through to a fresh upload session instead.
+  patchBody=null;
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri);
+    if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+    if(q.includes("name = 'Card'"))return resp({files:[{id:'cardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}]});
+    return resp({files:[]});
+   }
+   if(uri.includes('/drive/v3/files/trashedmaster1')&&opts.method==='PATCH'){patchBody=JSON.parse(opts.body);return resp({});}
+   if(uri.includes('/drive/v3/files/trashedmaster1'))
+    return resp({id:'trashedmaster1',name:'aoa8_gen_z_skateboar.jpg',mimeType:'image/jpeg',size:'1234',parents:['folder12345'],trashed:true,description:'RIVIS Cloud Asset · Idea idea_trash1 · generated · sha256:'+'c'.repeat(64)});
+   if(uri.includes('/upload/drive/v3/files?uploadType=resumable'))
+    return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fresh1'});
+   throw Error('Unexpected Drive call '+uri);
+  };
+  const mismatchRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_trash1',assetId:'as_trash1',assetType:'generated',fileName:'aoa8_gen_z_skateboar.jpg',mimeType:'image/jpeg',size:1234,dateFolder:'2026-12-21',folderPath:['Card'],contentHash:hash,existingDriveFileId:'trashedmaster1'})});
+  assert.equal(mismatchRes.statusCode,200,mismatchRes.body);
+  assert.ok(JSON.parse(mismatchRes.body).uploadUrl,'hash mismatch falls through to fresh upload');
+  assert.equal(patchBody,null,'unverified trashed file is never untrashed');
+
+  // Upload-complete is the last line of defense: a trashed asset is rejected.
+  global.fetch=async(url)=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files/trashedmaster1'))
+    return resp({id:'trashedmaster1',name:'aoa8_gen_z_skateboar.jpg',mimeType:'image/jpeg',size:'1234',parents:['folder12345'],trashed:true});
+   throw Error('Unexpected Drive call '+uri);
+  };
+  const completeRes=await cloudUploadComplete({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_trash1',assetId:'as_trash1',driveFileId:'trashedmaster1',assetType:'generated',mimeType:'image/jpeg',fileName:'aoa8_gen_z_skateboar.jpg',size:1234,dateFolder:'2026-12-21',folderPath:['Card']})});
+  assert.equal(completeRes.statusCode,409,completeRes.body);
+  assert.match(completeRes.body,/Trash/);
+
+  // Client: no local-cache dedupe early return for image/package files,
+  // and metadata/manifest only include cards saved in this batch.
+  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+  assert.doesNotMatch(support,/existingRef\?\.fingerprint===fingerprint&&existingRef\?\.fileName===exactName/,'image save always verifies via gateway');
+  assert.doesNotMatch(support,/existingRef\?\.fingerprint===fingerprint&&existingRef\?\.fileName===file\.fileName/,'package save always verifies via gateway');
+  assert.match(support,/savedIds\.push\(String\(idea\.ideaId\)\)/,'saveAllToCloud tracks succeeded card ids');
+  assert.match(support,/return\{saved,total,failures,savedIds\}/);
+  const fn=support.slice(support.indexOf('async function saveAllFilesToCloud'),support.indexOf('/* RIVIS save/download UX:'));
+  assert.match(fn,/const savedIds=new Set\(\(cards\.savedIds\|\|\[\]\)\.map\(String\)\)/);
+  assert.match(fn,/savedIds\.has\(String\(i\.ideaId\)\)/,'manifest/metadata only from cards saved in this batch');
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
