@@ -579,7 +579,7 @@ async function persistDeletionPlan(ctx,catalog,plan){
  await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
 }
 function deletionRefs(doc,entry){
- return [...new Set([...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry)].map(a=>String(a.driveFileId)))].sort();
+ return [...new Set([...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry),...(entryAssetRefs(entry)||[]).map(driveFileId=>({driveFileId}))].map(a=>String(a.driveFileId)))].sort();
 }
 async function readDeletionDocument(ctx,entry){
  if(!h.validFileId(String(entry.fileId||'')))throw new Error('Invalid idea JSON file ID; deletion cancelled');
@@ -675,7 +675,8 @@ async function gcDeletedIdeas(ctx,force=false){
  const ready=tombstones.filter(x=>force||nowMs-Date.parse(x.deletedAt||0)>=SOFT_DELETE_GRACE_MS).map(x=>String(x.ideaId));
  if(!ready.length)return {gcDeletedIds:[],gcPending:tombstones.length};
  const result=await deleteIdeasPermanently(ctx,ready.slice(0,20));
- return {gcDeletedIds:result?.deletedIds||[],gcPending:tombstones.length-(result?.deletedIds?.length||0),gcResult:result};
+ const deleted=result?.deletedIds?.length||0;
+ return {gcDeletedIds:result?.deletedIds||[],gcPending:tombstones.length-deleted,gcReady:ready.length-deleted,pending:Boolean(result?.pending)||tombstones.length-deleted>0,gcResult:result,retainedBatchExports:true};
 }
 async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
  ctx.deleteBatch=true;ctx.deleteFetches=0;ctx.deleteFetchLimit=64;
@@ -688,7 +689,7 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
  const bulk=typeof requestedBatchId==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(requestedBatchId);
  const batchId=bulk?requestedBatchId:'single:'+ideaId;
  const doc=await readDeletionDocument(ctx,entry);
- const all=[...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry)];
+ const all=[...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry),...(entryAssetRefs(entry)||[]).map(driveFileId=>({driveFileId}))];
  const unique=new Map();
  for(const asset of all){const fileId=String(asset.driveFileId);if(!unique.has(fileId)||(!unique.get(fileId).assetId&&asset.assetId))unique.set(fileId,asset);}
  const fingerprint=crypto.createHash('sha256').update(JSON.stringify([...unique].map(([fileId,a])=>[fileId,String(a.assetId||'')]).sort((a,b)=>a[0].localeCompare(b[0])))).digest('hex');
@@ -767,6 +768,59 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
   retainedDriveAssets:true,recoverableAssets:true};
 }
 
+
+// Orphan sweep: files whose refs were lost from the card document/catalog
+// index are still provably card-owned when they sit in root/date/Card and
+// carry the exact RIVIS owner description for a deleted idea. Unknown
+// files, catalog JSON and Files/ batch exports (metadata/manifest/SVG)
+// are never touched. Traversal is resumable via catalog state so a large
+// date-folder history cannot blow the Worker subrequest budget.
+async function driveListChildren(ctx,parentId){
+ const q="'"+parentId+"' in parents and trashed = false";
+ const url='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&fields='+encodeURIComponent('nextPageToken,files(id,name,mimeType,parents,description,trashed)');
+ const res=await driveFetch(ctx,url),data=await res.json().catch(()=>({}));
+ if(!res.ok)throw driveError('Drive orphan scan failed',res,data);
+ return data.files||[];
+}
+function orphanOwnerIdeaId(file,ideaIds){
+ const desc=String(file?.description||'');
+ for(const ideaId of ideaIds){
+  if(desc.includes('RIVIS Cloud Asset \u00b7 Idea '+ideaId+' \u00b7')||desc.includes('RIVIS Card Package \u00b7 Idea '+ideaId+' \u00b7'))return ideaId;
+ }
+ return '';
+}
+async function sweepOrphanCardFiles(ctx,catalog,ideaIds,shared){
+ const key=crypto.createHash('sha256').update([...ideaIds].sort().join(',')).digest('hex');
+ let state=catalog.document.gcOrphanSweep;
+ if(!state||state.key!==key||!Array.isArray(state.scanned)||!Array.isArray(state.found)||!Array.isArray(state.queue)){
+  state={key,scanned:[],found:[],queue:[{id:ctx.folderId,kind:'root'}]};
+  catalog.document.gcOrphanSweep=state;
+ }
+ const scanned=new Set(state.scanned),found=new Map(state.found.map(x=>[String(x.driveFileId),x]));
+ let budget=7;
+ while(state.queue.length&&budget-->0){
+  const folder=state.queue.shift();
+  if(scanned.has(folder.id))continue;
+  const children=await driveListChildren(ctx,folder.id);
+  scanned.add(folder.id);
+  for(const child of children){
+   if(child.trashed)continue;
+   if(child.mimeType==='application/vnd.google-apps.folder'){
+    if(folder.kind==='root'&&h.isDateFolderName(child.name))state.queue.push({id:child.id,kind:'date'});
+    else if(folder.kind==='date'&&child.name==='Card')state.queue.push({id:child.id,kind:'card'});
+    continue;
+   }
+   const owner=orphanOwnerIdeaId(child,ideaIds);
+   if(!owner||shared.has(String(child.id)))continue;
+   if(/^RIVIS_(CATALOG|IDEA_)/i.test(String(child.name||'')))continue;
+   if(/^(metadata|manifest)_\d{4}-\d{2}-\d{2}_\d{6}_\d+cards\.(csv|json)$/i.test(String(child.name||'')))continue;
+   found.set(String(child.id),{driveFileId:String(child.id),ideaId:owner,assetId:'',fileName:String(child.name||'')});
+  }
+ }
+ state.scanned=[...scanned];state.found=[...found.values()];
+ return {complete:state.queue.length===0,found:state.found,scannedFolders:state.scanned.length,queuedFolders:state.queue.length};
+}
+
 // Bulk delete in one lease/catalog pass: shared assets are computed once from
 // the catalog asset index, legacy entries are backfilled in bounded parallel
 // batches, and the catalog is written once per request. Work is budgeted so a
@@ -802,6 +856,13 @@ async function deleteIdeasPermanently(ctx,ideaIds){
   return {pending:true,phase:'scan',completed:remaining.length-unindexed.length+slice.length,total:remaining.length,remainingIds:ideaIds,deletedIds:[],missingIds,failures:[],permanent:true,assetDisposition:'trash'};
  }
  const shared=new Set(remaining.flatMap(x=>entryAssetRefs(x)||[]));
+ const sweep=targets.length?await sweepOrphanCardFiles(ctx,catalog,targets.map(x=>String(x.ideaId)),shared):{complete:true,found:[]};
+ if(!sweep.complete){
+  await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
+  return {pending:true,phase:'orphan-scan',remainingIds:ideaIds,deletedIds:[],missingIds,failures:[],permanent:true,assetDisposition:'trash',retainedBatchExports:true,scannedFolders:sweep.scannedFolders,queuedFolders:sweep.queuedFolders};
+ }
+ const orphanByIdea=new Map();
+ for(const orphan of sweep.found){if(!orphanByIdea.has(orphan.ideaId))orphanByIdea.set(orphan.ideaId,[]);orphanByIdea.get(orphan.ideaId).push(orphan);}
  const handled=new Set(),deletedIds=[],failures=[];
  const counts={trashed:0,alreadyTrashed:0,missing:0,skipped:0};
  let deletedJson=0,skippedShared=0,pendingIds=[];
@@ -811,7 +872,7 @@ async function deleteIdeasPermanently(ctx,ideaIds){
   try{
    const doc=await readDeletionDocument(ctx,entry);
    const unique=new Map();
-   for(const asset of [...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry)]){
+   for(const asset of [...driveReferencedAssets(doc),...driveReferencedAssets(doc?.idea),...driveReferencedAssets(entry),...(entryAssetRefs(entry)||[]).map(driveFileId=>({driveFileId})),...(orphanByIdea.get(ideaId)||[])]){
     const fileId=String(asset.driveFileId);
     if(!unique.has(fileId)||(!unique.get(fileId).assetId&&asset.assetId))unique.set(fileId,asset);
    }
@@ -834,6 +895,7 @@ async function deleteIdeasPermanently(ctx,ideaIds){
  if(dirty){
   const deletedSet=new Set(deletedIds);
   catalog.document.ideas=entries.filter(x=>!deletedSet.has(String(x.ideaId)));
+  if(!pendingIds.length)delete catalog.document.gcOrphanSweep;
   delete catalog.document.deletePlan;
   await saveCatalog(ctx,catalog.document,catalog.fileId,catalog.etag,catalog.version,catalog.checksum);
  }
@@ -841,8 +903,8 @@ async function deleteIdeasPermanently(ctx,ideaIds){
   pending:pendingIds.length>0,remainingIds:pendingIds,deletedIds,missingIds,failures,
   trashedDriveFiles:counts.trashed,alreadyTrashedFiles:counts.alreadyTrashed,
   deletedDriveFiles:deletedJson,alreadyMissingFiles:counts.missing,
-  skippedSharedAssets:skippedShared,skippedUnverifiedAssets:counts.skipped,
-  retainedDriveAssets:true,recoverableAssets:true};
+  skippedSharedAssets:skippedShared,skippedUnverifiedAssets:counts.skipped,orphanFilesFound:sweep.found.length,
+  retainedDriveAssets:true,recoverableAssets:true,retainedBatchExports:true};
 }
 
 exports.handler=async(event)=>{
@@ -866,12 +928,12 @@ exports.handler=async(event)=>{
     const current=await getCatalog(ctx);if(!current)return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',migrationRequired:ctx.allowLegacyMigration&&h.validFileId(SPREADSHEET_ID()),ideas:[],total:0,ids:[]},headers);
     if(current.document.migration?.status==='pending')return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',migrationRequired:true,migration:current.document.migration,ideas:[]},headers);
     const ideas=(current.document.ideas||[]).filter(x=>x.ideaId&&!['deleted','archived'].includes(String(x.status||'').toLowerCase())).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))||String(a.ideaId).localeCompare(String(b.ideaId)));
-    const total=ideas.length,idsOnly=['1','true','yes'].includes(String(event.queryStringParameters?.idsOnly||'').toLowerCase());
+    const total=ideas.length,gcPending=(current.document.ideas||[]).filter(x=>String(x.status||'').toLowerCase()==='deleted').length,gcReady=(current.document.ideas||[]).filter(x=>String(x.status||'').toLowerCase()==='deleted'&&Date.now()-Date.parse(x.deletedAt||0)>=SOFT_DELETE_GRACE_MS).length,idsOnly=['1','true','yes'].includes(String(event.queryStringParameters?.idsOnly||'').toLowerCase());
     if(idsOnly)return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',total,ids:ideas.map(idea=>String(idea.ideaId))},headers);
     const page=Math.max(1,Math.floor(Number(event.queryStringParameters?.page)||1));
     const pageSize=Math.max(1,Math.min(100,Math.floor(Number(event.queryStringParameters?.pageSize)||20)));
     const totalPages=Math.max(1,Math.ceil(total/pageSize)),safePage=Math.min(page,totalPages),start=(safePage-1)*pageSize;
-    return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',total,page:safePage,pageSize,totalPages,ideas:ideas.slice(start,start+pageSize)},headers);
+    return h.json(200,{ok:true,timing:timingOf(ctx),storageMode:'drive-json',total,page:safePage,pageSize,totalPages,ids:ideas.map(idea=>String(idea.ideaId)),gcPending,gcReady,ideas:ideas.slice(start,start+pageSize)},headers);
    }
    if(action==='load'){
     const ideaId=String(event.queryStringParameters?.ideaId||'');if(!/^[A-Za-z0-9_-]{1,128}$/.test(ideaId))return h.json(400,{error:'Invalid ideaId'},headers);
