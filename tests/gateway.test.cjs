@@ -1784,7 +1784,13 @@ test('save/download UX: 2x2 panel, All Files ZIP cloud export allowed only as ex
   assert.match(support,/All Files<small>1 ZIP gabungan<\/small>/);
  assert.match(support,/All Cards<small>ZIP per kartu<\/small>/);
  assert.match(support,/All Files = kartu \+ metadata\.csv · Cards = arsip proyek/);
- assert.match(support,/min-height:64px/);
+ assert.match(support,/min-height:36px/);
+ assert.match(support,/padding:8px 12px;font-size:12px/);
+ assert.doesNotMatch(support,/min-height:64px/);
+ // Distinct color per button: green save, blue download files, purple download cards.
+ assert.match(support,/\.rsd-save\{background:#047857\}/);
+ assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
+ assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  assert.match(support,/async function saveAllFilesToCloud/);
  assert.match(support,/assetType:'export',fileName:up\.fileName,mimeType:up\.mimeType/);
  assert.match(support,/async function buildAllFilesZip/);
