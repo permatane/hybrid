@@ -66,19 +66,30 @@ exports.handler=async(event)=>{
    }
   }catch(_){dateFolderFallback=true;}
   const folderInfo={dateFolder,folderPath,dateFolderId:dateFolderFallback?undefined:targetFolderId,dateFolderFallback,exportFolderId:fileExport&&!dateFolderFallback?targetFolderId:undefined,exportFolderFallback:fileExport?dateFolderFallback:undefined};
-  // Legacy asset with identical content (client fingerprint match): rename it
-  // to the exact metadata filename and move it into the date folder instead
-  // of uploading a duplicate. Ownership is verified before touching it.
+  // Existing asset with identical content (client fingerprint match):
+  // verify it in Drive, rename to the exact filename, untrash if GC or
+  // cleanup trashed it while the catalog still referenced it, and move
+  // it into the target folder instead of uploading a duplicate.
+  // Ownership + mime + size are always verified; a trashed file is only
+  // resurrected when its content hash also verifies (description
+  // sha256 or Drive sha256Checksum), otherwise fall through to upload.
   if(h.validFileId(String(body.existingDriveFileId||''))){
    try{
-    const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(body.existingDriveFileId)+'?fields=id,name,mimeType,size,parents,description&supportsAllDrives=true',{headers:{Authorization:'Bearer '+state.session.access_token}});
+    const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(body.existingDriveFileId)+'?fields=id,name,mimeType,size,parents,description,trashed,sha256Checksum&supportsAllDrives=true',{headers:{Authorization:'Bearer '+state.session.access_token}});
     const meta=metaRes.ok?await metaRes.json().catch(()=>({})):{};
     const owned=String(meta.description||'').includes('RIVIS Cloud Asset · Idea '+body.ideaId+' ·')||String(meta.description||'').includes('RIVIS Card Package · Idea '+body.ideaId+' ·')||String(meta.name||'').startsWith(assetId+'_');
-    if(meta.id&&meta.mimeType===mime&&Number(meta.size)===size&&owned&&await h.isInsideLibrary(state.session.access_token,folderId,meta.parents)){
+    const descHash=(String(meta.description||'').match(/sha256:([a-f0-9]{64})/)||[])[1]||'';
+    const hashOk=!contentHash||!descHash||descHash===contentHash;
+    const trashedHashOk=Boolean(contentHash)&&(descHash===contentHash||String(meta.sha256Checksum||'')===contentHash);
+    if(meta.id&&meta.mimeType===mime&&Number(meta.size)===size&&owned&&hashOk&&(!meta.trashed||trashedHashOk)&&await h.isInsideLibrary(state.session.access_token,folderId,meta.parents)){
      const oldParents=(meta.parents||[]).filter(x=>x!==targetFolderId);
      const move=oldParents.length&&!dateFolderFallback?'&addParents='+encodeURIComponent(targetFolderId)+'&removeParents='+oldParents.map(encodeURIComponent).join(','):'';
-     const patch=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(meta.id)+'?supportsAllDrives=true&fields=id,name,mimeType,size,parents'+move,{method:'PATCH',headers:{Authorization:'Bearer '+state.session.access_token,'Content-Type':'application/json'},body:JSON.stringify({name:fileName})});
-     if(patch.ok)return h.json(200,{ok:true,recovered:true,renamed:true,existingFileId:meta.id,assetId,ideaId:body.ideaId,fileName,mimeType:mime,size,
+     // Healthy file already exact-named in the target folder: verified
+     // in place, no Drive write needed.
+     const needsPatch=meta.trashed===true||meta.name!==fileName||Boolean(move);
+     const patch=needsPatch?await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(meta.id)+'?supportsAllDrives=true&fields=id,name,mimeType,size,parents,trashed'+move,{method:'PATCH',headers:{Authorization:'Bearer '+state.session.access_token,'Content-Type':'application/json'},body:JSON.stringify({name:fileName,trashed:false})}):{ok:true,json:async()=>({trashed:false})};
+     const patched=patch.ok?await patch.json().catch(()=>({})):{};
+     if(patch.ok&&patched.trashed!==true)return h.json(200,{ok:true,recovered:true,renamed:true,existingFileId:meta.id,assetId,ideaId:body.ideaId,fileName,mimeType:mime,size,
       assetType,sceneId:String(body.sceneId||''),width:Number(body.width)||null,height:Number(body.height)||null,megapixels:Number(body.megapixels)||null,version:Number(body.version)||1,sourceAssetId:String(body.sourceAssetId||''),...folderInfo},headers);
     }
    }catch(_){/* fall through to a fresh exact-name upload */}

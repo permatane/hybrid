@@ -10,7 +10,7 @@ exports.handler=async(event)=>{
   const body=JSON.parse(event.body||'{}'),folderId=state.session.user?.drive_folder_id||process.env.RIVIS_DRIVE_FOLDER_ID||'';
   if(!h.validFileId(folderId))return h.json(500,{error:'Personal RIVIS Drive folder is not initialized'},headers);
   if(!h.validFileId(body.ideaId)||!h.validFileId(body.driveFileId)||!h.validFileId(body.assetId))return h.json(400,{error:'Invalid idea, asset, or Drive file ID'},headers);
-  const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(body.driveFileId)+'?fields=id,name,mimeType,size,parents,webViewLink&supportsAllDrives=true';
+  const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(body.driveFileId)+'?fields=id,name,mimeType,size,parents,webViewLink,trashed&supportsAllDrives=true';
   const response=await googleFetch(url,{headers:{Authorization:'Bearer '+state.session.access_token}}),file=await response.json().catch(()=>({}));
   if(!response.ok)return h.json(502,{error:'Drive asset verification failed ('+response.status+'): '+(file.error?.message||'Unknown error')},headers);
   const mime=String(file.mimeType||body.mimeType||''),assetType=String(body.assetType||'reference'),rasterMime=['image/png','image/jpeg','image/webp','image/gif'].includes(mime),svgReference=mime==='image/svg+xml'&&assetType==='reference',fileExport=assetType==='export'&&['application/zip','text/csv','application/json'].includes(mime),cardFile=assetType==='cardfile'&&['text/plain','text/csv','application/json'].includes(mime);
@@ -19,6 +19,9 @@ exports.handler=async(event)=>{
   // YYYY-MM-DD/Files/ (combined metadata, SVG finals in Files/svg/);
   // legacy root/date-root assets and the old Files/ exports stay valid.
   // Anything outside the library root structure is rejected.
+  // Last line of defense: never index an asset that sits in Drive Trash
+  // (catalog would point at a trashed master while thumbnails still render).
+  if(file.trashed===true)return h.json(409,{error:'Drive asset is in Trash; save again to restore or re-upload it',driveFileId:file.id},headers);
   const insideLibrary=await h.isInsideLibrary(state.session.access_token,folderId,file.parents);
   if(!insideLibrary)return h.json(403,{error:'Uploaded file is not inside the configured RIVIS Drive folder'},headers);
   const size=Number(file.size||body.size||0);if(body.size!==undefined&&Number(body.size)!==size)return h.json(409,{error:'Drive upload size does not match the initialized asset size',expectedSize:Number(body.size),actualSize:size,driveFileId:file.id},headers);

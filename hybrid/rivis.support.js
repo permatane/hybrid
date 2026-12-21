@@ -2420,13 +2420,11 @@ async function uploadCloudImage(idea,source,assetType,sceneId,fileName,existingR
  let blob;
  try{blob=await sourceImageBlob(source);}catch(error){throw new Error('Gagal menyiapkan '+assetType+' image: '+String(error?.message||error));}
  const fingerprint=await cloudImageFingerprint(blob);
- const mimeGuess=blob.type||'image/png';
- const exactName=fileName?(/\.(png|jpe?g|webp|gif|svg)$/i.test(fileName)?fileName:fileName+'.'+imageExtension(mimeGuess)):null;
- // Reuse only when the Drive file already has the exact original filename
- // inside YYYY-MM-DD/Card/ (flat, unique code in every filename); a legacy prefixed/root/date-root file
- // with identical content goes through the gateway rename+move path
- // instead of a duplicate upload.
- if(existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint&&existingRef?.fileName===exactName&&/^\d{4}-\d{2}-\d{2}$/.test(existingRef?.dateFolder||'')&&JSON.stringify(existingRef?.folderPath||[])===JSON.stringify(folderPath))return existingRef;
+ // Never dedupe on the local cache alone: the referenced Drive file may
+ // have been trashed by GC/cleanup while the catalog still points at it
+ // (thumbnail keeps rendering, master missing from Card/). Always verify
+ // through the gateway via existingDriveFileId; it recovers/untrashes a
+ // verified file without re-uploading bytes, or falls through to upload.
  if(blob.size>100*1024*1024)throw new Error('Gambar melebihi batas aman 100 MB per file.');
  let assetId=safeAssetId();
  try{
@@ -2506,7 +2504,8 @@ function legacyRedundantPackageRefs(idea,old,newPackageRefs){
 async function uploadCloudPackageFile(idea,file,existingRef){
  const blob=new Blob([file.content],{type:file.mimeType});
  const fingerprint=await cloudImageFingerprint(blob);
- if(existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint&&existingRef?.fileName===file.fileName&&JSON.stringify(existingRef?.folderPath||[])===JSON.stringify(file.folderPath))return existingRef;
+ // Same rule as uploadCloudImage: no local-cache dedupe early return;
+ // the gateway verifies (and untrashes/moves) the existing package file.
  let assetId=safeAssetId();
  try{
   const key=String(idea.ideaId||'')+'|cardfile|'+file.fileName;
@@ -3475,13 +3474,13 @@ async function saveCardToCloud(ideaId,button){
  finally{if(button){button.disabled=false;button.textContent=old;}}
 }
 async function saveAllToCloud(button){
- if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');setSaveDownloadStatus('Belum terhubung ke Google. Klik Reconnect Google di Cloud Gallery, lalu coba lagi.','error');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan semua card.','error');return{saved:0,total:0,failures:[],error:'Belum terhubung ke Google.'};}
+ if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');setSaveDownloadStatus('Belum terhubung ke Google. Klik Reconnect Google di Cloud Gallery, lalu coba lagi.','error');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan semua card.','error');return{saved:0,total:0,failures:[],savedIds:[],error:'Belum terhubung ke Google.'};}
  const ideaIds=window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[];
- if(!ideaIds.length){cloudSyncStatus('Library lokal masih kosong.');setSaveDownloadStatus('Library lokal masih kosong.','info');showToast('Library lokal masih kosong.','info');return{saved:0,total:0,failures:[],error:'Library lokal masih kosong.'};}
- if(cloudBulkProgress){setSaveDownloadStatus('Proses simpan ke Cloud sedang berlangsung. Tunggu sampai selesai.','info');showToast('Save All Cards to Cloud sedang berlangsung.','info');return{saved:0,total:ideaIds.length,failures:[],error:'Proses simpan ke Cloud sedang berlangsung.'};}
+ if(!ideaIds.length){cloudSyncStatus('Library lokal masih kosong.');setSaveDownloadStatus('Library lokal masih kosong.','info');showToast('Library lokal masih kosong.','info');return{saved:0,total:0,failures:[],savedIds:[],error:'Library lokal masih kosong.'};}
+ if(cloudBulkProgress){setSaveDownloadStatus('Proses simpan ke Cloud sedang berlangsung. Tunggu sampai selesai.','info');showToast('Save All Cards to Cloud sedang berlangsung.','info');return{saved:0,total:ideaIds.length,failures:[],savedIds:[],error:'Proses simpan ke Cloud sedang berlangsung.'};}
  const total=ideaIds.length,old=button?.innerHTML||'All Cards';
  let saved=0,progressPercent=0,cursor=0;
- const failures=[];
+ const failures=[],savedIds=[];
  const transferProgress=new Map();
  const paint=value=>{
   progressPercent=Math.max(progressPercent,Math.min(100,Math.round(value)));
@@ -3514,7 +3513,7 @@ async function saveAllToCloud(button){
    const idea=window.RIVIS_LIBRARY_BRIDGE?.getCloudSource?.(ideaIds[index]);
    if(!idea){failures.push({name:ideaIds[index],error:'Card tidak ditemukan di Library.'});paint(((saved+failures.length)/total)*100);continue;}
    cloudSyncStatus('Menyimpan '+(index+1)+'/'+total+' · '+(idea.conceptName||idea.ideaId));setSaveDownloadStatus('Menyimpan All Cards '+(index+1)+'/'+total+' ke Cloud Gallery...');
-   try{await saveIdeaToCloud(idea);saved++;}
+   try{await saveIdeaToCloud(idea);saved++;savedIds.push(String(idea.ideaId));}
    catch(error){failures.push({name:idea.conceptName||idea.ideaId,error:String(error?.message||error)});}
    paint(((saved+failures.length)/total)*100);
   }
@@ -3534,7 +3533,7 @@ async function saveAllToCloud(button){
    cloudSyncStatus(saved+' card berhasil disimpan ke Cloud Gallery.');setSaveDownloadStatus(saved+' card berhasil disimpan ke Cloud Gallery.','success');
    showToast(saved+' card berhasil disimpan ke Cloud Gallery.','success');
   }
-  return{saved,total,failures};
+  return{saved,total,failures,savedIds};
  }finally{
   if(cloudBulkProgress===bulk)cloudBulkProgress=null;
   if(button){clearInnerProgress(button);button.disabled=false;button.removeAttribute('aria-busy');button.innerHTML=old;button.title='Save All Cards to Cloud · paket lengkap semua kartu Library';}
@@ -3555,7 +3554,10 @@ async function saveAllFilesToCloud(button){
   if(cards.error){setSaveDownloadStatus('Gagal menyimpan kartu: '+cards.error,'error');return;}
   if(button)button.textContent='Menyimpan metadata...';
   setSaveDownloadStatus('Fase 2/2: menyimpan metadata.csv + manifest ('+cards.saved+'/'+cards.total+' kartu tersimpan)...');
-  const ideas=(window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[]).map(id=>window.RIVIS_LIBRARY_BRIDGE.getCloudSource(id)).filter(Boolean);
+  // Metadata/manifest describe this batch only: cards that failed (or
+  // were not part of) this save must not be claimed in Files/.
+  const savedIds=new Set((cards.savedIds||[]).map(String));
+  const ideas=(window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[]).map(id=>window.RIVIS_LIBRARY_BRIDGE.getCloudSource(id)).filter(Boolean).filter(i=>savedIds.has(String(i.ideaId)));
   const withMetadata=ideas.filter(i=>i.metadata||(i.productionType==='series'&&i.seriesScenes?.some(scene=>scene.metadata)));
   if(!withMetadata.length)throw new Error('Belum ada metadata untuk metadata.csv. Generate metadata kartu terlebih dahulu.');
   const csv=buildAdobeStockCsv(withMetadata);
