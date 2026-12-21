@@ -1799,7 +1799,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.184');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.185');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2219,9 +2219,14 @@ test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-M
   assert.match(support,/function buildCardPackageFiles/);
   assert.match(support,/folderPath:\['Card'\]/);
   assert.doesNotMatch(support,/\['Card',base/,'no per-card subfolder');
-  assert.match(support,/_prompt\.txt','text\/plain'/);
-  assert.match(support,/_blueprint\.json','application\/json'/);
-  assert.match(support,/_metadata\.csv','text\/csv',buildAdobeStockCsv/);
+  // Two files per card: package upload is only <base>_data.json.
+  const pkg=support.slice(support.indexOf('function buildCardPackageFiles'),support.indexOf('// Legacy redundant package files'));
+  assert.match(pkg,/_data\.json',mimeType:'application\/json'/);
+  assert.doesNotMatch(pkg,/_prompt\.txt|_metadata\.|_blueprint\.json|_series_bible\.json|_scene_prompts|_scene_metadata/,'no redundant package uploads');
+  assert.match(support,/packageVersion:2/);
+  assert.match(support,/jsonClean\.blueprint=blueprint/);
+  assert.match(support,/jsonClean\.tags=/);
+  assert.match(support,/migrateRedundantRefs:redundantRefs/);
   assert.match(support,/assetType:'cardfile'/);
   assert.match(support,/folderPath:\['Files'\]/);
   assert.match(support,/dateFolder\+'\/Files\/'\)\+csvName/);
@@ -2347,4 +2352,45 @@ test('folder race: canonical oldest, re-check after create, duplicate consolidat
   assert.deepEqual(d.files.get('metadata001').parents,['files_dup01'],'metadata kept inside moved Files');
   assert.equal(d.files.get('date_newer1').trashed,true,'empty duplicate date trashed');
  }
+});
+
+test('two files per card: legacy redundant package migrates to Trash on save, master/data/shared retained',async()=>{
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000,user:{drive_folder_id:'folder12345'}});
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=async body=>{const r=await handler({httpMethod:'POST',headers,body:JSON.stringify(body)});assert.equal(r.statusCode,200,r.body);return JSON.parse(r.body);};
+  const owned=(id,name,mimeType='text/plain')=>mock.files.set(id,{id,name,mimeType,parents:['folder12345'],description:'RIVIS Card Package · Idea idea_two1 · cardfile'});
+  owned('master_two1','abcd_asset.png','image/png');
+  owned('data_two001','abcd_asset_data.json','application/json');
+  owned('prompt_two1','abcd_asset_prompt.txt');
+  owned('blue_two001','abcd_asset_blueprint.json','application/json');
+  owned('dupdata_two','abcd_asset_data.json','application/json');
+  owned('shared_two1','abcd_asset_metadata.csv','text/csv');
+  // Another catalog card references the shared file: it must be retained.
+  await post({action:'save',idea:{ideaId:'idea_other1',conceptName:'Other'},assets:[{assetId:'a_other',ideaId:'idea_other1',driveFileId:'shared_two1',assetType:'cardfile',fileName:'abcd_asset_metadata.csv'}]});
+  const assets=[
+   {assetId:'a_master',ideaId:'idea_two1',driveFileId:'master_two1',assetType:'generated',fileName:'abcd_asset.png'},
+   {assetId:'a_data',ideaId:'idea_two1',driveFileId:'data_two001',assetType:'cardfile',fileName:'abcd_asset_data.json'},
+   {assetId:'a_prompt',ideaId:'idea_two1',driveFileId:'prompt_two1',assetType:'cardfile',fileName:'abcd_asset_prompt.txt'},
+   {assetId:'a_blue',ideaId:'idea_two1',driveFileId:'blue_two001',assetType:'cardfile',fileName:'abcd_asset_blueprint.json'},
+   {assetId:'a_dup',ideaId:'idea_two1',driveFileId:'dupdata_two',assetType:'cardfile',fileName:'abcd_asset_data.json'},
+   {assetId:'a_shared',ideaId:'idea_two1',driveFileId:'shared_two1',assetType:'cardfile',fileName:'abcd_asset_metadata.csv'}];
+  const saved=await post({action:'save',idea:{ideaId:'idea_two1',conceptName:'Two Files',cloudAssetRefs:{cover:assets[0],package:[assets[1]],packageLegacy:assets.slice(2)}},assets,
+   migrateRedundantRefs:assets.slice(2).map(a=>({driveFileId:a.driveFileId,fileName:a.fileName}))});
+  assert.deepEqual(saved.migration.trashedIds.sort(),['blue_two001','dupdata_two','prompt_two1']);
+  assert.deepEqual(saved.migration.retainedIds,['shared_two1'],'shared with another card retained');
+  assert.equal(mock.files.get('master_two1').trashed,undefined,'master never trashed');
+  assert.equal(mock.files.get('data_two001').trashed,undefined,'current data.json never trashed');
+  assert.equal(mock.files.get('prompt_two1').trashed,true);
+  const loaded=JSON.parse((await handler({httpMethod:'GET',headers,queryStringParameters:{action:'load',ideaId:'idea_two1'}})).body);
+  assert.deepEqual(loaded.assets.map(a=>a.driveFileId).sort(),['data_two001','master_two1','shared_two1'],'catalog refs keep master+data (+retained shared)');
+  // Without a data.json ref in the save, nothing migrates.
+  owned('prompt_two2','abcd_asset_prompt.txt');
+  const noData=await post({action:'save',idea:{ideaId:'idea_two1',conceptName:'Two Files'},assets:[assets[0]],
+   migrateRedundantRefs:[{driveFileId:'prompt_two2',fileName:'abcd_asset_prompt.txt'}]});
+  assert.deepEqual(noData.migration.retainedIds,['prompt_two2']);
+  assert.equal(mock.files.get('prompt_two2').trashed,undefined);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
 });

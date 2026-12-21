@@ -2451,61 +2451,48 @@ function updateCloudGalleryCache(idea){
 }
 
 
-// Extracted complete card package, FLAT in YYYY-MM-DD/Card/ (every file
-// already carries the unique card code, so no per-card subfolder) — same
-// contents as the card ZIP extraction, stored loose in Drive (no ZIP).
-function buildCardPackageFiles(idea){
- const base=getCardBaseFilename(idea),files=[];
- const add=(fileName,mimeType,content)=>files.push({fileName,mimeType,content:String(content??''),folderPath:['Card']});
- const promptContent=`RICH VECTOR IDEA STUDIO - ASSET BRIEF
---------------------------------------------------
-Card Code: ${getCardUniqueCode(idea).toUpperCase()}
-Concept Name: ${idea.conceptName}
-Category: ${idea.categoryName||'-'} / ${idea.subcategory||'-'}
-Production Type: ${idea.productionType||'single'}
-Asset Type: ${idea.suggestedAssetType||'-'}
-Visual Style: ${idea.creativeDirection||'-'}
-Composition: ${idea.suggestedComposition||'-'}
-Color Palette: ${idea.suggestedColorPalette||'-'}
-${idea.colorPaletteHex?`Extracted HEX Palette: ${idea.colorPaletteHex.join(', ')}\n`:''}Target Buyer: ${idea.targetBuyer||'-'}
-Commercial Use: ${idea.commercialUseCase||'-'}
-Opportunity Score: ${calculateOpportunityScore(idea).totalScore===null?'Belum dinilai':calculateOpportunityScore(idea).totalScore+'/100'}
-
-IMAGE GENERATION PROMPT:
-${idea.finalGenerationPrompt}
-`;
- add(base+'_prompt.txt','text/plain',promptContent);
- if(idea.metadata){
-  const meta=normalizeAdobeStockMetadata(idea,idea.metadata);
-  add(base+'_metadata.txt','text/plain',`ADOBE STOCK METADATA & SEO
---------------------------------------------------
-Card Code: ${getCardUniqueCode(idea).toUpperCase()}
-Concept: ${idea.conceptName}
-Filename (CSV): ${getMetadataAssetFilename(idea)}
-Title: ${meta.stockTitle}
-Category: ${meta.adobeCategoryCode} (${meta.adobeCategory})
-Releases: ${meta.releases||'(empty)'}
-AI Disclosure: ${meta.aiDisclosure!==false?'Yes (Generative AI)':'No'}
-
-Keywords (${meta.keywords.length} tags ordered by relevance):
-${meta.keywords.join(', ')}
-`);
-  add(base+'_metadata.csv','text/csv',buildAdobeStockCsv([idea]));
- }
- add(base+'_blueprint.json','application/json',readonlyBlueprintText(idea));
- if(idea.productionType==='series'&&Array.isArray(idea.seriesScenes)){
-  add(base+'_series_bible.json','application/json',JSON.stringify({seriesTitle:idea.conceptName,seriesBible:idea.seriesBible||{},seriesLength:idea.seriesScenes.length,continuityLock:idea.seriesContinuityLock!==false,anchorReference:idea.seriesAnchorReference!==false,scenes:idea.seriesScenes.map((scene,i)=>({sceneNumber:i+1,sceneTitle:scene.sceneTitle,narrativeBeat:scene.narrativeBeat,mainAction:scene.mainAction,interaction:scene.interaction,camera:scene.camera,environment:scene.environment,finalGenerationPrompt:scene.finalGenerationPrompt}))},null,2));
-  const sceneRows=[],prompts=[];
-  idea.seriesScenes.forEach((scene,i)=>{const sceneIdea=seriesSceneAssetIdea(idea,scene,i);prompts.push(`SCENE ${String(i+1).padStart(2,'0')} — ${sceneIdea.conceptName}\n${scene.finalGenerationPrompt||''}`);if(scene.metadata)sceneRows.push(buildAdobeStockCsvRow(sceneIdea,scene.metadata));});
-  add(base+'_scene_prompts.txt','text/plain',prompts.join('\n\n'));
-  if(sceneRows.length)add(base+'_scene_metadata.csv','text/csv','Filename,Title,Keywords,Category,Releases\r\n'+sceneRows.join('\r\n'));
- }
- const jsonClean={...idea,cardCode:getCardUniqueCode(idea).toUpperCase(),exportedFilename:getMetadataAssetFilename(idea)};
- delete jsonClean.generatedImageUrl;delete jsonClean.generatedImagePreviewUrl;delete jsonClean.visualPreflightPending;delete jsonClean.cloudAssetRefs;delete jsonClean.cloudAssets;
+// Two files per card, FLAT in YYYY-MM-DD/Card/: the raster master
+// (original name, no -edt) plus ONE <base>_data.json holding prompt,
+// blueprint, metadata, tags and settings. Prompt/metadata/blueprint
+// files are derived from data.json at ZIP download time, not stored.
+// Series: one master per scene + the same single data.json (series
+// bible and scene prompts/metadata live inside it).
+function buildCardDataDocument(idea){
+ const base=getCardBaseFilename(idea);
+ const jsonClean={...idea,cardCode:getCardUniqueCode(idea).toUpperCase(),exportedFilename:getMetadataAssetFilename(idea),packageVersion:2};
+ delete jsonClean.generatedImageUrl;delete jsonClean.generatedImagePreviewUrl;delete jsonClean.visualPreflightPending;delete jsonClean.cloudAssetRefs;delete jsonClean.cloudAssets;delete jsonClean.referenceImageBlob;delete jsonClean.referenceImageFile;
  if(Array.isArray(jsonClean.seriesScenes))jsonClean.seriesScenes=jsonClean.seriesScenes.map(scene=>{const copy={...scene};delete copy.generatedImageUrl;delete copy.generatedImagePreviewUrl;return copy;});
  if(jsonClean.metadata)jsonClean.metadata=normalizeAdobeStockMetadata(idea,jsonClean.metadata);
- add(base+'_data.json','application/json',JSON.stringify(jsonClean,null,2));
- return files;
+ let blueprint=null;try{blueprint=JSON.parse(readonlyBlueprintText(idea));}catch(_){blueprint=readonlyBlueprintText(idea);}
+ jsonClean.blueprint=blueprint;
+ jsonClean.prompt={simplePrompt:idea.simplePrompt||'',visualPrompt:idea.visualPrompt||'',finalGenerationPrompt:idea.finalGenerationPrompt||'',negativePrompt:idea.negativePrompt||''};
+ jsonClean.tags=jsonClean.metadata?.keywords||idea.metadata?.keywords||[];
+ jsonClean.settings={productionType:idea.productionType||'single',categoryName:idea.categoryName||'',subcategory:idea.subcategory||'',suggestedAssetType:idea.suggestedAssetType||'',creativeDirection:idea.creativeDirection||'',suggestedComposition:idea.suggestedComposition||'',suggestedColorPalette:idea.suggestedColorPalette||'',colorPaletteHex:idea.colorPaletteHex||[],targetBuyer:idea.targetBuyer||'',commercialUseCase:idea.commercialUseCase||'',outputMode:idea.outputMode||'',aspectRatio:idea.aspectRatio||idea.ideaStudioSizeId||'',imageResolution:idea.imageResolution||''};
+ if(idea.productionType==='series'&&Array.isArray(idea.seriesScenes)){
+  jsonClean.seriesBibleDocument={seriesTitle:idea.conceptName,seriesBible:idea.seriesBible||{},seriesLength:idea.seriesScenes.length,continuityLock:idea.seriesContinuityLock!==false,anchorReference:idea.seriesAnchorReference!==false,scenes:idea.seriesScenes.map((scene,i)=>({sceneNumber:i+1,sceneTitle:scene.sceneTitle,narrativeBeat:scene.narrativeBeat,mainAction:scene.mainAction,interaction:scene.interaction,camera:scene.camera,environment:scene.environment,finalGenerationPrompt:scene.finalGenerationPrompt,metadata:scene.metadata?normalizeAdobeStockMetadata(seriesSceneAssetIdea(idea,scene,i),scene.metadata):null}))};
+ }
+ return jsonClean;
+}
+function buildCardPackageFiles(idea){
+ const base=getCardBaseFilename(idea);
+ return [{fileName:base+'_data.json',mimeType:'application/json',content:JSON.stringify(buildCardDataDocument(idea),null,2),folderPath:['Card']}];
+}
+// Legacy redundant package files (pre-2-file layout) to migrate to Trash
+// on the next save, once the merged data.json above is stored. The
+// master, the current data.json and the catalog are never in this list.
+function legacyRedundantPackageRefs(idea,old,newPackageRefs){
+ const base=getCardBaseFilename(idea);
+ const keepIds=new Set((newPackageRefs||[]).map(x=>String(x?.driveFileId||'')));
+ const redundant=/(_prompt\.txt|_metadata\.txt|_metadata\.csv|_blueprint\.json|_series_bible\.json|_scene_prompts\.txt|_scene_metadata\.csv|_meta\.json|_tags\.json|_image\.jpe?g|_cover[^/]*)$/i;
+ const seen=new Set(),out=[];
+ for(const ref of [...(old?.package||[]),...(old?.packageLegacy||[]) ]){
+  const id=String(ref?.driveFileId||''),name=String(ref?.fileName||'');
+  if(!id||keepIds.has(id)||seen.has(id))continue;
+  const duplicateData=/_data\.json$/i.test(name);
+  if(!duplicateData&&!redundant.test(name))continue;
+  seen.add(id);out.push({driveFileId:id,fileName:name});
+ }
+ return out;
 }
 async function uploadCloudPackageFile(idea,file,existingRef){
  const blob=new Blob([file.content],{type:file.mimeType});
@@ -2527,7 +2514,7 @@ async function saveIdeaToCloud(sourceIdea,referenceSourceOverride=null){
  const referenceSource=referenceSourceOverride||sourceIdea.referenceImageBlob||sourceIdea.referenceImageFile||sourceIdea.referenceImageUrl||sourceIdea.refImageUrl||sourceIdea.referenceImageDataUrl||null;
  const idea={...sourceIdea,seriesScenes:Array.isArray(sourceIdea.seriesScenes)?sourceIdea.seriesScenes.map(scene=>({...scene})):sourceIdea.seriesScenes},old=idea.cloudAssetRefs||{};
  delete idea.referenceImageBlob;delete idea.referenceImageFile;
- const refs={cover:old.cover||null,reference:old.reference||null,scenes:[],package:[]};
+ const refs={cover:old.cover||null,reference:old.reference||null,scenes:[],package:[],packageLegacy:[]};
  const base=getCardBaseFilename(idea);
  const tasks=[];
  if(idea.generatedImageUrl)tasks.push(async()=>{refs.cover=await uploadCloudImage(idea,idea.generatedImageUrl,'generated','',base,old.cover,{width:idea.generatedImageWidth,height:idea.generatedImageHeight,megapixels:idea.megapixels},['Card']);});
@@ -2550,8 +2537,13 @@ async function saveIdeaToCloud(sourceIdea,referenceSourceOverride=null){
  let taskIndex=0;
  const workers=Array.from({length:Math.min(2,tasks.length)},async()=>{while(taskIndex<tasks.length){const task=tasks[taskIndex++];await task();}});
  await Promise.all(workers);
+ // Migrate legacy redundant package files to Trash (gateway-side, after
+ // the merged data.json + catalog save is verified). Retained refs stay
+ // in packageLegacy so a later save retries; delete/GC still covers them.
+ const redundantRefs=legacyRedundantPackageRefs(idea,old,refs.package);
+ refs.packageLegacy=redundantRefs.map(ref=>[...(old.package||[]),...(old.packageLegacy||[])].find(x=>String(x.driveFileId)===ref.driveFileId)).filter(Boolean);
  idea.cloudAssetRefs=refs;
- idea.cloudAssets=[refs.cover,refs.reference,...refs.scenes,...refs.package].filter(Boolean);
+ idea.cloudAssets=[refs.cover,refs.reference,...refs.scenes,...refs.package,...refs.packageLegacy].filter(Boolean);
  idea.coverAssetId=refs.cover?.assetId||idea.coverAssetId||'';
  const sourcePrompts=Array.isArray(idea.cloudPrompts)?idea.cloudPrompts:(Array.isArray(idea.prompts)?idea.prompts:[]);
  const promptText=String(idea.simplePrompt||idea.finalGenerationPrompt||idea.visualPrompt||'').trim();
@@ -2572,7 +2564,9 @@ async function saveIdeaToCloud(sourceIdea,referenceSourceOverride=null){
  }]:[];
  if(promptRows.length){idea.activePromptId=idea.activePromptId||promptRows[0].promptId;idea.prompts=promptRows;}
  const safe=cloudSafeIdea(idea);
- const saved=await sendCloudCommand('save',{idea:safe,prompts:promptRows,assets:idea.cloudAssets||[],groups:idea.cloudGroups||[],groupItems:idea.cloudGroupItems||[],generationLogs:idea.cloudGenerationLogs||[]});
+ const saved=await sendCloudCommand('save',{idea:safe,prompts:promptRows,assets:idea.cloudAssets||[],groups:idea.cloudGroups||[],groupItems:idea.cloudGroupItems||[],generationLogs:idea.cloudGenerationLogs||[],migrateRedundantRefs:redundantRefs});
+ const migratedIds=new Set([...(saved?.migration?.trashedIds||[]),...(saved?.migration?.alreadyTrashedIds||[]),...(saved?.migration?.missingIds||[])]);
+ if(migratedIds.size){refs.packageLegacy=refs.packageLegacy.filter(ref=>!migratedIds.has(String(ref.driveFileId)));idea.cloudAssets=[refs.cover,refs.reference,...refs.scenes,...refs.package,...refs.packageLegacy].filter(Boolean);}
  Object.assign(sourceIdea,{cloudAssetRefs:refs,cloudAssets:idea.cloudAssets,coverAssetId:idea.coverAssetId,activePromptId:idea.activePromptId,cloudSavedAt:new Date().toISOString(),cloudMetadataPending:false});
  if(state.savedIdeas.some(item=>item===sourceIdea))persistSavedIdeas();
  updateCloudGalleryCache(idea);
