@@ -483,10 +483,10 @@ test('Re-running a failed indexed upload finds existing Google Drive file and pr
   const q=decodeURIComponent(String(url));
   if(q.includes('mimeType = \'application/vnd.google-apps.folder\''))
    return{ok:true,status:200,json:async()=>({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]})};
-  return{ok:true,status:200,json:async()=>({files:[{id:'file12345',name:'my-edt.png',mimeType:'image/png',size:'4096',parents:['datefolder1'],description:'RIVIS Cloud Asset · Idea idea_12345678 · generated'}]})};
+  return{ok:true,status:200,json:async()=>({files:[{id:'file12345',name:'my.png',mimeType:'image/png',size:'4096',parents:['datefolder1'],description:'RIVIS Cloud Asset · Idea idea_12345678 · generated'}]})};
  };
  try{
-  const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'as_stable123',assetType:'generated',fileName:'my-edt.png',mimeType:'image/png',size:4096,dateFolder:'2026-12-21'})});
+  const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'as_stable123',assetType:'generated',fileName:'my.png',mimeType:'image/png',size:4096,dateFolder:'2026-12-21'})});
   assert.equal(res.statusCode,200,res.body);const body=JSON.parse(res.body);
   assert.equal(body.existingFileId,'file12345');assert.equal(body.recovered,true);assert.equal(calls,2);
  }finally{global.fetch=orig;process.env={...oldEnv};}
@@ -1999,11 +1999,11 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
    }
    throw Error('Unexpected Drive call '+uri);
   };
-  const initRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date1',assetId:'as_date1',assetType:'generated',fileName:'1xdw_botanical_garde-edt.png',mimeType:'image/png',size:1234,dateFolder:'2026-12-21'})});
+  const initRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date1',assetId:'as_date1',assetType:'generated',fileName:'1xdw_botanical_garde.png',mimeType:'image/png',size:1234,dateFolder:'2026-12-21'})});
   assert.equal(initRes.statusCode,200,initRes.body);
   assert.equal(createdFolder.name,'2026-12-21');
   assert.deepEqual(createdFolder.parents,['folder12345']);
-  assert.equal(uploadMeta.name,'1xdw_botanical_garde-edt.png','exact metadata stem, no prefix/cover');
+  assert.equal(uploadMeta.name,'1xdw_botanical_garde.png','original base name, no -edt/prefix/cover');
   assert.deepEqual(uploadMeta.parents,['datefolder1']);
   const init=JSON.parse(initRes.body);
   assert.equal(init.dateFolder,'2026-12-21');assert.equal(init.dateFolderFallback,false);
@@ -2020,7 +2020,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
    if(uri.includes('/upload/drive/v3/files?uploadType=resumable'))return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=date2'});
    throw Error('Unexpected Drive call '+uri);
   };
-  const reuseRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date2',assetId:'as_date2',assetType:'generated',fileName:'kd23_easter_egg_hunt-edt.png',mimeType:'image/png',size:99,dateFolder:'2026-12-21'})});
+  const reuseRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date2',assetId:'as_date2',assetType:'generated',fileName:'kd23_easter_egg_hunt.png',mimeType:'image/png',size:99,dateFolder:'2026-12-21'})});
   assert.equal(reuseRes.statusCode,200,reuseRes.body);
 
   // 3) Legacy prefixed root asset with identical content is renamed to the
@@ -2041,17 +2041,17 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
     return resp({id:'legacyfile1',name:'as_date1_1xdw_botanical_garde-cover.png',mimeType:'image/png',size:'1234',parents:['folder12345'],description:'RIVIS Cloud Asset · Idea idea_date1 · generated'});
    throw Error('Unexpected Drive call '+uri);
   };
-  const renameRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date1',assetId:'as_date1',assetType:'generated',fileName:'1xdw_botanical_garde-edt.png',mimeType:'image/png',size:1234,dateFolder:'2026-12-21',existingDriveFileId:'legacyfile1'})});
+  const renameRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date1',assetId:'as_date1',assetType:'generated',fileName:'1xdw_botanical_garde.png',mimeType:'image/png',size:1234,dateFolder:'2026-12-21',existingDriveFileId:'legacyfile1'})});
   assert.equal(renameRes.statusCode,200,renameRes.body);
   const renamed=JSON.parse(renameRes.body);
   assert.equal(renamed.recovered,true);assert.equal(renamed.renamed,true);
-  assert.equal(patchBody.name,'1xdw_botanical_garde-edt.png');
+  assert.equal(patchBody.name,'1xdw_botanical_garde.png');
   assert.ok(decodeURIComponent(patchUrl).includes('addParents=datefolder1'));
   assert.ok(decodeURIComponent(patchUrl).includes('removeParents=folder12345'));
 
   // 4) Complete/download/thumbnail accept date-folder and legacy-root
   // parents, reject outside folders.
-  const fileMeta={id:'assetfile1',name:'1xdw_botanical_garde-edt.png',mimeType:'image/png',size:'4',parents:['datefolder1'],thumbnailLink:'https://thumb.example/x'};
+  const fileMeta={id:'assetfile1',name:'1xdw_botanical_garde.png',mimeType:'image/png',size:'4',parents:['datefolder1'],thumbnailLink:'https://thumb.example/x'};
   global.fetch=async(url,opts={})=>{
    const uri=String(url);
    if(uri.includes('/drive/v3/files/assetfile1'))return resp(fileMeta);
@@ -2064,7 +2064,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
   const completeRes=await cloudUploadComplete({httpMethod:'POST',headers,body:JSON.stringify(completeBody)});
   assert.equal(completeRes.statusCode,200,completeRes.body);
   assert.equal(JSON.parse(completeRes.body).asset.dateFolder,'2026-12-21');
-  assert.equal(JSON.parse(completeRes.body).asset.fileName,'1xdw_botanical_garde-edt.png');
+  assert.equal(JSON.parse(completeRes.body).asset.fileName,'1xdw_botanical_garde.png');
   const thumbRes=await cloudThumbnail({httpMethod:'GET',headers,queryStringParameters:{fileId:'assetfile1'}});
   assert.equal(thumbRes.statusCode,200,thumbRes.body);
   fileMeta.parents=['folder12345']; // legacy root still works
@@ -2078,7 +2078,8 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
   const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
   assert.match(support,/function localDateFolder/);
   assert.match(support,/dateFolder:localDateFolder\(\)/);
-  assert.match(support,/metadataStem=getMetadataAssetFilename\(idea\)/);
+  assert.match(support,/uploadCloudImage\(idea,idea\.generatedImageUrl,'generated','',base,old\.cover,/,'raster master uses original base name without -edt');
+  assert.match(support,/svgFilename:filename,rasterFilename:/);
   assert.doesNotMatch(support,/base\+'-cover'/);
   const dataSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8');
   assert.match(dataSrc,/isInsideLibrary\(ctx\.token,ctx\.folderId,metadata\?\.parents/,'delete/GC parent check accepts date folder');

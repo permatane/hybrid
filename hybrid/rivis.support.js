@@ -2457,16 +2457,16 @@ async function saveIdeaToCloud(sourceIdea,referenceSourceOverride=null){
  const idea={...sourceIdea,seriesScenes:Array.isArray(sourceIdea.seriesScenes)?sourceIdea.seriesScenes.map(scene=>({...scene})):sourceIdea.seriesScenes},old=idea.cloudAssetRefs||{};
  delete idea.referenceImageBlob;delete idea.referenceImageFile;
  const refs={cover:old.cover||null,reference:old.reference||null,scenes:[]};
- const base=getCardBaseFilename(idea);const metadataStem=getMetadataAssetFilename(idea).replace(/\.[^.]+$/,'');
+ const base=getCardBaseFilename(idea);
  const tasks=[];
- if(idea.generatedImageUrl)tasks.push(async()=>{refs.cover=await uploadCloudImage(idea,idea.generatedImageUrl,'generated','',metadataStem,old.cover,{width:idea.generatedImageWidth,height:idea.generatedImageHeight,megapixels:idea.megapixels});});
+ if(idea.generatedImageUrl)tasks.push(async()=>{refs.cover=await uploadCloudImage(idea,idea.generatedImageUrl,'generated','',base,old.cover,{width:idea.generatedImageWidth,height:idea.generatedImageHeight,megapixels:idea.megapixels});});
  if(referenceSource)tasks.push(async()=>{refs.reference=await uploadCloudImage(idea,referenceSource,'reference','',base+'-reference',old.reference);});
  if(Array.isArray(idea.seriesScenes)){
   for(let i=0;i<idea.seriesScenes.length;i++){
    const scene=idea.seriesScenes[i];scene.sceneId=scene.sceneId||idea.ideaId+'_scene_'+(i+1);
    const previous=(old.scenes||[]).find(x=>String(x.sceneId)===String(scene.sceneId));
    if(scene.generatedImageUrl)tasks.push(async()=>{
-    const sceneStem=getMetadataAssetFilename(seriesSceneAssetIdea(idea,scene,i)).replace(/\.[^.]+$/,'');const asset=await uploadCloudImage(idea,scene.generatedImageUrl,'generated',scene.sceneId,sceneStem,previous,{width:scene.generatedImageWidth||scene.width,height:scene.generatedImageHeight||scene.height,megapixels:scene.megapixels});
+    const sceneBase=getCardBaseFilename(seriesSceneAssetIdea(idea,scene,i));const asset=await uploadCloudImage(idea,scene.generatedImageUrl,'generated',scene.sceneId,sceneBase,previous,{width:scene.generatedImageWidth||scene.width,height:scene.generatedImageHeight||scene.height,megapixels:scene.megapixels});
     refs.scenes.push({...asset,sceneId:scene.sceneId});scene.activeAssetId=asset?.assetId||scene.activeAssetId||'';
    });
    else if(previous)refs.scenes.push(previous);
@@ -3424,7 +3424,7 @@ async function saveAllFilesToCloud(button){
   const now=new Date(),dateFolder=localDateFolder(now),hhmm=String(now.getHours()).padStart(2,'0')+String(now.getMinutes()).padStart(2,'0');
   const csvName='metadata_'+hhmm+'.csv';
   const manifestName='manifest_'+hhmm+'.json';
-  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmm,dateFolder,svgFolder:dateFolder+'/svg',createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',filename,rasterFilename:i.cloudAssetRefs?.cover?.fileName||filename.replace(/\.[^.]+$/,'.png')};})},null,2);
+  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmm,dateFolder,svgFolder:dateFolder+'/svg',createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',filename,svgFilename:filename,rasterFilename:i.cloudAssetRefs?.cover?.fileName||getCardBaseFilename(i)+'.png'};})},null,2);
   const batchId='export_'+Date.now().toString(36);
   const uploads=[
    {fileName:csvName,mimeType:'text/csv',blob:new Blob([csv],{type:'text/csv'})},
