@@ -1856,3 +1856,74 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
   assert.match(src,/fileExport=assetType==='export'&&\['application\/zip','text\/csv','application\/json'\]\.includes\(mime\)/);
  }
 });
+
+test('export upload end-to-end: init -> chunk/status -> complete accepts CSV and JSON only as export',async()=>{
+ setEnv();
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch;
+ const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+ try{
+  for(const [mimeType,fileName,content,format] of [
+   ['text/csv','RIVIS_metadata_2026-12-21_1037_4_cards.csv','Filename,Title\nx.svg,Test\n','csv'],
+   ['application/json','RIVIS_manifest_2026-12-21_1037_4_cards.json','{"cards":4}','json'],
+   ['application/zip','RIVIS_Files_2026-12-21_1037_4_cards.zip','PK\x03\x04zip','zip']
+  ]){
+   const bytes=Buffer.from(content);
+   const driveFile={id:'exportfile_'+format,name:fileName,mimeType,size:String(bytes.length),parents:['filesfolder1']};
+   const seen=[];
+   global.fetch=async(url,opts={})=>{
+    const uri=String(url);seen.push((opts.method||'GET')+' '+uri.split('?')[0]);
+    const resp=(body,status=200,hdrs={})=>({ok:status>=200&&status<300,status,headers:{get:n=>hdrs[n.toLowerCase()]||null},text:async()=>JSON.stringify(body),json:async()=>body});
+    if(uri.includes('/drive/v3/files?q=')){
+     const q=decodeURIComponent(uri);
+     if(q.includes("name = 'Files'"))return resp({files:[{id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+     return resp({files:[]});
+    }
+    if(uri.includes('/upload/drive/v3/files?uploadType=resumable')&&opts.method==='POST'){
+     assert.equal(opts.headers['X-Upload-Content-Type'],mimeType);
+     assert.equal(JSON.parse(opts.body).parents[0],'filesfolder1');
+     return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=export_'+format});
+    }
+    if(uri.includes('/upload/drive/v3/files')&&opts.method==='PUT'){
+     assert.equal(opts.headers['Content-Type'],mimeType);
+     if(opts.headers['Content-Range']===`bytes */${bytes.length}`)
+      return resp(driveFile,200);
+     assert.equal(opts.headers['Content-Range'],`bytes 0-${bytes.length-1}/${bytes.length}`);
+     assert.deepEqual(opts.body,bytes);
+     return resp(driveFile,201);
+    }
+    if(uri.includes('/drive/v3/files/exportfile_'+format))return resp(driveFile);
+    if(uri.includes('/drive/v3/files/filesfolder1'))
+     return resp({id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']});
+    throw Error('Unexpected Drive call '+uri);
+   };
+   const initRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_20261221',assetId:'exp_'+format+'_test',assetType:'export',fileName,mimeType,size:bytes.length})});
+   assert.equal(initRes.statusCode,200,initRes.body);
+   const init=JSON.parse(initRes.body);assert.equal(init.assetType,'export');assert.ok(init.uploadUrl);
+   const chunkHeaders={...headers,'x-rivis-upload-url':init.uploadUrl,'x-rivis-mime-type':mimeType,'x-rivis-asset-type':init.assetType};
+   const chunkRes=await cloudUploadChunk({httpMethod:'PUT',isBase64Encoded:true,headers:{...chunkHeaders,'content-range':`bytes 0-${bytes.length-1}/${bytes.length}`},body:bytes.toString('base64')});
+   assert.equal(chunkRes.statusCode,200,chunkRes.body);
+   assert.equal(JSON.parse(chunkRes.body).done,true);
+   const statusRes=await cloudUploadChunk({httpMethod:'PUT',headers:{...chunkHeaders,'x-rivis-query-status':'1','x-rivis-total-bytes':String(bytes.length)}});
+   assert.equal(statusRes.statusCode,200,statusRes.body);
+   assert.equal(JSON.parse(statusRes.body).done,true);
+   const completeRes=await cloudUploadComplete({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_20261221',assetId:'exp_'+format+'_test',driveFileId:driveFile.id,assetType:'export',mimeType,fileName,size:bytes.length})});
+   assert.equal(completeRes.statusCode,200,completeRes.body);
+   const asset=JSON.parse(completeRes.body).asset;
+   assert.equal(asset.format,format);assert.equal(asset.mimeType,mimeType);
+   assert.ok(seen.length>=5,'full init/chunk/status/complete path exercised');
+  }
+  // Same MIME without assetType=export must still be rejected at chunk layer,
+  // and card image MIME restrictions are unchanged.
+  global.fetch=async()=>{throw Error('must not reach Drive');};
+  for(const [mimeType,assetType] of [['text/csv','generated'],['application/json',''],['application/zip','reference'],['text/plain','export'],['image/tiff','generated']]){
+   const res=await cloudUploadChunk({httpMethod:'PUT',isBase64Encoded:true,headers:{...headers,'x-rivis-upload-url':'https://www.googleapis.com/upload/drive/v3/files?upload_id=x1','x-rivis-mime-type':mimeType,'x-rivis-asset-type':assetType,'content-range':'bytes 0-2/3'},body:Buffer.from('abc').toString('base64')});
+   assert.equal(res.statusCode,415,mimeType+'/'+assetType+' '+res.body);
+  }
+  // Client must declare asset type on chunk + status requests.
+  for(const f of ['hybrid/rivis.gateway.js','public/rivis-cloud/gateway.js']){
+   const src=fs.readFileSync(path.join(root,f),'utf8');
+   assert.equal((src.match(/X-RIVIS-Asset-Type/g)||[]).length,2,f);
+  }
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
