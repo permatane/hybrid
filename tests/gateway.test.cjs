@@ -1775,15 +1775,18 @@ test('deleteMany backfills legacy catalog in its own request within the subreque
 });
 
 
-test('save/download UX: 2x2 panel, All Files ZIP cloud export allowed only as export asset',()=>{
+test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export allowed only as export asset',()=>{
  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  assert.match(support,/rivisSaveDownloadPanel/);
- assert.match(support,/SAVE TO CLOUD/);
- assert.match(support,/DOWNLOAD/);
- assert.match(support,/All Files<small>kartu \+ metadata\.csv<\/small>/);
-  assert.match(support,/All Files<small>1 ZIP gabungan<\/small>/);
- assert.match(support,/All Cards<small>ZIP per kartu<\/small>/);
- assert.match(support,/All Files = kartu \+ metadata\.csv · Cards = arsip proyek/);
+ // One row, right-aligned, no group labels and no footer explainer text.
+ assert.match(support,/\.rsd-row\{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:nowrap\}/);
+ assert.doesNotMatch(support,/rsd-group|rsd-foot|All Files = kartu \+ metadata\.csv · Cards = arsip proyek/);
+ assert.match(support,/Cloud All Files<small>kartu \+ metadata\.csv<\/small>/);
+ assert.match(support,/Download All Files<small>1 ZIP gabungan<\/small>/);
+ assert.match(support,/Download All Cards<small>ZIP per kartu<\/small>/);
+ // Mobile: sticky bottom, all three buttons share one row, sublabels hidden.
+ assert.match(support,/@media\(max-width:767px\)[\s\S]*?button\{flex:1 1 0;min-width:0;padding:8px 6px;font-size:11px/);
+ assert.match(support,/button small\{display:none\}/);
  assert.match(support,/min-height:36px/);
  assert.match(support,/padding:8px 12px;font-size:12px/);
  assert.doesNotMatch(support,/min-height:64px/);
@@ -1792,7 +1795,7 @@ test('save/download UX: 2x2 panel, All Files ZIP cloud export allowed only as ex
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.178');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.179');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -1860,8 +1863,8 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
  assert.match(fn,/cards\.failures\.length/);
  assert.match(fn,/Fase 1\/2/);
  assert.match(fn,/Fase 2\/2/);
- // Single full-width Save button; Download keeps two buttons.
- assert.match(support,/rsd-grid rsd-single/);
+ // Single Cloud save button beside the two Download buttons in one row.
+ assert.match(support,/data-rsd-action="save-files"/);
  assert.doesNotMatch(support,/data-rsd-action="save-cards"/);
  assert.match(support,/data-rsd-action="download-files"/);
  assert.match(support,/data-rsd-action="download-cards"/);
