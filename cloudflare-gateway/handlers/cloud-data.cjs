@@ -523,7 +523,7 @@ async function driveDeleteVerified(ctx,fileId,isOwned,disposition='delete'){
   if(!res.ok)throw driveError('Drive metadata check failed',res,data);
   metadata=data;break;
  }
- if(!metadata?.parents?.includes(ctx.folderId)||!isOwned(metadata))return {kind:'skipped'};
+ if(!await h.isInsideLibrary(ctx.token,ctx.folderId,metadata?.parents,{cache:ctx.parentCache||(ctx.parentCache=new Map()),fetchImpl:(url,options)=>driveFetch(ctx,url,options)})||!isOwned(metadata))return {kind:'skipped'};
  if(disposition==='trash'&&metadata.trashed===true)return {kind:'alreadyTrashed'};
  for(let attempt=0;attempt<attempts;attempt++){
   const trash=disposition==='trash';

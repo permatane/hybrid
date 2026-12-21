@@ -144,4 +144,45 @@ function loginProof(state,expires){
  const mac=crypto.createHmac('sha256',sessionKey()).update('rivis-oauth-v1:'+state+':'+expires).digest('base64url');
  return expires+'.'+mac;
 }
-module.exports={registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
+// Date is the main Drive structure: RIVIS CLOUD LIBRARY/YYYY-MM-DD/<files>,
+// with final SVGs reserved under YYYY-MM-DD/svg/. Legacy root assets and the
+// old Files/ export folder stay readable/deletable; anything outside the
+// library root (or a non-date, non-Files subfolder) is rejected.
+const DATE_FOLDER_RE=/^\d{4}-\d{2}-\d{2}$/;
+function isDateFolderName(name){
+ if(!DATE_FOLDER_RE.test(String(name||'')))return false;
+ const [y,m,d]=String(name).split('-').map(Number);
+ const dt=new Date(Date.UTC(y,m-1,d));
+ return dt.getUTCFullYear()===y&&dt.getUTCMonth()===m-1&&dt.getUTCDate()===d;
+}
+async function driveFileMeta(accessToken,fileId,cache,fetchImpl){
+ if(cache&&cache.has(fileId))return cache.get(fileId);
+ let meta=null;
+ try{
+  const res=await (fetchImpl||fetch)('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?fields=id,name,mimeType,parents&supportsAllDrives=true',{headers:{Authorization:'Bearer '+accessToken}});
+  if(res.ok)meta=await res.json().catch(()=>null);
+ }catch(_){meta=null;}
+ if(cache)cache.set(fileId,meta);
+ return meta;
+}
+async function isInsideLibrary(accessToken,folderId,parents,options={}){
+ if(!validFileId(folderId)||!Array.isArray(parents)||!parents.length)return false;
+ if(parents.includes(folderId))return true; // legacy root asset / catalog JSON
+ const cache=options.cache||new Map();
+ for(const parentId of parents){
+  if(!validFileId(String(parentId||'')))continue;
+  const parent=await driveFileMeta(accessToken,parentId,cache,options.fetchImpl);
+  if(!parent||parent.mimeType!=='application/vnd.google-apps.folder'||!Array.isArray(parent.parents))continue;
+  if(parent.parents.includes(folderId)&&(isDateFolderName(parent.name)||parent.name==='Files'))return true;
+  if(parent.name==='svg'){
+   for(const grandId of parent.parents){
+    if(!validFileId(String(grandId||'')))continue;
+    const grand=await driveFileMeta(accessToken,grandId,cache,options.fetchImpl);
+    if(grand&&grand.mimeType==='application/vnd.google-apps.folder'&&isDateFolderName(grand.name)&&Array.isArray(grand.parents)&&grand.parents.includes(folderId))return true;
+   }
+  }
+ }
+ return false;
+}
+
+module.exports={isDateFolderName,isInsideLibrary,registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
