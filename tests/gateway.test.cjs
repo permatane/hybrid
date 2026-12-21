@@ -1791,6 +1791,8 @@ test('save/download UX: 2x2 panel, All Files ZIP cloud export allowed only as ex
  assert.match(support,/\.rsd-save\{background:#047857\}/);
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
+ // Chris rule: bump RIVIS patch version on every change/PR.
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.178');
  assert.match(support,/async function saveAllFilesToCloud/);
  assert.match(support,/assetType:'export',fileName:up\.fileName,mimeType:up\.mimeType/);
  assert.match(support,/async function buildAllFilesZip/);
