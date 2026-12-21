@@ -2280,7 +2280,7 @@ function render(){
  const after=$('tabSectionMetaGen')||$('tabSectionSavedIdeas');if(after)after.insertAdjacentElement('afterend',sec);
  $('rvCloudOpenGateway').addEventListener('click',openCloudGateway);
  $('rvCloudRefreshGallery').addEventListener('click',()=>refreshCloudGallery(cloudGalleryPage,true));
- $('rvCloudSelectAll').addEventListener('click',selectAllCloudGalleryCards);
+ $('rvCloudSelectAll').addEventListener('click',selectCurrentCloudGalleryPage);
  $('rvCloudClearSelection').addEventListener('click',clearCloudGallerySelection);
  $('rvCloudDeleteSelected').addEventListener('click',()=>deleteSelectedCloudGalleryIdeas($('rvCloudDeleteSelected')));
  $('rvCloudDownloadSelected').addEventListener('click',()=>downloadSelectedCloudResultsZip($('rvCloudDownloadSelected')));
@@ -2646,7 +2646,8 @@ function updateCloudGallerySelectionUI(){
  const count=cloudGallerySelectedIds.size;
  const countEl=$('rvCloudSelectionCount'),selectAll=$('rvCloudSelectAll'),clear=$('rvCloudClearSelection'),remove=$('rvCloudDeleteSelected'),download=$('rvCloudDownloadSelected'),grid=$('rvCloudGalleryGrid');
  if(countEl)countEl.textContent=count+' card dipilih';
- if(selectAll)selectAll.disabled=cloudGalleryDeleteBusy||!cloudGalleryTotal||count>=cloudGalleryTotal;
+ const pageIds=cloudGalleryItems.slice(0,CLOUD_GALLERY_PAGE_SIZE).map(item=>String(item?.ideaId||'')).filter(Boolean);
+ if(selectAll)selectAll.disabled=cloudGalleryDeleteBusy||!pageIds.length||pageIds.every(id=>cloudGallerySelectedIds.has(id));
  if(clear)clear.disabled=cloudGalleryDeleteBusy||count===0;
  if(download)download.disabled=cloudGalleryDeleteBusy||count===0||!gatewayVerified;
  if(remove){
@@ -2659,20 +2660,17 @@ function updateCloudGallerySelectionUI(){
   preview.closest('.rv-cloud-gallery-card')?.classList.toggle('is-selected',selected);
  });
 }
-function selectAllCloudGalleryCards(){
+function selectCurrentCloudGalleryPage(){
  if(cloudGalleryDeleteBusy)return;
  if(!gatewayVerified){showToast('Hubungkan Google terlebih dahulu.','error');return;}
- // Instant: IDs arrive with every gallery list response and are cached in
- // memory, so Pilih Semua needs no network, no rerender and no thumbnail
- // reload — only selection state, classes and the count change.
- if(!cloudGalleryAllIdsComplete){
-  for(const item of cloudGalleryItems)if(item?.ideaId)cloudGalleryAllIds.add(String(item.ideaId));
-  cloudGalleryAllIdsComplete=cloudGalleryAllIds.size>=cloudGalleryTotal;
- }
- for(const id of cloudGalleryAllIds)cloudGallerySelectedIds.add(id);
+ // Instant and page-scoped: only IDs rendered on the current page are added.
+ // Existing selections from other pages are preserved, with no network,
+ // rerender or thumbnail reload.
+ const pageIds=cloudGalleryItems.slice(0,CLOUD_GALLERY_PAGE_SIZE).map(item=>String(item?.ideaId||'')).filter(Boolean);
+ for(const id of pageIds)cloudGallerySelectedIds.add(id);
  cloudGallerySelectionRevision++;
  updateCloudGallerySelectionUI();
- cloudSyncStatus(cloudGallerySelectedIds.size+' card dipilih'+(cloudGalleryAllIdsComplete?'':' dari halaman yang termuat; klik Refresh Gallery untuk memuat semua ID')+'.');
+ cloudSyncStatus(pageIds.length+' card di halaman ini dipilih. Total '+cloudGallerySelectedIds.size+' card dipilih.');
 }
 function clearCloudGallerySelection(){
  if(cloudGalleryDeleteBusy)return;
