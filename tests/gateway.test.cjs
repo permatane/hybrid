@@ -1781,20 +1781,36 @@ test('deleteMany backfills legacy catalog in its own request within the subreque
 
 
 
-test('Pilih Semua is instant from cached list IDs: no network, no rerender',()=>{
+test('Pilih Semua (current page) is instant, page-scoped and preserves selections across pages',()=>{
  const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
- const start=source.indexOf('function selectAllCloudGalleryCards()'),end=source.indexOf('\nfunction clearCloudGallerySelection',start);
+ assert.match(source,/>Pilih Semua<\/button>/,'existing single button label unchanged, no extra button');
+ assert.doesNotMatch(source,/>Pilih Halaman Ini<\/button>/);
+ const start=source.indexOf('function selectCurrentCloudGalleryPage()'),end=source.indexOf('\nfunction clearCloudGallerySelection',start);
  const fn=source.slice(start,end);
- assert.doesNotMatch(fn,/sendCloudCommand|renderCloudGallery|loadCloudGalleryThumbnails|await /,'select-all must not hit network or rerender');
- let uiUpdates=0;
- const ctx={gatewayVerified:true,cloudGalleryDeleteBusy:false,cloudGalleryTotal:3,cloudGalleryItems:[{ideaId:'a'}],
-  cloudGalleryAllIds:new Set(['a','b','c']),cloudGalleryAllIdsComplete:true,cloudGallerySelectedIds:new Set(['a']),
-  cloudGallerySelectionRevision:0,showToast(){throw Error('no toast expected')},cloudSyncStatus(){},updateCloudGallerySelectionUI(){uiUpdates++;}};
- const selectAll=vm.runInNewContext(fn+'\nselectAllCloudGalleryCards',ctx);
- selectAll();
- assert.deepEqual([...ctx.cloudGallerySelectedIds].sort(),['a','b','c'],'off-page IDs selected from cache');
- assert.equal(uiUpdates,1,'one selection UI pass');
- assert.match(fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8'),/ids:ideas\.map\(idea=>String\(idea\.ideaId\)\),gcPending,gcReady/,'list response carries all IDs + GC state');
+ assert.doesNotMatch(fn,/cloudGalleryAllIds|sendCloudCommand|renderCloudGallery|loadCloudGalleryThumbnails|await /,'page select must not use all IDs, hit network or rerender');
+ const uiStart=source.indexOf('function updateCloudGallerySelectionUI()'),uiEnd=source.indexOf('\nfunction selectCurrentCloudGalleryPage',uiStart);
+ const uiFn=source.slice(uiStart,uiEnd);
+ let uiUpdates=0,status='';
+ const elements={rvCloudSelectionCount:{textContent:''},rvCloudSelectAll:{disabled:false},rvCloudClearSelection:{disabled:false,dataset:{}},rvCloudDeleteSelected:{disabled:false,dataset:{}},rvCloudDownloadSelected:{disabled:false,dataset:{}},rvCloudGalleryGrid:{querySelectorAll:()=>[]}};
+ const ctx={gatewayVerified:true,cloudGalleryDeleteBusy:false,cloudGalleryTotal:5,CLOUD_GALLERY_PAGE_SIZE:2,
+  cloudGalleryItems:[{ideaId:'a'},{ideaId:'b'}],cloudGallerySelectedIds:new Set(['manual-other-page']),
+  cloudGallerySelectionRevision:0,showToast(){throw Error('no toast expected')},
+  cloudSyncStatus(message){status=message;},$ :id=>elements[id]||null};
+ ctx.updateCloudGallerySelectionUI=vm.runInNewContext(uiFn+'\nupdateCloudGallerySelectionUI',ctx);
+ const selectPage=vm.runInNewContext(fn+'\nselectCurrentCloudGalleryPage',ctx);
+ selectPage();
+ assert.deepEqual([...ctx.cloudGallerySelectedIds].sort(),['a','b','manual-other-page'],'only displayed page added; prior selection preserved');
+ assert.equal(elements.rvCloudSelectionCount.textContent,'3 card dipilih','count is total selected');
+ assert.equal(elements.rvCloudSelectAll.disabled,true,'disabled once current page fully selected');
+ assert.match(status,/2 card di halaman ini dipilih\. Total 3 card dipilih\./);
+ // Paging replaces displayed items but must not clear selections.
+ ctx.cloudGalleryItems=[{ideaId:'c'},{ideaId:'d'}];
+ ctx.updateCloudGallerySelectionUI();
+ assert.equal(elements.rvCloudSelectAll.disabled,false,'enabled again on a page not fully selected');
+ selectPage();
+ assert.deepEqual([...ctx.cloudGallerySelectedIds].sort(),['a','b','c','d','manual-other-page'],'selections accumulate across pages');
+ assert.equal(elements.rvCloudSelectAll.disabled,true);
+ assert.match(fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8'),/ids:ideas\.map\(idea=>String\(idea\.ideaId\)\),gcPending,gcReady/,'list response still carries IDs + GC state for other uses');
 });
 
 test('GC trashes every card-owned file incl packageLegacy, assetRefs-only and orphan sweep; shared/unknown/exports retained',async()=>{
@@ -1860,7 +1876,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.186');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.187');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
