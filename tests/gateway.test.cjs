@@ -282,7 +282,7 @@ test('Cloud upload init accepts SVG reference assets but rejects SVG generated a
   const originalFetch=global.fetch;let uploadStarts=0;
   global.fetch=async(url,opts={})=>{
     if(String(url).includes('/drive/v3/files?q='))return{ok:true,status:200,json:async()=>({files:[]})};
-    if(String(url).includes('/drive/v3/files?fields=id,name,parents'))return{ok:true,status:200,json:async()=>({id:'datefolder1',name:'2026-12-21',parents:['folder12345']})};
+    if(String(url).includes('/drive/v3/files?fields=id,name'))return{ok:true,status:200,json:async()=>({id:'datefolder1',name:'2026-12-21',parents:['folder12345']})};
     uploadStarts++;
     assert.equal(opts.headers['X-Upload-Content-Type'],'image/svg+xml');
     return{ok:true,status:200,headers:{get:name=>name.toLowerCase()==='location'?'https://www.googleapis.com/upload/drive/v3/files?upload_id=svg_resume123':null}};
@@ -1799,7 +1799,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.183');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.184');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2031,7 +2031,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
   global.fetch=async(url,opts={})=>{
    const uri=String(url);
    if(uri.includes('/drive/v3/files?q='))return resp({files:[]});
-   if(uri.includes('/drive/v3/files?fields=id,name,parents')&&opts.method==='POST'){
+   if(uri.includes('/drive/v3/files?fields=id,name')&&opts.method==='POST'){
     createdFolder=JSON.parse(opts.body);
     return resp({id:'datefolder1',name:createdFolder.name,mimeType:'application/vnd.google-apps.folder',parents:['folder12345']});
    }
@@ -2058,7 +2058,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
     if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
     return resp({files:[]});
    }
-   if(uri.includes('/drive/v3/files?fields=id,name,parents')&&opts.method==='POST')throw Error('must reuse date folder');
+   if(uri.includes('/drive/v3/files?fields=id,name')&&opts.method==='POST')throw Error('must reuse date folder');
    if(uri.includes('/upload/drive/v3/files?uploadType=resumable'))return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=date2'});
    throw Error('Unexpected Drive call '+uri);
   };
@@ -2165,7 +2165,7 @@ test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-M
     if(id)return resp({files:[{id,name,mimeType:'application/vnd.google-apps.folder',parents:[parent]}]});
     return resp({files:[]});
    }
-   if(uri.includes('/drive/v3/files?fields=id,name,parents')&&opts.method==='POST'){
+   if(uri.includes('/drive/v3/files?fields=id,name')&&opts.method==='POST'){
     const body=JSON.parse(opts.body);created.push(body);
     const id=body.name.toLowerCase()+'folder1';folders[body.name+'|'+body.parents[0]]=id;
     return resp({id,name:body.name,mimeType:'application/vnd.google-apps.folder',parents:body.parents});
@@ -2227,4 +2227,124 @@ test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-M
   assert.match(support,/dateFolder\+'\/Files\/'\)\+csvName/);
   assert.doesNotMatch(support,/WORKBENCH/);
  }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('folder race: canonical oldest, re-check after create, duplicate consolidation',async()=>{
+ const F='application/vnd.google-apps.folder';
+ // Deterministic canonical: oldest createdTime, tie by smallest id.
+ assert.equal(h.canonicalFolder([
+  {id:'folder_bbb1',createdTime:'2026-12-21T04:00:00Z'},
+  {id:'folder_aaa1',createdTime:'2026-12-21T04:00:00Z'},
+  {id:'folder_ccc1',createdTime:'2026-12-21T05:00:00Z'}]).id,'folder_aaa1');
+ assert.equal(h.isOwnedDriveFile({name:'x.png',mimeType:'image/png',description:'RIVIS Cloud Asset · Idea i1 · generated'}),true);
+ assert.equal(h.isOwnedDriveFile({name:'RIVIS_CATALOG.json',mimeType:'application/json',description:'RIVIS Cloud Asset · Idea i1 · x'}),false,'catalog never touched');
+ assert.equal(h.isOwnedDriveFile({name:'random.txt',mimeType:'text/plain',description:''}),false);
+
+ function mockDrive(initial){
+  const files=new Map(initial.map(f=>[f.id,{trashed:false,parents:[],...f}]));
+  let seq=0;const calls={create:0,patch:[]};
+  const resp=(body,status=200)=>({ok:status<300,status,headers:{get:()=>null},json:async()=>body});
+  const fetchImpl=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri);
+    const name=(q.match(/name = '([^']+)'/)||[])[1];
+    const parent=(q.match(/'([^']+)' in parents/)||[])[1];
+    const found=[...files.values()].filter(f=>!f.trashed&&(!name||f.name===name)&&(!parent||f.parents.includes(parent))&&(!q.includes('mimeType =')||f.mimeType===F));
+    return resp({files:found});
+   }
+   if(opts.method==='POST'&&uri.includes('/drive/v3/files?fields=')){
+    calls.create++;const body=JSON.parse(opts.body);seq++;
+    const f={id:'created_'+seq+'_folder',name:body.name,mimeType:F,parents:body.parents,description:body.description,createdTime:'2026-12-21T06:00:0'+seq+'Z',trashed:false};
+    files.set(f.id,f);return resp(f);
+   }
+   const id=decodeURIComponent((uri.match(/\/drive\/v3\/files\/([^?]+)/)||[])[1]||'');
+   const file=files.get(id);
+   if(opts.method==='PATCH'){
+    calls.patch.push({id,uri,body:JSON.parse(opts.body||'{}')});
+    if(!file)return resp({},404);
+    const add=(uri.match(/addParents=([^&]+)/)||[])[1],rem=(uri.match(/removeParents=([^&]+)/)||[])[1];
+    if(add&&!file.parents.includes(decodeURIComponent(add)))file.parents.push(decodeURIComponent(add));
+    if(rem)file.parents=file.parents.filter(p=>p!==decodeURIComponent(rem));
+    if(JSON.parse(opts.body||'{}').trashed)file.trashed=true;
+    return resp(file);
+   }
+   return file?resp(file):resp({},404);
+  };
+  return {files,calls,fetchImpl};
+ }
+
+ // Parallel batch race in one isolate: serialized, exactly one create.
+ {
+  const d=mockDrive([]);
+  const [a,b]=await Promise.all([
+   h.resolveDriveFolder('tok_race','Card','datefolder1','desc',{fetchImpl:d.fetchImpl}),
+   h.resolveDriveFolder('tok_race','Card','datefolder1','desc',{fetchImpl:d.fetchImpl})]);
+  assert.equal(a,b,'parallel resolves converge');
+  assert.equal(d.calls.create,1,'serialized find-or-create creates once');
+ }
+
+ // Re-check after create: an older folder appeared meanwhile -> converge to
+ // it and trash our empty created duplicate.
+ {
+  const older={id:'card_older1',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-21T01:00:00Z'};
+  let lists=0;
+  const d=mockDrive([]);
+  const fetchImpl=async(url,opts)=>{
+   if(String(url).includes('/drive/v3/files?q=')&&++lists===2)d.files.set(older.id,{...older,trashed:false});
+   return d.fetchImpl(url,opts);
+  };
+  const id=await h.resolveDriveFolder('tok_recheck','Card','datefolder1','desc',{fetchImpl});
+  assert.equal(id,'card_older1','converges on oldest after create');
+  const created=[...d.files.values()].find(f=>f.id.startsWith('created_'));
+  assert.equal(created.trashed,true,'empty created duplicate trashed');
+ }
+
+ // Existing duplicate Card folders: owned master/package move to canonical,
+ // duplicate trashed only once empty; unowned/catalog files block trashing.
+ {
+  const d=mockDrive([
+   {id:'card_newer1',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-21T05:00:00Z'},
+   {id:'card_older1',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-21T04:00:00Z'},
+   {id:'masterfile1',name:'1xdw_botanical_garde.png',mimeType:'image/png',parents:['card_newer1'],description:'RIVIS Cloud Asset · Idea idea1 · generated'},
+   {id:'promptfile1',name:'1xdw_botanical_garde_prompt.txt',mimeType:'text/plain',parents:['card_newer1'],description:'RIVIS Card Package · Idea idea1 · cardfile'}]);
+  const id=await h.resolveDriveFolder('tok_dup','Card','datefolder1','desc',{fetchImpl:d.fetchImpl});
+  assert.equal(id,'card_older1');
+  assert.deepEqual(d.files.get('masterfile1').parents,['card_older1'],'master moved, not deleted');
+  assert.equal(d.files.get('masterfile1').trashed,false);
+  assert.deepEqual(d.files.get('promptfile1').parents,['card_older1']);
+  assert.equal(d.files.get('card_newer1').trashed,true,'empty duplicate trashed');
+  assert.equal(d.files.get('card_older1').trashed,false,'canonical kept');
+ }
+ {
+  const d=mockDrive([
+   {id:'card_older1',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-21T04:00:00Z'},
+   {id:'card_newer1',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-21T05:00:00Z'},
+   {id:'catalogfile',name:'RIVIS_CATALOG.json',mimeType:'application/json',parents:['card_newer1'],description:'RIVIS Cloud Asset · Idea idea1 · x'},
+   {id:'userfile001',name:'notes.txt',mimeType:'text/plain',parents:['card_newer1'],description:''}]);
+  await h.resolveDriveFolder('tok_keep','Card','datefolder1','desc',{fetchImpl:d.fetchImpl});
+  assert.deepEqual(d.files.get('catalogfile').parents,['card_newer1'],'catalog untouched');
+  assert.deepEqual(d.files.get('userfile001').parents,['card_newer1'],'unowned file untouched');
+  assert.equal(d.files.get('card_newer1').trashed,false,'non-empty duplicate never trashed');
+ }
+
+ // Duplicate date folders consolidate recursively through Card/.
+ {
+  const d=mockDrive([
+   {id:'date_older1',name:'2026-12-21',mimeType:F,parents:['folder12345'],createdTime:'2026-12-21T04:00:00Z'},
+   {id:'date_newer1',name:'2026-12-21',mimeType:F,parents:['folder12345'],createdTime:'2026-12-21T05:00:00Z'},
+   {id:'card_canon1',name:'Card',mimeType:F,parents:['date_older1'],createdTime:'2026-12-21T04:01:00Z'},
+   {id:'card_dup001',name:'Card',mimeType:F,parents:['date_newer1'],createdTime:'2026-12-21T05:01:00Z'},
+   {id:'files_dup01',name:'Files',mimeType:F,parents:['date_newer1'],createdTime:'2026-12-21T05:02:00Z'},
+   {id:'masterfile1',name:'a.png',mimeType:'image/png',parents:['card_dup001'],description:'RIVIS Cloud Asset · Idea idea1 · generated'},
+   {id:'metadata001',name:'metadata_2026-12-21_112530_4cards.csv',mimeType:'text/csv',parents:['files_dup01'],description:'RIVIS All Files export · 2026-12-21 · metadata.csv + manifest'}]);
+  const id=await h.resolveDriveFolder('tok_date','2026-12-21','folder12345','desc',{fetchImpl:d.fetchImpl});
+  assert.equal(id,'date_older1');
+  assert.deepEqual(d.files.get('masterfile1').parents,['card_canon1'],'master into canonical Card');
+  assert.equal(d.files.get('card_dup001').trashed,true);
+  // Files/ had no canonical counterpart: whole folder moves under canonical date.
+  assert.deepEqual(d.files.get('files_dup01').parents,['date_older1']);
+  assert.deepEqual(d.files.get('metadata001').parents,['files_dup01'],'metadata kept inside moved Files');
+  assert.equal(d.files.get('date_newer1').trashed,true,'empty duplicate date trashed');
+ }
 });

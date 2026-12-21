@@ -1,5 +1,5 @@
 {
-  "version": "3.4.183",
+  "version": "3.4.184",
   "ai": "hybrid/rivis.ai.js",
   "vector": "hybrid/rivis.ai-vector.js",
   "support": "hybrid/rivis.support.js"

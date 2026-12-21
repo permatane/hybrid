@@ -46,17 +46,12 @@ exports.handler=async(event)=>{
   const folderPath=rawPath;
   const contentHash=/^[a-f0-9]{64}$/.test(String(body.contentHash||''))?String(body.contentHash):'';
   const auth={'Authorization':'Bearer '+state.session.access_token};
-  async function findOrCreateFolder(name,parentId,description){
-   const q=`trashed = false and name = '${name.replace(/'/g,"\\'")}' and mimeType = 'application/vnd.google-apps.folder' and '${parentId}' in parents`;
-   const lookup='https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields='+encodeURIComponent('files(id,name,mimeType,parents)')+'&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true';
-   const found=await fetch(lookup,{headers:auth});
-   const foundBody=found.ok?await found.json().catch(()=>({})):{} ;
-   const existing=(foundBody.files||[]).find(x=>h.validFileId(x.id)&&(x.parents||[]).includes(parentId));
-   if(existing)return existing.id;
-   const created=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,parents&supportsAllDrives=true',{method:'POST',headers:{...auth,'Content-Type':'application/json'},body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder',parents:[parentId],description})});
-   const createdBody=await created.json().catch(()=>({}));
-   return created.ok&&h.validFileId(createdBody.id)?createdBody.id:null;
-  }
+  // Deterministic canonical folder (oldest createdTime) with re-check
+  // after create + duplicate consolidation; parallel batch uploads are
+  // serialized per parent+name and cached within this request.
+  const folderCache=new Map();
+  const findOrCreateFolder=(name,parentId,description)=>
+   h.resolveDriveFolder(state.session.access_token,name,parentId,description,{cache:folderCache});
   let targetFolderId=folderId,dateFolderFallback=false;
   try{
    let cursor=await findOrCreateFolder(dateFolder,folderId,'RIVIS batch '+dateFolder+' · Card/ paket kartu terekstraksi + Files/ metadata gabungan');
