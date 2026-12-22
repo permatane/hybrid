@@ -2560,6 +2560,30 @@ test('cloud filename parity: old loader slug-cover normalized to Download kode_n
  assert.equal(base+'-edt.svg','31aq_reading_reward_-edt.svg','metadata/SVG name');
  assert.match(support,/cardBaseFilename:String\(fileName\|\|''\)\.replace\(\/-reference\$\/,' '\)|cardBaseFilename:String\(fileName\|\|''\)\.replace\(\/-reference\$\/,' '\)|cardBaseFilename:String\(fileName\|\|''\)/,'client sends explicit Download base to Cloud');
  assert.match(support,/cardBaseFilename:getCardBaseFilename\(idea\)/,'data.json sends explicit Download base');
+ // Filename inside combined Cloud metadata == filename inside Download
+ // metadata for the same card: both go through buildAdobeStockCsvRow ->
+ // getMetadataAssetFilename -> kode_nama20 + -edt.svg (vector mode).
+ const metaStart=support.indexOf('function getMetadataAssetFilename');
+ const metaEnd=support.indexOf('function checkForDuplicateConcept',metaStart);
+ const metaApi=vm.runInNewContext(
+  support.slice(baseStart,baseEnd)+support.slice(metaStart,metaEnd)+
+  '\n({getCardBaseFilename,getMetadataAssetFilename,buildAdobeStockCsv,buildAdobeStockCsvRow})',
+  {isRasterIdea:()=>false,rasterSnapshot:()=>({format:'jpg'}),isOfflineDemo:()=>false,
+   adobeCsvCell:v=>'"'+String(v??'').replace(/"/g,'""')+'"',
+   normalizeAdobeStockMetadata:(idea,meta)=>({stockTitle:meta.stockTitle,keywords:meta.keywords||['a'],adobeCategoryCode:8,releases:''}),
+   seriesSceneAssetIdea:(idea,scene)=>idea});
+ const metaIdea={...idea,metadata:{stockTitle:'Reading reward badges for classroom motivation',keywords:['reading','reward']}};
+ const cloudCsv=metaApi.buildAdobeStockCsv([metaIdea]);
+ const downloadRow=metaApi.buildAdobeStockCsvRow(metaIdea,metaIdea.metadata,base+'.jpg');
+ const cloudFilename=cloudCsv.split('\r\n')[1].split(',')[0].replace(/^"|"$/g,'');
+ const downloadFilename=downloadRow.split(',')[0].replace(/^"|"$/g,'');
+ assert.equal(cloudFilename,'31aq_reading_reward_-edt.svg');
+ assert.equal(cloudFilename,downloadFilename,'Cloud metadata filename equals Download metadata filename');
+ assert.ok(!cloudFilename.includes('-cover')&&cloudFilename.replace('-edt.svg','').length===20);
+ const cloudSave=support.slice(support.indexOf('async function saveAllFilesToCloud'),support.indexOf('function installSaveDownloadPanel'));
+ assert.match(cloudSave,/const csv=buildAdobeStockCsv\(withMetadata\)/,'Cloud combined metadata uses same CSV builder as Download');
+ const downloadZip=support.slice(support.indexOf('async function buildAllFilesZip'),support.indexOf('async function handleDownloadResultsZip'));
+ assert.match(downloadZip,/buildAdobeStockCsvRow\(idea,idea\.metadata,exported\?\.filename/,'Download metadata uses same row builder');
  assert.doesNotMatch(support,/rasterFilename:i\.cloudAssetRefs\?\.cover\?\.fileName/,'manifest does not trust stale catalog filename after Drive rename');
  assert.match(support,/find\(x=>\/_data\\\.json\$\/i\.test\(String\(x\.fileName\|\|''\)\)\)/,'package dedupe survives stale catalog data filename');
 
