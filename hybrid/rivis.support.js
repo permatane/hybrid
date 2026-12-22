@@ -291,7 +291,7 @@ function sanitizeTitleForFilename(text){if(!text)return'asset';return String(tex
 '').replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').substring(0,45)||'asset';}
 function getCardBaseFilename(idea){if(!idea)return'0000_stock_asset';
 const code=getCardUniqueCode(idea);const rawTitle=idea.metadata?.stockTitle||idea.conceptName||idea.mainSubject||'stock_asset';
-const title=sanitizeTitleForFilename(rawTitle);return`${code}_${title.slice(0,Math.max(1,20-code.length-1)).replace(/_+$/,'')||'a'}`;
+const title=sanitizeTitleForFilename(rawTitle);return`${code}_${title.slice(0,Math.max(1,20-code.length-1))||'a'}`;
 }
 const ADOBE_STOCK_CATEGORIES=Object.freeze({1:'Animals',2:'Buildings and Architecture',3:'Business',4:'Drinks',5:'The Environment',
 6:'States of Mind',7:'Food',8:'Graphic Resources',9:'Hobbies and Leisure',10:'Industry',11:'Landscapes',12:'Lifestyle',13:'People',
@@ -2438,7 +2438,7 @@ async function uploadCloudImage(idea,source,assetType,sceneId,fileName,existingR
  let result;
  try{
   result=await sendCloudCommand('upload',{
-   ideaId:idea.ideaId,assetId,sceneId:sceneId||'',assetType,fileName:name,mimeType,size:blob.size,blob,
+   ideaId:idea.ideaId,assetId,sceneId:sceneId||'',assetType,fileName:name,cardBaseFilename:String(fileName||'').replace(/-reference$/,''),mimeType,size:blob.size,blob,
    dateFolder:localDateFolder(),folderPath,contentHash:/^[a-f0-9]{64}$/.test(fingerprint)?fingerprint:undefined,
    existingDriveFileId:existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint?existingRef.driveFileId:undefined,
    width:Number(dimensions.width||idea.generatedImageWidth)||undefined,
@@ -2512,7 +2512,7 @@ async function uploadCloudPackageFile(idea,file,existingRef){
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
   assetId='as_'+Array.from(new Uint8Array(digest)).slice(0,16).map(x=>x.toString(16).padStart(2,'0')).join('');
  }catch(_){}
- const result=await sendCloudCommand('upload',{ideaId:idea.ideaId,assetId,sceneId:'',assetType:'cardfile',fileName:file.fileName,mimeType:file.mimeType,size:blob.size,blob,dateFolder:localDateFolder(),folderPath:file.folderPath,contentHash:/^[a-f0-9]{64}$/.test(fingerprint)?fingerprint:undefined,existingDriveFileId:existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint?existingRef.driveFileId:undefined,version:1});
+ const result=await sendCloudCommand('upload',{ideaId:idea.ideaId,assetId,sceneId:'',assetType:'cardfile',fileName:file.fileName,cardBaseFilename:getCardBaseFilename(idea),mimeType:file.mimeType,size:blob.size,blob,dateFolder:localDateFolder(),folderPath:file.folderPath,contentHash:/^[a-f0-9]{64}$/.test(fingerprint)?fingerprint:undefined,existingDriveFileId:existingRef?.driveFileId&&existingRef?.fingerprint===fingerprint?existingRef.driveFileId:undefined,version:1});
  const asset=result.asset||result;
  return {...asset,fingerprint,assetType:'cardfile'};
 }
@@ -2539,7 +2539,7 @@ async function saveIdeaToCloud(sourceIdea,referenceSourceOverride=null){
   }
  }
  for(const file of buildCardPackageFiles(idea)){
-  const previous=(old.package||[]).find(x=>x.fileName===file.fileName);
+  const previous=(old.package||[]).find(x=>x.fileName===file.fileName)||(old.package||[]).find(x=>/_data\.json$/i.test(String(x.fileName||'')));
   tasks.push(async()=>{refs.package.push(await uploadCloudPackageFile(idea,file,previous));});
  }
  let taskIndex=0;
@@ -3567,7 +3567,7 @@ async function saveAllFilesToCloud(button){
   // collisions on repeat saves.
   const csvName='metadata_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.csv';
   const manifestName='manifest_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.json';
-  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmmss,dateFolder,cardFolder:dateFolder+'/Card',filesFolder:dateFolder+'/Files',svgFolder:dateFolder+'/Files/svg',createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i),base=getCardBaseFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',cardFolder:dateFolder+'/Card',filename,svgFilename:filename,rasterFilename:i.cloudAssetRefs?.cover?.fileName||base+'.png'};})},null,2);
+  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmmss,dateFolder,cardFolder:dateFolder+'/Card',filesFolder:dateFolder+'/Files',assetFolder:dateFolder+'/Files/asset',createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i),base=getCardBaseFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',cardFolder:dateFolder+'/Card',filename,svgFilename:filename,rasterFilename:base+'.'+((String(i.cloudAssetRefs?.cover?.fileName||'').match(/\.([a-z0-9]+)$/i)||[])[1]?.toLowerCase()||'png')};})},null,2);
   const batchId='export_'+Date.now().toString(36);
   const uploads=[
    {fileName:csvName,mimeType:'text/csv',blob:new Blob([csv],{type:'text/csv'})},

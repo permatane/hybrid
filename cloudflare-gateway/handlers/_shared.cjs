@@ -145,7 +145,8 @@ function loginProof(state,expires){
  return expires+'.'+mac;
 }
 // Date is the main Drive structure: RIVIS CLOUD LIBRARY/YYYY-MM-DD/<files>,
-// with final SVGs reserved under YYYY-MM-DD/svg/. Legacy root assets and the
+// with final assets under YYYY-MM-DD/Files/asset/ (legacy Files/svg/ and
+// YYYY-MM-DD/svg/ stay readable). Legacy root assets and the
 // old Files/ export folder stay readable/deletable; anything outside the
 // library root structure (date/Card, date/Files) is rejected.
 const DATE_FOLDER_RE=/^\d{4}-\d{2}-\d{2}$/;
@@ -174,7 +175,8 @@ async function isInsideLibrary(accessToken,folderId,parents,options={}){
  // Accepted chains (date is the main structure):
  //   YYYY-MM-DD/                      (legacy date-root master)
  //   YYYY-MM-DD/Card/         (extracted card packages, flat)
- //   YYYY-MM-DD/Files/[/svg/]         (combined metadata + future SVG finals)
+ //   YYYY-MM-DD/Files/[/asset/]       (combined metadata + final assets)
+ //   YYYY-MM-DD/Files/svg/            (legacy final-asset folder, read/GC)
  //   YYYY-MM-DD/svg/                  (legacy reserved SVG folder)
  //   Files/                           (legacy export folder)
  //   _system/                         (catalog + per-idea JSON database)
@@ -193,7 +195,7 @@ async function isInsideLibrary(accessToken,folderId,parents,options={}){
     if(m.name==='Card'||m.name==='Files'||m.name==='svg')return true;
     continue;
    }
-   if(parent.name==='Files'&&m.name==='svg'){
+   if(parent.name==='Files'&&(m.name==='asset'||m.name==='svg')){
     for(const gid of parent.parents){
      const grand=await meta(gid);
      if(isFolder(grand)&&isDateFolderName(grand.name)&&grand.parents.includes(folderId))return true;
@@ -207,7 +209,7 @@ async function isInsideLibrary(accessToken,folderId,parents,options={}){
  return false;
 }
 
-// --- Deterministic Drive folder resolution (date/Card/Files/svg) ---
+// --- Deterministic Drive folder resolution (date/Card/Files/asset) ---
 // Parallel card uploads race find-or-create and Drive happily creates two
 // same-named folders. Canonical = oldest createdTime (tie: smallest id).
 // Resolution re-checks after creating and converges on the canonical folder;
@@ -287,8 +289,8 @@ async function trashFolderIfEmpty(accessToken,folder,expectedName,parentId,canon
 }
 // Move owned contents of duplicate folders into the canonical folder.
 // Subfolders that belong to the structure (date -> Card/Files/svg,
-// Files -> svg) are consolidated recursively; unknown folders/files and
-// catalog files stay put, which keeps the duplicate non-empty and untrashed.
+// Files -> asset, legacy svg) are consolidated recursively; unknown
+// folders/files and catalog files stay put, which keeps the duplicate non-empty and untrashed.
 async function consolidateDuplicateFolders(accessToken,canonical,duplicates,expectedName,parentId,fetchImpl,depth=0){
  if(!canonical||depth>3)return;
  const attempts=globalThis.__rivisFolderConsolidation||(globalThis.__rivisFolderConsolidation=new Map());
@@ -304,7 +306,7 @@ async function consolidateDuplicateFolders(accessToken,canonical,duplicates,expe
    for(const child of children){
     if(child.mimeType===FOLDER_MIME){
      const structural=(isDateFolderName(expectedName)&&['Card','Files','svg'].includes(child.name))||
-      (expectedName==='Files'&&child.name==='svg');
+      (expectedName==='Files'&&(child.name==='asset'||child.name==='svg'));
      if(!structural)continue;
      const targets=await listNamedFolders(accessToken,child.name,canonical.id,fetchImpl);
      const target=canonicalFolder(targets);
