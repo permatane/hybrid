@@ -2166,7 +2166,8 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
  assert.match(fn,/buildAdobeStockCsv\(withMetadata\)/);
  assert.match(fn,/metadata_'\+dateFolder\+'_'\+hhmmss\+'_'\+withMetadata\.length\+'cards\.csv/);
  assert.match(fn,/manifest_'\+dateFolder\+'_'\+hhmmss\+'_'\+withMetadata\.length\+'cards\.json/);
- assert.match(fn,/cardFolder:dateFolder\+'\/Card',filesFolder:dateFolder\+'\/Files',svgFolder:dateFolder\+'\/Files\/svg'/);
+ assert.match(fn,/cardFolder:dateFolder\+'\/Card',filesFolder:dateFolder\+'\/Files',assetFolder:dateFolder\+'\/Files\/asset'/);
+ assert.doesNotMatch(fn,/svgFolder|Files\/svg/,'manifest points at Files/asset, not legacy Files/svg');
  assert.match(fn,/rasterFilename:/);
  assert.match(fn,/RIVIS CLOUD LIBRARY\/'\+\(fallback\?'':dateFolder\+'\/Files\/'\)\+csvName/);
  assert.match(fn,/mimeType:'application\/json'/);
@@ -2445,6 +2446,7 @@ test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-M
   cardfolder1:{id:'cardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']},
   filesfolder1:{id:'filesfolder1',name:'Files',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']},
   filessvg1:{id:'filessvg1',name:'svg',mimeType:'application/vnd.google-apps.folder',parents:['filesfolder1']},
+  filesasset1:{id:'filesasset1',name:'asset',mimeType:'application/vnd.google-apps.folder',parents:['filesfolder1']},
   basefolder1:{id:'basefolder1',name:'1xdw_botanical_garde',mimeType:'application/vnd.google-apps.folder',parents:['cardfolder1']},
   randomdate1:{id:'randomdate1',name:'Random',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}
  };
@@ -2453,7 +2455,8 @@ test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-M
  const inside=parents=>h.isInsideLibrary('tok','folder12345',parents,{fetchImpl:fakeFetch});
  assert.equal(await inside(['cardfolder1']),true,'flat Card package');
  assert.equal(await inside(['filesfolder1']),true,'Files combined metadata');
- assert.equal(await inside(['filessvg1']),true,'Files/svg finals');
+ assert.equal(await inside(['filesasset1']),true,'Files/asset finals');
+ assert.equal(await inside(['filessvg1']),true,'legacy Files/svg finals stay readable for Gallery/GC/dedupe');
  assert.equal(await inside(['basefolder1']),false,'no per-card subfolder');
  assert.equal(await inside(['randomdate1']),false,'random folder under date rejected');
 
@@ -2501,7 +2504,22 @@ test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-M
   // Combined metadata lands in Files/.
   const expRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_flat',assetId:'exp_flat',assetType:'export',fileName:'metadata_2026-12-21_112400_4cards.csv',mimeType:'text/csv',size:10,dateFolder:'2026-12-21',folderPath:['Files']})});
   assert.equal(expRes.statusCode,200,expRes.body);
+  assert.deepEqual(JSON.parse(expRes.body).folderPath,['Files'],'metadata/manifest stay in Files/');
   assert.equal(uploads.at(-1).parents[0],'filesfolder1');
+  // Final assets target Files/asset/ (production is not SVG-only); the
+  // asset folder is created on demand under Files/.
+  const assetRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_flat',assetId:'exp_asset',assetType:'export',fileName:'manifest_2026-12-21_112400_4cards.json',mimeType:'application/json',size:10,dateFolder:'2026-12-21',folderPath:['Files','asset']})});
+  assert.equal(assetRes.statusCode,200,assetRes.body);
+  assert.deepEqual(JSON.parse(assetRes.body).folderPath,['Files','asset']);
+  assert.deepEqual(uploads.at(-1).parents,['assetfolder1'],'final asset lands in Files/asset/');
+  assert.ok(created.some(c=>c.name==='asset'&&c.parents[0]==='filesfolder1'),'asset folder created under Files/');
+  // Legacy payload asking for Files/svg/ is normalized to Files/asset/;
+  // no new svg folder is created.
+  const legacySvgRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_flat',assetId:'exp_legacysvg',assetType:'export',fileName:'manifest_2026-12-21_112500_4cards.json',mimeType:'application/json',size:10,dateFolder:'2026-12-21',folderPath:['Files','svg']})});
+  assert.equal(legacySvgRes.statusCode,200,legacySvgRes.body);
+  assert.deepEqual(JSON.parse(legacySvgRes.body).folderPath,['Files','asset'],'legacy Files/svg payload normalized');
+  assert.deepEqual(uploads.at(-1).parents,['assetfolder1'],'legacy payload lands in Files/asset/, not Files/svg/');
+  assert.ok(!created.some(c=>c.name==='svg'),'no new svg folder created');
   // Per-card subfolder path is canonicalized back to flat Card/ server-side.
   const badRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_flat1',assetId:'as_bad',assetType:'generated',fileName:'1xdw_botanical_garde.png',mimeType:'image/png',size:10,dateFolder:'2026-12-21',folderPath:['Card','1xdw_botanical_garde']})});
   assert.equal(badRes.statusCode,200,badRes.body);
@@ -2593,7 +2611,7 @@ test('cloud filename parity: old loader slug-cover normalized to Download kode_n
  const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
  const resp=(body,status=200,hdrs={})=>({ok:status>=200&&status<300,status,headers:{get:n=>hdrs[n.toLowerCase()]||null},text:async()=>JSON.stringify(body),json:async()=>body});
  try{
-  const folders={'2026-12-22|folder12345':'datefolder1','Card|datefolder1':'cardfolder1','Files|datefolder1':'filesfolder1'};
+  const folders={'2026-12-22|folder12345':'datefolder1','Card|datefolder1':'cardfolder1','Files|datefolder1':'filesfolder1','asset|filesfolder1':'assetfolder1'};
   const uploads=[];
   global.fetch=async(url,opts={})=>{
    const uri=String(url);
@@ -2653,6 +2671,19 @@ test('cloud filename parity: old loader slug-cover normalized to Download kode_n
    mimeType:'text/csv',size:10,dateFolder:'2026-12-22'})});
   assert.deepEqual(JSON.parse(exportRes.body).folderPath,['Files']);
   assert.deepEqual(uploads.at(-1).parents,['filesfolder1']);
+
+  // Final-asset target is Files/asset/; a legacy Files/svg/ payload is
+  // normalized there and the kode_nama20/-edt.svg filename is untouched.
+  for(const requested of [['Files','asset'],['Files','svg']]){
+   const assetRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({
+    ideaId:'batch_parity',assetId:'exp_asset_'+requested[1],assetType:'export',
+    fileName:'31aq_reading_reward_-edt.svg',mimeType:'application/json',size:10,
+    dateFolder:'2026-12-22',folderPath:requested})});
+   assert.equal(assetRes.statusCode,200,assetRes.body);
+   assert.deepEqual(JSON.parse(assetRes.body).folderPath,['Files','asset']);
+   assert.equal(JSON.parse(assetRes.body).fileName,'31aq_reading_reward_-edt.svg','filename parity unchanged in Files/asset/');
+   assert.deepEqual(uploads.at(-1).parents,['assetfolder1']);
+  }
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
 

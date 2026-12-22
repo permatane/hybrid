@@ -63,7 +63,7 @@ exports.handler=async(event)=>{
   //   YYYY-MM-DD/Card/         extracted card packages, FLAT (unique code
   //                            master raster + prompt/blueprint/metadata)
   //   YYYY-MM-DD/Files/        combined metadata.csv + manifest
-  //                            (future SVG finals under Files/svg/)
+  //   YYYY-MM-DD/Files/asset/  final assets (not SVG-only going forward)
   // Exact Download filenames, no assetId_ prefix and no -cover suffix; the
   // raster has no -edt, only the SVG/metadata filename uses -edt.svg.
   // Current clients send local save date + folderPath; both are normalized
@@ -75,15 +75,18 @@ exports.handler=async(event)=>{
   // always go to Card/, combined exports to Files/. Old loaders that omit
   // folderPath therefore no longer save masters flat in the date folder.
   const requestedPath=Array.isArray(body.folderPath)?body.folderPath.map(x=>String(x)):[];
+  // Legacy clients asked for Files/svg/; normalize to Files/asset/ so new
+  // finals never land in the old folder. Existing Files/svg/ contents stay
+  // readable via isInsideLibrary (Gallery/GC/dedupe by Drive file ID).
   const rawPath=fileExport
-   ?(requestedPath.length===2&&requestedPath[0]==='Files'&&requestedPath[1]==='svg'?requestedPath:['Files'])
+   ?(requestedPath.length===2&&requestedPath[0]==='Files'&&(requestedPath[1]==='asset'||requestedPath[1]==='svg')?['Files','asset']:['Files'])
    :['Card'];
   const segmentOk=x=>/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)&&x!=='.'&&x!=='..';
   const pathOk=rawPath.length<=3&&rawPath.every(segmentOk)&&
    (rawPath.length===0||rawPath[0]==='Card'||rawPath[0]==='Files')&&
-   (rawPath[0]!=='Files'||rawPath.length===1||(rawPath.length===2&&rawPath[1]==='svg'))&&
+   (rawPath[0]!=='Files'||rawPath.length===1||(rawPath.length===2&&rawPath[1]==='asset'))&&
    (rawPath[0]!=='Card'||rawPath.length===1);
-  if(!pathOk)return h.json(400,{error:'Invalid folderPath (expected Card or Files[/svg])'},headers);
+  if(!pathOk)return h.json(400,{error:'Invalid folderPath (expected Card or Files[/asset])'},headers);
   const folderPath=rawPath;
   const contentHash=/^[a-f0-9]{64}$/.test(String(body.contentHash||''))?String(body.contentHash):'';
   const auth={'Authorization':'Bearer '+state.session.access_token};
@@ -99,7 +102,7 @@ exports.handler=async(event)=>{
    if(!cursor)dateFolderFallback=true;
    else{
     for(const segment of folderPath){
-     const desc=segment==='Card'?'RIVIS Card · ekstraksi semua card '+dateFolder:segment==='Files'?'RIVIS Files · metadata gabungan '+dateFolder+' (SVG final di svg/)':'RIVIS '+folderPath.join('/')+' · '+dateFolder;
+     const desc=segment==='Card'?'RIVIS Card · ekstraksi semua card '+dateFolder:segment==='Files'?'RIVIS Files · metadata gabungan '+dateFolder+' (asset final di asset/)':'RIVIS '+folderPath.join('/')+' · '+dateFolder;
      cursor=await findOrCreateFolder(segment,cursor,desc);
      if(!cursor){dateFolderFallback=true;break;}
     }

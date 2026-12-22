@@ -3567,7 +3567,7 @@ async function saveAllFilesToCloud(button){
   // collisions on repeat saves.
   const csvName='metadata_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.csv';
   const manifestName='manifest_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.json';
-  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmmss,dateFolder,cardFolder:dateFolder+'/Card',filesFolder:dateFolder+'/Files',svgFolder:dateFolder+'/Files/svg',createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i),base=getCardBaseFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',cardFolder:dateFolder+'/Card',filename,svgFilename:filename,rasterFilename:base+'.'+((String(i.cloudAssetRefs?.cover?.fileName||'').match(/\.([a-z0-9]+)$/i)||[])[1]?.toLowerCase()||'png')};})},null,2);
+  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmmss,dateFolder,cardFolder:dateFolder+'/Card',filesFolder:dateFolder+'/Files',assetFolder:dateFolder+'/Files/asset',createdAt:now.toISOString(),metadataCsv:csvName,cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i),base=getCardBaseFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',cardFolder:dateFolder+'/Card',filename,svgFilename:filename,rasterFilename:base+'.'+((String(i.cloudAssetRefs?.cover?.fileName||'').match(/\.([a-z0-9]+)$/i)||[])[1]?.toLowerCase()||'png')};})},null,2);
   const batchId='export_'+Date.now().toString(36);
   const uploads=[
    {fileName:csvName,mimeType:'text/csv',blob:new Blob([csv],{type:'text/csv'})},
