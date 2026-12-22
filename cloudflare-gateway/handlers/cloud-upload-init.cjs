@@ -2,6 +2,41 @@
 const crypto=require('node:crypto');
 const h=require('./_shared.cjs');
 const safeName=s=>String(s||'rivis-asset').replace(/[^a-zA-Z0-9._-]+/g,'_').slice(0,120);
+// Cloud filenames must match Download exactly: kode_nama (20 chars for a
+// full title), raster without -edt, metadata/SVG with -edt.svg. Current
+// clients send cardBaseFilename from the same getCardBaseFilename() used by
+// Download. Older Canvas loaders instead sent a long concept slug such as
+// modern-folk-hedgehog-...-cover.jpg and no folderPath; normalize that
+// payload here so the master still lands in Card/ with the Download base.
+// The card code is the last four alphanumeric ideaId chars, matching
+// getCardUniqueCode() when no explicit shortCode was sent.
+const CARD_BASE_RE=/^[a-z0-9]{4}_[a-z0-9_]{1,15}$/;
+function slugToCardBase(ideaId,rawStem){
+ const cleanId=String(ideaId||'').replace(/[^a-zA-Z0-9]/g,'');
+ const code=(cleanId.length>=4?cleanId.slice(-4):'0000').toLowerCase();
+ let stem=String(rawStem||'').toLowerCase()
+  .replace(/^as_[a-z0-9]+_/,'')
+  .replace(/-(?:cover|reference)$/,'')
+  .replace(/[^a-z0-9]+/g,'_')
+  .replace(/^_+|_+$/g,'');
+ if(CARD_BASE_RE.test(stem))return stem;
+ // A legacy name may already carry the code in front of a long slug.
+ if(stem.startsWith(code+'_'))stem=stem.slice(code.length+1);
+ return code+'_'+(stem.slice(0,15)||'stock_asset'.slice(0,15));
+}
+function normalizeCloudFileName(body,assetType,mime){
+ const fallbackExt=mime==='image/jpeg'?'jpg':(mime.split('/')[1]||'png');
+ const requested=safeName(body.fileName||'');
+ const extMatch=requested.match(/\.([a-z0-9]+)$/i);
+ const ext=(extMatch?extMatch[1]:fallbackExt).toLowerCase();
+ const stem=extMatch?requested.slice(0,-extMatch[0].length):requested;
+ const explicitBase=String(body.cardBaseFilename||'').toLowerCase();
+ const base=CARD_BASE_RE.test(explicitBase)?explicitBase:slugToCardBase(body.ideaId,stem.replace(/_data$/i,''));
+ if(assetType==='generated'&&!body.sceneId)return base+'.'+ext;
+ if(assetType==='reference')return base+'-reference.'+ext;
+ if(assetType==='cardfile'&&/_data\.json$/i.test(requested))return base+'_data.json';
+ return requested||safeName(body.assetId+'.'+fallbackExt);
+}
 exports.handler=async(event)=>{
  if(event.httpMethod!=='POST')return h.json(405,{error:'Method not allowed'});
  const origin=event.headers?.origin||event.headers?.Origin||'';
@@ -23,20 +58,26 @@ exports.handler=async(event)=>{
   if(!rasterMime&&!svgReference&&!fileExport&&!cardFile)return h.json(415,{error:'Only PNG, JPEG, WEBP, or GIF images are accepted; SVG is supported for reference assets only; ZIP, CSV, and JSON are supported for export assets only; TXT, CSV, and JSON are supported for card package files only'},headers);
   const size=Number(body.size);
   if(!Number.isSafeInteger(size)||size<1||size>100*1024*1024)return h.json(413,{error:'Asset size must be between 1 byte and 100 MB'},headers);
-  const fileName=safeName(body.fileName||assetId+'.'+(mime.split('/')[1]||'png'));
+  const fileName=normalizeCloudFileName({...body,assetId},assetType,mime);
   // Date is the main structure, split by purpose:
   //   YYYY-MM-DD/Card/         extracted card packages, FLAT (unique code
   //                            master raster + prompt/blueprint/metadata)
   //   YYYY-MM-DD/Files/        combined metadata.csv + manifest
   //                            (future SVG finals under Files/svg/)
-  // Exact original filenames, no assetId_ prefix, no -cover rename; the
+  // Exact Download filenames, no assetId_ prefix and no -cover suffix; the
   // raster has no -edt, only the SVG/metadata filename uses -edt.svg.
-  // The client sends its local save date + folderPath segments; the
-  // catalog JSON stays app-managed in the library root.
+  // Current clients send local save date + folderPath; both are normalized
+  // above for older loaders. Catalog JSON stays app-managed in _system/.
   const today=new Date().toISOString().slice(0,10);
   const dateFolder=body.dateFolder===undefined||body.dateFolder==='' ? today : String(body.dateFolder);
   if(!h.isDateFolderName(dateFolder))return h.json(400,{error:'Invalid dateFolder (expected YYYY-MM-DD)'},headers);
-  const rawPath=Array.isArray(body.folderPath)?body.folderPath.map(x=>String(x)):(fileExport?['Files']:[]);
+  // Canonical structure is enforced server-side as well: card masters/data
+  // always go to Card/, combined exports to Files/. Old loaders that omit
+  // folderPath therefore no longer save masters flat in the date folder.
+  const requestedPath=Array.isArray(body.folderPath)?body.folderPath.map(x=>String(x)):[];
+  const rawPath=fileExport
+   ?(requestedPath.length===2&&requestedPath[0]==='Files'&&requestedPath[1]==='svg'?requestedPath:['Files'])
+   :['Card'];
   const segmentOk=x=>/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)&&x!=='.'&&x!=='..';
   const pathOk=rawPath.length<=3&&rawPath.every(segmentOk)&&
    (rawPath.length===0||rawPath[0]==='Card'||rawPath[0]==='Files')&&

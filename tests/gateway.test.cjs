@@ -594,14 +594,16 @@ test('Re-running a failed indexed upload finds existing Google Drive file and pr
   calls++;assert.match(String(url),/drive\/v3\/files\?q=/);
   assert.equal(options.method,undefined);
   const q=decodeURIComponent(String(url));
-  if(q.includes('mimeType = \'application/vnd.google-apps.folder\''))
+  if(q.includes("name = '2026-12-21'"))
    return{ok:true,status:200,json:async()=>({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]})};
-  return{ok:true,status:200,json:async()=>({files:[{id:'file12345',name:'my.png',mimeType:'image/png',size:'4096',parents:['datefolder1'],description:'RIVIS Cloud Asset · Idea idea_12345678 · generated'}]})};
+  if(q.includes("name = 'Card'"))
+   return{ok:true,status:200,json:async()=>({files:[{id:'cardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}]})};
+  return{ok:true,status:200,json:async()=>({files:[{id:'file12345',name:'5678_my.png',mimeType:'image/png',size:'4096',parents:['cardfolder1'],description:'RIVIS Cloud Asset · Idea idea_12345678 · generated'}]})};
  };
  try{
   const res=await cloudUploadInit({httpMethod:'POST',headers:{cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'},body:JSON.stringify({ideaId:'idea_12345678',assetId:'as_stable123',assetType:'generated',fileName:'my.png',mimeType:'image/png',size:4096,dateFolder:'2026-12-21'})});
   assert.equal(res.statusCode,200,res.body);const body=JSON.parse(res.body);
-  assert.equal(body.existingFileId,'file12345');assert.equal(body.recovered,true);assert.equal(calls,2);
+  assert.equal(body.existingFileId,'file12345');assert.equal(body.recovered,true);assert.equal(body.fileName,'5678_my.png');assert.deepEqual(body.folderPath,['Card']);assert.equal(calls,3);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
 
@@ -2075,7 +2077,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.192');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.193');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2332,13 +2334,13 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
  try{
   // 1) New card master: date folder is created, filename is the exact
   // metadata stem (no assetId_ prefix, no -cover).
-  let createdFolder=null,uploadMeta=null;
+  let createdFolders=[],uploadMeta=null;
   global.fetch=async(url,opts={})=>{
    const uri=String(url);
    if(uri.includes('/drive/v3/files?q='))return resp({files:[]});
    if(uri.includes('/drive/v3/files?fields=id,name')&&opts.method==='POST'){
-    createdFolder=JSON.parse(opts.body);
-    return resp({id:'datefolder1',name:createdFolder.name,mimeType:'application/vnd.google-apps.folder',parents:['folder12345']});
+    const createdFolder=JSON.parse(opts.body);createdFolders.push(createdFolder);
+    return resp({id:createdFolder.name==='Card'?'cardfolder1':'datefolder1',name:createdFolder.name,mimeType:'application/vnd.google-apps.folder',parents:createdFolder.parents});
    }
    if(uri.includes('/upload/drive/v3/files?uploadType=resumable')&&opts.method==='POST'){
     uploadMeta=JSON.parse(opts.body);
@@ -2348,10 +2350,11 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
   };
   const initRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_date1',assetId:'as_date1',assetType:'generated',fileName:'1xdw_botanical_garde.png',mimeType:'image/png',size:1234,dateFolder:'2026-12-21'})});
   assert.equal(initRes.statusCode,200,initRes.body);
-  assert.equal(createdFolder.name,'2026-12-21');
-  assert.deepEqual(createdFolder.parents,['folder12345']);
+  assert.deepEqual(createdFolders.map(f=>f.name),['2026-12-21','Card']);
+  assert.deepEqual(createdFolders[0].parents,['folder12345']);
+  assert.deepEqual(createdFolders[1].parents,['datefolder1']);
   assert.equal(uploadMeta.name,'1xdw_botanical_garde.png','original base name, no -edt/prefix/cover');
-  assert.deepEqual(uploadMeta.parents,['datefolder1']);
+  assert.deepEqual(uploadMeta.parents,['cardfolder1']);
   const init=JSON.parse(initRes.body);
   assert.equal(init.dateFolder,'2026-12-21');assert.equal(init.dateFolderFallback,false);
 
@@ -2361,6 +2364,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
    if(uri.includes('/drive/v3/files?q=')){
     const q=decodeURIComponent(uri);
     if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+    if(q.includes("name = 'Card'"))return resp({files:[{id:'cardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}]});
     return resp({files:[]});
    }
    if(uri.includes('/drive/v3/files?fields=id,name')&&opts.method==='POST')throw Error('must reuse date folder');
@@ -2378,6 +2382,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
    if(uri.includes('/drive/v3/files?q=')){
     const q=decodeURIComponent(uri);
     if(q.includes("name = '2026-12-21'"))return resp({files:[{id:'datefolder1',name:'2026-12-21',mimeType:'application/vnd.google-apps.folder',parents:['folder12345']}]});
+    if(q.includes("name = 'Card'"))return resp({files:[{id:'cardfolder1',name:'Card',mimeType:'application/vnd.google-apps.folder',parents:['datefolder1']}]});
     return resp({files:[]});
    }
    if(uri.includes('/drive/v3/files/legacyfile1')&&opts.method==='PATCH'){
@@ -2393,7 +2398,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
   const renamed=JSON.parse(renameRes.body);
   assert.equal(renamed.recovered,true);assert.equal(renamed.renamed,true);
   assert.equal(patchBody.name,'1xdw_botanical_garde.png');
-  assert.ok(decodeURIComponent(patchUrl).includes('addParents=datefolder1'));
+  assert.ok(decodeURIComponent(patchUrl).includes('addParents=cardfolder1'));
   assert.ok(decodeURIComponent(patchUrl).includes('removeParents=folder12345'));
 
   // 4) Complete/download/thumbnail accept date-folder and legacy-root
@@ -2497,9 +2502,11 @@ test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-M
   const expRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'batch_flat',assetId:'exp_flat',assetType:'export',fileName:'metadata_2026-12-21_112400_4cards.csv',mimeType:'text/csv',size:10,dateFolder:'2026-12-21',folderPath:['Files']})});
   assert.equal(expRes.statusCode,200,expRes.body);
   assert.equal(uploads.at(-1).parents[0],'filesfolder1');
-  // Per-card subfolder path is rejected.
-  const badRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_flat1',assetId:'as_bad',assetType:'generated',fileName:'x.png',mimeType:'image/png',size:10,dateFolder:'2026-12-21',folderPath:['Card','1xdw_botanical_garde']})});
-  assert.equal(badRes.statusCode,400,badRes.body);
+  // Per-card subfolder path is canonicalized back to flat Card/ server-side.
+  const badRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({ideaId:'idea_flat1',assetId:'as_bad',assetType:'generated',fileName:'1xdw_botanical_garde.png',mimeType:'image/png',size:10,dateFolder:'2026-12-21',folderPath:['Card','1xdw_botanical_garde']})});
+  assert.equal(badRes.statusCode,200,badRes.body);
+  assert.deepEqual(JSON.parse(badRes.body).folderPath,['Card']);
+  assert.deepEqual(uploads.at(-1).parents,['cardfolder1']);
   // Changed card package content updates the owned file in place.
   global.fetch=async(url,opts={})=>{
    const uri=String(url);
@@ -2536,6 +2543,92 @@ test('Cloud All Files structure: YYYY-MM-DD/Card flat extracted package + YYYY-M
   assert.match(support,/folderPath:\['Files'\]/);
   assert.match(support,/dateFolder\+'\/Files\/'\)\+csvName/);
   assert.doesNotMatch(support,/WORKBENCH/);
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('cloud filename parity: old loader slug-cover normalized to Download kode_nama20 in Card',async()=>{
+ // Download, Cloud master/data and metadata all derive from one base.
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const baseStart=support.indexOf('function getCardUniqueCode');
+ const baseEnd=support.indexOf('const ADOBE_STOCK_CATEGORIES',baseStart);
+ const api=vm.runInNewContext(support.slice(baseStart,baseEnd)+'\n({getCardBaseFilename})',{});
+ const idea={ideaId:'idea_31aq',shortCode:'31aq',metadata:{stockTitle:'Reading reward badges for classroom motivation'}};
+ const base=api.getCardBaseFilename(idea);
+ assert.equal(base,'31aq_reading_reward_');
+ assert.equal(base.length,20,'full-title base is exactly kode_nama 20 chars');
+ assert.equal(base+'.jpg','31aq_reading_reward_.jpg','Download/Cloud raster name');
+ assert.equal(base+'-edt.svg','31aq_reading_reward_-edt.svg','metadata/SVG name');
+ assert.match(support,/cardBaseFilename:String\(fileName\|\|''\)\.replace\(\/-reference\$\/,' '\)|cardBaseFilename:String\(fileName\|\|''\)\.replace\(\/-reference\$\/,' '\)|cardBaseFilename:String\(fileName\|\|''\)/,'client sends explicit Download base to Cloud');
+ assert.match(support,/cardBaseFilename:getCardBaseFilename\(idea\)/,'data.json sends explicit Download base');
+ assert.doesNotMatch(support,/rasterFilename:i\.cloudAssetRefs\?\.cover\?\.fileName/,'manifest does not trust stale catalog filename after Drive rename');
+ assert.match(support,/find\(x=>\/_data\\\.json\$\/i\.test\(String\(x\.fileName\|\|''\)\)\)/,'package dedupe survives stale catalog data filename');
+
+ setEnv();
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch;
+ const headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+ const resp=(body,status=200,hdrs={})=>({ok:status>=200&&status<300,status,headers:{get:n=>hdrs[n.toLowerCase()]||null},text:async()=>JSON.stringify(body),json:async()=>body});
+ try{
+  const folders={'2026-12-22|folder12345':'datefolder1','Card|datefolder1':'cardfolder1','Files|datefolder1':'filesfolder1'};
+  const uploads=[];
+  global.fetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri);
+    const name=(q.match(/name = '([^']+)'/)||[])[1];
+    const parent=(q.match(/'([^']+)' in parents/)||[])[1];
+    const id=folders[name+'|'+parent];
+    if(id)return resp({files:[{id,name,mimeType:'application/vnd.google-apps.folder',parents:[parent]}]});
+    return resp({files:[]});
+   }
+   if(uri.includes('/upload/drive/v3/files?uploadType=resumable')&&opts.method==='POST'){
+    uploads.push(JSON.parse(opts.body));
+    return resp({},200,{location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=parity1'});
+   }
+   throw Error('Unexpected Drive call '+uri);
+  };
+  // Exact old-loader shape: long concept slug + -cover, no folderPath,
+  // no cardBaseFilename. Gateway must still produce the Download name.
+  const oldRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({
+   ideaId:'idea_7b6q',assetId:'as_old1',assetType:'generated',
+   fileName:'modern-folk-hedgehog-corner-botanical-l-frame-cover.jpg',
+   mimeType:'image/jpeg',size:1234,dateFolder:'2026-12-22'})});
+  assert.equal(oldRes.statusCode,200,oldRes.body);
+  assert.equal(JSON.parse(oldRes.body).fileName,'7b6q_modern_folk_hed.jpg');
+  assert.deepEqual(JSON.parse(oldRes.body).folderPath,['Card']);
+  assert.equal(uploads.at(-1).name,'7b6q_modern_folk_hed.jpg');
+  assert.deepEqual(uploads.at(-1).parents,['cardfolder1'],'old loader master no longer flat in date folder');
+  assert.ok(!uploads.at(-1).name.includes('-cover'));
+  assert.equal(uploads.at(-1).name.replace(/\.jpg$/,'').length,20);
+
+  // Boundary title: trailing underscore is part of the 20-char base.
+  const boundaryRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({
+   ideaId:'idea_31aq',assetId:'as_old2',assetType:'generated',
+   fileName:'reading-reward-badges-for-classroom-motivation-cover.jpg',
+   mimeType:'image/jpeg',size:1234,dateFolder:'2026-12-22'})});
+  assert.equal(JSON.parse(boundaryRes.body).fileName,'31aq_reading_reward_.jpg');
+
+  // Explicit current-client base wins even if a stale slug is supplied.
+  const explicitRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({
+   ideaId:'idea_zzzz',assetId:'as_new1',assetType:'generated',
+   fileName:'stale-long-slug-cover.jpg',cardBaseFilename:'6x0n_editable_classr',
+   mimeType:'image/jpeg',size:1234,dateFolder:'2026-12-22',folderPath:[]})});
+  assert.equal(JSON.parse(explicitRes.body).fileName,'6x0n_editable_classr.jpg');
+  assert.deepEqual(JSON.parse(explicitRes.body).folderPath,['Card']);
+
+  // Legacy data.json name follows the same base; export defaults to Files.
+  const dataRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({
+   ideaId:'idea_7b6q',assetId:'as_old3',assetType:'cardfile',
+   fileName:'modern-folk-hedgehog-corner-botanical-l-frame_data.json',
+   mimeType:'application/json',size:42,dateFolder:'2026-12-22'})});
+  assert.equal(JSON.parse(dataRes.body).fileName,'7b6q_modern_folk_hed_data.json');
+  assert.deepEqual(uploads.at(-1).parents,['cardfolder1']);
+  const exportRes=await cloudUploadInit({httpMethod:'POST',headers,body:JSON.stringify({
+   ideaId:'batch_parity',assetId:'exp_parity',assetType:'export',
+   fileName:'metadata_2026-12-22_120000_10cards.csv',
+   mimeType:'text/csv',size:10,dateFolder:'2026-12-22'})});
+  assert.deepEqual(JSON.parse(exportRes.body).folderPath,['Files']);
+  assert.deepEqual(uploads.at(-1).parents,['filesfolder1']);
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
 
