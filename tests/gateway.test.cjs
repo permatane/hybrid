@@ -2077,7 +2077,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.197');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.198');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -3197,4 +3197,22 @@ test('duplicate folder prevention: D1 lease, registry reuse, catalog duplicate c
   assert.match(initSrc,/registryPath/,'canonical folder IDs registered per structural path');
   assert.match(initSrc,/duplicateFolderWarnings/,'remaining duplicates surfaced after save');
  }finally{sqlite.close();}
+});
+
+
+test('forbidden fields stripped recursively from manifest and _data.json outputs',()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const start=support.indexOf('function getCardUniqueCode');
+ const end=support.indexOf('function checkForDuplicateConcept',start);
+ const api=vm.runInNewContext(support.slice(start,end)+'\n({stripForbiddenOutputFields})',{
+  state:{selectedCategory:null,selectedSubcategory:''},scanIpRisk:()=>[],isRasterIdea:()=>false,rasterSnapshot:()=>({format:'jpg'}),isOfflineDemo:()=>false,seriesSceneAssetIdea:(idea,scene)=>idea
+ });
+ const dirty={createdAt:'2026-12-22T00:00:00.000Z',updatedAt:'x',recraftPlan:'Free',recraftCreditsBefore:47,recraftCreditsAfter:42,recraftCreditsUsed:5,commercialRights:'x',assetFilename:'7b6q_modern_folk_hed.svg',metadataFilename:'7b6q_modern_folk_hed-edt.svg',assetEditStatus:'unedited',metadata:{stockTitle:'Folk hedgehog frame',updatedAt:'x',commercialRights:'x'},cards:[{code:'7B6Q',updatedAt:'x',nested:{recraftPlan:'Free',keep:1}}]};
+ const clean=JSON.parse(JSON.stringify(api.stripForbiddenOutputFields(dirty)));
+ assert.deepEqual(clean,{createdAt:'2026-12-22T00:00:00.000Z',assetFilename:'7b6q_modern_folk_hed.svg',metadataFilename:'7b6q_modern_folk_hed-edt.svg',assetEditStatus:'unedited',metadata:{stockTitle:'Folk hedgehog frame'},cards:[{code:'7B6Q',nested:{keep:1}}]});
+ for(const field of ['recraftPlan','recraftCreditsBefore','recraftCreditsAfter','recraftCreditsUsed','commercialRights','updatedAt'])
+  assert.equal(JSON.stringify(clean).includes(field),false,field+' removed at every level');
+ assert.match(support,/JSON\.stringify\(stripForbiddenOutputFields\(jsonClean\),null,2\)/,'download _data.json stripped');
+ assert.match(support,/return stripForbiddenOutputFields\(jsonClean\);/,'cloud _data.json stripped');
+ assert.match(support,/const manifest=JSON\.stringify\(stripForbiddenOutputFields\(\{batch:/,'cloud manifest stripped');
 });
