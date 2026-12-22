@@ -232,6 +232,12 @@ function canonicalFolder(folders){
 const SYSTEM_FOLDER_NAME='_system';
 const SYSTEM_JSON_NAME=/^(RIVIS_CLOUD_CATALOG\.json|RIVIS_IDEA_.+\.json|RIVIS_CATALOG.*\.json|catalog_rivis_.*\.json|rivis-catalog\.json|idea_.+\.json)$/i;
 function isSystemJsonName(name){return SYSTEM_JSON_NAME.test(String(name||''));}
+// Final SVG edit marker: Kat uploads <kode_nama20>.svg before Bub edits;
+// Bub renames the edited file to <kode_nama20>-edt.svg, matching metadata.
+// Both exact forms are RIVIS final assets. An arbitrary user SVG without
+// the 20-character kode_nama base is not claimed by name alone.
+const FINAL_ASSET_SVG_RE=/^[a-z0-9]{4}_[a-z0-9_]{15}(?:-edt)?\.svg$/i;
+function isFinalAssetSvgName(name){return FINAL_ASSET_SVG_RE.test(String(name||''));}
 function isOwnedDriveFile(file){
  if(!file||file.mimeType===FOLDER_MIME)return false;
  const name=String(file.name||'');
@@ -239,7 +245,7 @@ function isOwnedDriveFile(file){
  const desc=String(file.description||'');
  return desc.includes('RIVIS Cloud Asset ·')||desc.includes('RIVIS Card Package ·')||
   desc.includes('RIVIS All Files export ·')||/^metadata_\d{4}-\d{2}-\d{2}_\d{6}_\d+cards\.csv$/.test(name)||
-  /^manifest_\d{4}-\d{2}-\d{2}_\d{6}_\d+cards\.json$/.test(name)||/-edt\.svg$/i.test(name)||
+  /^manifest_\d{4}-\d{2}-\d{2}_\d{6}_\d+cards\.json$/.test(name)||isFinalAssetSvgName(name)||/-edt\.svg$/i.test(name)||
   /^as_[a-z0-9]+_/i.test(name);
 }
 async function driveList(accessToken,query,fetchImpl){
@@ -308,13 +314,18 @@ async function consolidateDuplicateFolders(accessToken,canonical,duplicates,expe
      const structural=(isDateFolderName(expectedName)&&['Card','Files','svg'].includes(child.name))||
       (expectedName==='Files'&&(child.name==='asset'||child.name==='svg'));
      if(!structural)continue;
-     const targets=await listNamedFolders(accessToken,child.name,canonical.id,fetchImpl);
+     // Legacy Files/svg consolidates into the current Files/asset folder,
+     // preserving both unedited <base>.svg and edited <base>-edt.svg names.
+     const targetName=expectedName==='Files'&&child.name==='svg'?'asset':child.name;
+     const targets=await listNamedFolders(accessToken,targetName,canonical.id,fetchImpl);
      const target=canonicalFolder(targets);
-     if(!target){
+     if(!target&&targetName===child.name){
       // No same-name folder in canonical yet: move the whole subfolder.
       await moveDriveFile(accessToken,child,dup.id,canonical.id,fetchImpl);
      }else{
-      await consolidateDuplicateFolders(accessToken,target,[child,...targets.filter(x=>x.id!==target.id)],child.name,canonical.id,fetchImpl,depth+1);
+      const canonicalTarget=target||{id:await resolveDriveFolder(accessToken,targetName,canonical.id,'RIVIS Files/asset · final assets',{fetchImpl})};
+      if(canonicalTarget.id)
+       await consolidateDuplicateFolders(accessToken,canonicalTarget,[child,...targets.filter(x=>x.id!==canonicalTarget.id)],targetName,canonical.id,fetchImpl,depth+1);
      }
     }else if(isOwnedDriveFile(child)||(expectedName===SYSTEM_FOLDER_NAME&&child.mimeType==='application/json'&&isSystemJsonName(child.name))){
      // Duplicate _system folders: catalog/idea JSON moves (never deleted)
@@ -365,4 +376,4 @@ async function resolveDriveFolder(accessToken,name,parentId,description,options=
  return id;
 }
 
-module.exports={canonicalFolder,isOwnedDriveFile,consolidateDuplicateFolders,resolveDriveFolder,isDateFolderName,isInsideLibrary,SYSTEM_FOLDER_NAME,isSystemJsonName,driveList,listNamedFolders,listFolderChildren,moveDriveFile,registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
+module.exports={canonicalFolder,isOwnedDriveFile,isFinalAssetSvgName,consolidateDuplicateFolders,resolveDriveFolder,isDateFolderName,isInsideLibrary,SYSTEM_FOLDER_NAME,isSystemJsonName,driveList,listNamedFolders,listFolderChildren,moveDriveFile,registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};

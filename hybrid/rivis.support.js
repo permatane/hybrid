@@ -345,6 +345,18 @@ function getMetadataAssetFilename(idea,exportedFilename=''){
   const ext=exportedExt==='png'||(!exportedExt&&configuredExt==='png')?'png':'jpeg';
   return`${base}-edt.${ext}`;
 }
+function getAssetFilename(idea,exportedFilename=''){
+  // Kat uploads the converted asset before Bub edits it, so the actual
+  // asset has no -edt marker. Bub adds -edt after editing; only then does
+  // it match the filename already written in the metadata CSV.
+  return getMetadataAssetFilename(idea,exportedFilename).replace(/-edt(\.[^.]+)$/,'$1');
+}
+function assetEditMarker(idea,exportedFilename=''){
+  const metadataFilename=getMetadataAssetFilename(idea,exportedFilename);
+  const edited=idea?.assetEditStatus==='edited'||idea?.editedByBub===true;
+  return{assetFilename:edited?metadataFilename:getAssetFilename(idea,exportedFilename),
+    metadataFilename,assetEditStatus:edited?'edited':'unedited'};
+}
 function buildAdobeStockCsvRow(idea,metaInput=idea?.metadata||{},filenameOverride=''){
   if(isOfflineDemo(idea))throw new Error('Metadata simulasi tidak dapat diekspor.');
   const meta=normalizeAdobeStockMetadata(idea,metaInput);
@@ -2461,7 +2473,8 @@ function updateCloudGalleryCache(idea){
 // bible and scene prompts/metadata live inside it).
 function buildCardDataDocument(idea){
  const base=getCardBaseFilename(idea);
- const jsonClean={...idea,cardCode:getCardUniqueCode(idea).toUpperCase(),exportedFilename:getMetadataAssetFilename(idea),packageVersion:2};
+ const editMarker=assetEditMarker(idea);
+ const jsonClean={...idea,cardCode:getCardUniqueCode(idea).toUpperCase(),exportedFilename:editMarker.metadataFilename,...editMarker,packageVersion:2};
  delete jsonClean.generatedImageUrl;delete jsonClean.generatedImagePreviewUrl;delete jsonClean.visualPreflightPending;delete jsonClean.cloudAssetRefs;delete jsonClean.cloudAssets;delete jsonClean.referenceImageBlob;delete jsonClean.referenceImageFile;
  if(Array.isArray(jsonClean.seriesScenes))jsonClean.seriesScenes=jsonClean.seriesScenes.map(scene=>{const copy={...scene};delete copy.generatedImageUrl;delete copy.generatedImagePreviewUrl;return copy;});
  if(jsonClean.metadata)jsonClean.metadata=normalizeAdobeStockMetadata(idea,jsonClean.metadata);
@@ -2471,7 +2484,7 @@ function buildCardDataDocument(idea){
  jsonClean.tags=jsonClean.metadata?.keywords||idea.metadata?.keywords||[];
  jsonClean.settings={productionType:idea.productionType||'single',categoryName:idea.categoryName||'',subcategory:idea.subcategory||'',suggestedAssetType:idea.suggestedAssetType||'',creativeDirection:idea.creativeDirection||'',suggestedComposition:idea.suggestedComposition||'',suggestedColorPalette:idea.suggestedColorPalette||'',colorPaletteHex:idea.colorPaletteHex||[],targetBuyer:idea.targetBuyer||'',commercialUseCase:idea.commercialUseCase||'',outputMode:idea.outputMode||'',aspectRatio:idea.aspectRatio||idea.ideaStudioSizeId||'',imageResolution:idea.imageResolution||''};
  if(idea.productionType==='series'&&Array.isArray(idea.seriesScenes)){
-  jsonClean.seriesBibleDocument={seriesTitle:idea.conceptName,seriesBible:idea.seriesBible||{},seriesLength:idea.seriesScenes.length,continuityLock:idea.seriesContinuityLock!==false,anchorReference:idea.seriesAnchorReference!==false,scenes:idea.seriesScenes.map((scene,i)=>({sceneNumber:i+1,sceneTitle:scene.sceneTitle,narrativeBeat:scene.narrativeBeat,mainAction:scene.mainAction,interaction:scene.interaction,camera:scene.camera,environment:scene.environment,finalGenerationPrompt:scene.finalGenerationPrompt,metadata:scene.metadata?normalizeAdobeStockMetadata(seriesSceneAssetIdea(idea,scene,i),scene.metadata):null}))};
+  jsonClean.seriesBibleDocument={seriesTitle:idea.conceptName,seriesBible:idea.seriesBible||{},seriesLength:idea.seriesScenes.length,continuityLock:idea.seriesContinuityLock!==false,anchorReference:idea.seriesAnchorReference!==false,scenes:idea.seriesScenes.map((scene,i)=>{const sceneIdea=seriesSceneAssetIdea(idea,scene,i);return{sceneNumber:i+1,sceneTitle:scene.sceneTitle,narrativeBeat:scene.narrativeBeat,mainAction:scene.mainAction,interaction:scene.interaction,camera:scene.camera,environment:scene.environment,finalGenerationPrompt:scene.finalGenerationPrompt,...assetEditMarker({...sceneIdea,assetEditStatus:scene.assetEditStatus,editedByBub:scene.editedByBub}),metadata:scene.metadata?normalizeAdobeStockMetadata(sceneIdea,scene.metadata):null};})};
  }
  return jsonClean;
 }
@@ -3562,7 +3575,7 @@ async function saveAllFilesToCloud(button){
   // collisions on repeat saves.
   const csvName='metadata_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.csv';
   const manifestName='manifest_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.json';
-  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmmss,dateFolder,cardFolder:dateFolder+'/Card',filesFolder:dateFolder+'/Files',assetFolder:dateFolder+'/Files/asset',createdAt:now.toISOString(),metadataCsv:csvName,metadataSimilarityWarnings:metadataSimilarityWarnings(withMetadata),cards:withMetadata.map(i=>{const filename=getMetadataAssetFilename(i),base=getCardBaseFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',cardFolder:dateFolder+'/Card',filename,svgFilename:filename,rasterFilename:base+'.'+((String(i.cloudAssetRefs?.cover?.fileName||'').match(/\.([a-z0-9]+)$/i)||[])[1]?.toLowerCase()||'png')};})},null,2);
+  const manifest=JSON.stringify({batch:dateFolder+'_'+hhmmss,dateFolder,cardFolder:dateFolder+'/Card',filesFolder:dateFolder+'/Files',assetFolder:dateFolder+'/Files/asset',createdAt:now.toISOString(),metadataCsv:csvName,metadataSimilarityWarnings:metadataSimilarityWarnings(withMetadata),cards:withMetadata.map(i=>{const marker=assetEditMarker(i),base=getCardBaseFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',cardFolder:dateFolder+'/Card',filename:marker.metadataFilename,svgFilename:marker.assetFilename,...marker,rasterFilename:base+'.'+((String(i.cloudAssetRefs?.cover?.fileName||'').match(/\.([a-z0-9]+)$/i)||[])[1]?.toLowerCase()||'png')};})},null,2);
   const batchId='export_'+Date.now().toString(36);
   const uploads=[
    {fileName:csvName,mimeType:'text/csv',blob:new Blob([csv],{type:'text/csv'})},

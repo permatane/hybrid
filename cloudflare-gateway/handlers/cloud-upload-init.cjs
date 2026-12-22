@@ -3,7 +3,8 @@ const crypto=require('node:crypto');
 const h=require('./_shared.cjs');
 const safeName=s=>String(s||'rivis-asset').replace(/[^a-zA-Z0-9._-]+/g,'_').slice(0,120);
 // Cloud filenames must match Download exactly: kode_nama (20 chars for a
-// full title), raster without -edt, metadata/SVG with -edt.svg. Current
+// full title), raster and Kat-uploaded unedited SVG without -edt, metadata
+// filename with -edt.svg (Bub adds -edt to the SVG after editing). Current
 // clients send cardBaseFilename from the same getCardBaseFilename() used by
 // Download. Older Canvas loaders instead sent a long concept slug such as
 // modern-folk-hedgehog-...-cover.jpg and no folderPath; normalize that
@@ -65,7 +66,7 @@ exports.handler=async(event)=>{
   //   YYYY-MM-DD/Files/        combined metadata.csv + manifest
   //   YYYY-MM-DD/Files/asset/  final assets (not SVG-only going forward)
   // Exact Download filenames, no assetId_ prefix and no -cover suffix; the
-  // raster has no -edt, only the SVG/metadata filename uses -edt.svg.
+  // raster and unedited SVG have no -edt, metadata uses -edt.svg.
   // Current clients send local save date + folderPath; both are normalized
   // above for older loaders. Catalog JSON stays app-managed in _system/.
   const today=new Date().toISOString().slice(0,10);
@@ -122,10 +123,16 @@ exports.handler=async(event)=>{
     const metaRes=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(body.existingDriveFileId)+'?fields=id,name,mimeType,size,parents,description,trashed,sha256Checksum&supportsAllDrives=true',{headers:{Authorization:'Bearer '+state.session.access_token}});
     const meta=metaRes.ok?await metaRes.json().catch(()=>({})):{};
     const owned=String(meta.description||'').includes('RIVIS Cloud Asset · Idea '+body.ideaId+' ·')||String(meta.description||'').includes('RIVIS Card Package · Idea '+body.ideaId+' ·')||String(meta.name||'').startsWith(assetId+'_');
+    // Never dedupe across the edit marker: <base>.svg (unedited) and
+    // <base>-edt.svg (edited by Bub) are distinct states, even when the
+    // content hash happens to match.
+    const markerStem=name=>String(name||'').toLowerCase().replace(/-edt\.svg$/i,'.svg');
+    const markerMismatch=h.isFinalAssetSvgName(meta.name)&&h.isFinalAssetSvgName(fileName)&&
+     markerStem(meta.name)===markerStem(fileName)&&String(meta.name).toLowerCase()!==fileName.toLowerCase();
     const descHash=(String(meta.description||'').match(/sha256:([a-f0-9]{64})/)||[])[1]||'';
     const hashOk=!contentHash||!descHash||descHash===contentHash;
     const trashedHashOk=Boolean(contentHash)&&(descHash===contentHash||String(meta.sha256Checksum||'')===contentHash);
-    if(meta.id&&meta.mimeType===mime&&Number(meta.size)===size&&owned&&hashOk&&(!meta.trashed||trashedHashOk)&&await h.isInsideLibrary(state.session.access_token,folderId,meta.parents)){
+    if(meta.id&&meta.mimeType===mime&&Number(meta.size)===size&&owned&&!markerMismatch&&hashOk&&(!meta.trashed||trashedHashOk)&&await h.isInsideLibrary(state.session.access_token,folderId,meta.parents)){
      const oldParents=(meta.parents||[]).filter(x=>x!==targetFolderId);
      const move=oldParents.length&&!dateFolderFallback?'&addParents='+encodeURIComponent(targetFolderId)+'&removeParents='+oldParents.map(encodeURIComponent).join(','):'';
      // Healthy file already exact-named in the target folder: verified

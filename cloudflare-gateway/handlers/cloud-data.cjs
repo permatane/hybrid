@@ -830,11 +830,14 @@ async function deleteIdeaPermanently(ctx,ideaId,requestedBatchId){
 
 
 // Orphan sweep: files whose refs were lost from the card document/catalog
-// index are still provably card-owned when they sit in root/date/Card and
-// carry the exact RIVIS owner description for a deleted idea. Unknown
-// files, catalog JSON and Files/ batch exports (metadata/manifest/SVG)
-// are never touched. Traversal is resumable via catalog state so a large
-// date-folder history cannot blow the Worker subrequest budget.
+// index are still provably card-owned when they sit in root/date/Card or
+// date/Files/asset (legacy date/Files/svg) and carry the exact RIVIS owner
+// description for a deleted idea. Both final SVG edit-marker forms
+// (<kode_nama20>.svg unedited and <kode_nama20>-edt.svg edited) are swept
+// only with that owner proof. Unknown files, catalog JSON and Files/
+// metadata/manifest batch archives are never touched. Traversal is
+// resumable via catalog state so a large date-folder history cannot blow
+// the Worker subrequest budget.
 async function driveListChildren(ctx,parentId){
  const q="'"+parentId+"' in parents and trashed = false",files=[];
  let pageToken='';
@@ -858,8 +861,8 @@ function orphanOwnerIdeaId(file,ideaIds){
 async function sweepOrphanCardFiles(ctx,catalog,ideaIds,shared){
  const key=crypto.createHash('sha256').update([...ideaIds].sort().join(',')).digest('hex');
  let state=catalog.document.gcOrphanSweep;
- if(!state||state.key!==key||!Array.isArray(state.scanned)||!Array.isArray(state.found)||!Array.isArray(state.queue)){
-  state={key,scanned:[],found:[],queue:[{id:ctx.folderId,kind:'root'}]};
+ if(!state||state.key!==key||state.version!==2||!Array.isArray(state.scanned)||!Array.isArray(state.found)||!Array.isArray(state.queue)){
+  state={key,version:2,scanned:[],found:[],queue:[{id:ctx.folderId,kind:'root'}]};
   catalog.document.gcOrphanSweep=state;
  }
  const scanned=new Set(state.scanned),found=new Map(state.found.map(x=>[String(x.driveFileId),x]));
@@ -874,6 +877,8 @@ async function sweepOrphanCardFiles(ctx,catalog,ideaIds,shared){
    if(child.mimeType==='application/vnd.google-apps.folder'){
     if(folder.kind==='root'&&h.isDateFolderName(child.name))state.queue.push({id:child.id,kind:'date'});
     else if(folder.kind==='date'&&child.name==='Card')state.queue.push({id:child.id,kind:'card'});
+    else if(folder.kind==='date'&&child.name==='Files')state.queue.push({id:child.id,kind:'files'});
+    else if(folder.kind==='files'&&(child.name==='asset'||child.name==='svg'))state.queue.push({id:child.id,kind:'asset'});
     continue;
    }
    const owner=orphanOwnerIdeaId(child,ideaIds);
