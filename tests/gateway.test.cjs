@@ -2077,7 +2077,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.195');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.196');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2456,7 +2456,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
   assert.match(support,/function localDateFolder/);
   assert.match(support,/dateFolder:localDateFolder\(\)/);
   assert.match(support,/uploadCloudImage\(idea,idea\.generatedImageUrl,'generated','',base,old\.cover,/,'raster master uses original base name without -edt');
-  assert.match(support,/svgFilename:filename,rasterFilename:/);
+  assert.match(support,/filename:marker\.metadataFilename,svgFilename:marker\.assetFilename,\.\.\.marker,rasterFilename:/);
   assert.doesNotMatch(support,/base\+'-cover'/);
   const dataSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8');
   assert.match(dataSrc,/isInsideLibrary\(ctx\.token,ctx\.folderId,metadata\?\.parents/,'delete/GC parent check accepts date folder');
@@ -3008,4 +3008,114 @@ test('metadata SEO: dynamic one-word-majority composition, buyer/job first, Grap
  assert.match(metaGen,/28 single words \+ 12 phrases/);assert.match(metaGen,/24 \+ 16/);assert.match(metaGen,/25 \+ 15/);assert.match(metaGen,/30 \+ 10/);
  assert.match(support,/metadataSimilarityWarnings:metadataSimilarityWarnings\(withMetadata\)/);
  assert.match(support,/assetFolder:dateFolder\+'\/Files\/asset'/,'Card/Files/asset structure unchanged');
+});
+
+test('asset edit marker: unedited SVG has no -edt, metadata keeps -edt.svg, consolidation/GC/dedupe recognize both',async()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const start=support.indexOf('function getCardUniqueCode');
+ const end=support.indexOf('function checkForDuplicateConcept',start);
+ const api=vm.runInNewContext(support.slice(start,end)+'\n({getAssetFilename,assetEditMarker,getMetadataAssetFilename,buildAdobeStockCsvRow})',{
+  state:{selectedCategory:null,selectedSubcategory:''},scanIpRisk:()=>[],isRasterIdea:idea=>idea?.outputMode==='photo',rasterSnapshot:()=>({format:'jpg'}),isOfflineDemo:()=>false,seriesSceneAssetIdea:(idea,scene)=>idea
+ });
+ const idea={ideaId:'idea_7b6q',conceptName:'Modern folk hedgehog frame',metadata:{stockTitle:'Modern folk hedgehog frame',keywords:['hedgehog'],adobeCategory:'Graphic Resources'}};
+ assert.equal(api.getAssetFilename(idea),'7b6q_modern_folk_hed.svg','Kat-uploaded unedited SVG has no -edt');
+ assert.equal(api.getMetadataAssetFilename(idea),'7b6q_modern_folk_hed-edt.svg','metadata filename keeps -edt.svg');
+ assert.deepEqual({...api.assetEditMarker(idea)},{assetFilename:'7b6q_modern_folk_hed.svg',metadataFilename:'7b6q_modern_folk_hed-edt.svg',assetEditStatus:'unedited'});
+ assert.deepEqual({...api.assetEditMarker({...idea,assetEditStatus:'edited'})},{assetFilename:'7b6q_modern_folk_hed-edt.svg',metadataFilename:'7b6q_modern_folk_hed-edt.svg',assetEditStatus:'edited'});
+ assert.match(api.buildAdobeStockCsvRow(idea),/7b6q_modern_folk_hed-edt\.svg/,'CSV unchanged');
+ // Manifest/data carry the marker; legacy filename/exportedFilename stay metadata names.
+ assert.match(support,/filename:marker\.metadataFilename,svgFilename:marker\.assetFilename,\.\.\.marker,rasterFilename:/);
+ assert.match(support,/exportedFilename:editMarker\.metadataFilename,\.\.\.editMarker,packageVersion:2/);
+ // Download helper contents/naming are untouched by the marker fields.
+ const helper=support.slice(support.indexOf('async function helperCreateCardZipContent'),support.indexOf('function qualityDownloadNotice'));
+ assert.doesNotMatch(helper,/assetEditStatus|assetFilename/,'download ZIP contents unchanged');
+
+ // Owned-file recognition: exact kode_nama20 SVG in both marker states.
+ assert.equal(h.isFinalAssetSvgName('7b6q_modern_folk_hed.svg'),true);
+ assert.equal(h.isFinalAssetSvgName('7b6q_modern_folk_hed-edt.svg'),true);
+ assert.equal(h.isFinalAssetSvgName('random.svg'),false,'arbitrary SVG not claimed by name');
+ assert.equal(h.isOwnedDriveFile({name:'7b6q_modern_folk_hed.svg',mimeType:'image/svg+xml',description:''}),true,'unedited final recognized');
+ assert.equal(h.isOwnedDriveFile({name:'7b6q_modern_folk_hed-edt.svg',mimeType:'image/svg+xml',description:''}),true,'edited final recognized');
+ assert.equal(h.isOwnedDriveFile({name:'random.svg',mimeType:'image/svg+xml',description:''}),false,'unknown SVG retained');
+
+ // Duplicate Files/asset + legacy Files/svg consolidation into canonical asset.
+ const F='application/vnd.google-apps.folder';
+ const files=new Map([
+  ['files_canon1',{id:'files_canon1',name:'Files',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-22T01:00:00Z'}],
+  ['asset_canon1',{id:'asset_canon1',name:'asset',mimeType:F,parents:['files_canon1'],createdTime:'2026-12-22T01:01:00Z'}],
+  ['files_dup001',{id:'files_dup001',name:'Files',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-22T02:00:00Z'}],
+  ['asset_dup001',{id:'asset_dup001',name:'asset',mimeType:F,parents:['files_dup001'],createdTime:'2026-12-22T02:01:00Z'}],
+  ['svg_dup00001',{id:'svg_dup00001',name:'svg',mimeType:F,parents:['files_dup001'],createdTime:'2026-12-22T02:02:00Z'}],
+  ['unedited001',{id:'unedited001',name:'7b6q_modern_folk_hed.svg',mimeType:'image/svg+xml',parents:['asset_dup001'],description:''}],
+  ['edited00001',{id:'edited00001',name:'dna7_feline_dental_h-edt.svg',mimeType:'image/svg+xml',parents:['svg_dup00001'],description:''}],
+  ['legacy00001',{id:'legacy00001',name:'r576_teacher_sensory.svg',mimeType:'image/svg+xml',parents:['svg_dup00001'],description:''}],
+  ['unknown0001',{id:'unknown0001',name:'random.svg',mimeType:'image/svg+xml',parents:['svg_dup00001'],description:''}]
+ ]);
+ const resp=(body,status=200)=>({ok:status<300,status,headers:{get:()=>null},json:async()=>body});
+ const fetchImpl=async(url,opts={})=>{
+  const uri=String(url);
+  if(uri.includes('/drive/v3/files?q=')){
+   const q=decodeURIComponent(uri);
+   const name=(q.match(/name = '([^']+)'/)||[])[1];
+   const parent=(q.match(/'([^']+)' in parents/)||[])[1];
+   return resp({files:[...files.values()].filter(f=>!f.trashed&&(!name||f.name===name)&&(!parent||f.parents.includes(parent))&&(!q.includes('mimeType =')||f.mimeType===F))});
+  }
+  const id=decodeURIComponent((uri.match(/\/drive\/v3\/files\/([^?]+)/)||[])[1]||'');
+  const file=files.get(id);
+  if(opts.method==='PATCH'){
+   if(!file)return resp({},404);
+   const add=(uri.match(/addParents=([^&]+)/)||[])[1],rem=(uri.match(/removeParents=([^&]+)/)||[])[1];
+   if(add&&!file.parents.includes(decodeURIComponent(add)))file.parents.push(decodeURIComponent(add));
+   if(rem)file.parents=file.parents.filter(p=>p!==decodeURIComponent(rem));
+   if(JSON.parse(opts.body||'{}').trashed)file.trashed=true;
+   return resp(file);
+  }
+  return file?resp(file):resp({},404);
+ };
+ await h.consolidateDuplicateFolders('tok_marker',files.get('files_canon1'),[files.get('files_dup001')],'Files','datefolder1',fetchImpl);
+ assert.deepEqual(files.get('unedited001').parents,['asset_canon1'],'unedited SVG consolidated from duplicate asset');
+ assert.deepEqual(files.get('edited00001').parents,['asset_canon1'],'edited SVG consolidated from legacy svg');
+ assert.deepEqual(files.get('legacy00001').parents,['asset_canon1'],'unedited SVG consolidated from legacy svg');
+ assert.deepEqual(files.get('unknown0001').parents,['svg_dup00001'],'unknown SVG never moved');
+ assert.equal(files.get('asset_dup001').trashed,true,'empty duplicate asset trashed');
+ assert.notEqual(files.get('svg_dup00001').trashed,true,'legacy svg with unknown file retained');
+ assert.notEqual(files.get('files_dup001').trashed,true,'duplicate Files with retained legacy svg not trashed');
+
+ // GC orphan sweep reaches Files/asset + legacy Files/svg, but only with
+ // exact owner-description proof; metadata/manifest/unknown stay retained.
+ setEnv();delete process.env.RIVIS_SPREADSHEET_ID;
+ const session=h.seal({access_token:'token_test',refresh_token:'refresh_test',expires_at:Date.now()+3600000});
+ const orig=global.fetch,mock=driveJsonMock();global.fetch=mock.fetch;
+ try{
+  const handler=freshCloudData(),headers={cookie:h.COOKIE_SESSION+'='+encodeURIComponent(session),origin:'https://rivis-cloud.pages.dev'};
+  const post=async body=>{const r=await handler({httpMethod:'POST',headers,body:JSON.stringify(body)});assert.equal(r.statusCode,200,r.body);return JSON.parse(r.body);};
+  mock.files.set('datefolder1',{id:'datefolder1',name:'2026-12-22',mimeType:F,parents:['folder12345']});
+  mock.files.set('cardfolder1',{id:'cardfolder1',name:'Card',mimeType:F,parents:['datefolder1']});
+  mock.files.set('filesfolder1',{id:'filesfolder1',name:'Files',mimeType:F,parents:['datefolder1']});
+  mock.files.set('assetfolder1',{id:'assetfolder1',name:'asset',mimeType:F,parents:['filesfolder1']});
+  mock.files.set('svgfolder01',{id:'svgfolder01',name:'svg',mimeType:F,parents:['filesfolder1']});
+  const owner='RIVIS Cloud Asset · Idea idea_marker · generated';
+  mock.files.set('master_m001',{id:'master_m001',name:'7b6q_modern_folk_hed.jpg',mimeType:'image/jpeg',parents:['cardfolder1'],description:owner});
+  mock.files.set('unedited_gc1',{id:'unedited_gc1',name:'7b6q_modern_folk_hed.svg',mimeType:'image/svg+xml',parents:['assetfolder1'],description:owner});
+  mock.files.set('edited_gc01',{id:'edited_gc01',name:'7b6q_modern_folk_hed-edt.svg',mimeType:'image/svg+xml',parents:['svgfolder01'],description:owner});
+  mock.files.set('unknown_gc2',{id:'unknown_gc2',name:'dna7_feline_dental_h.svg',mimeType:'image/svg+xml',parents:['assetfolder1'],description:''});
+  mock.files.set('meta_m00001',{id:'meta_m00001',name:'metadata_2026-12-22_120000_1cards.csv',mimeType:'text/csv',parents:['filesfolder1'],description:'RIVIS All Files export · 2026-12-22 · metadata.csv + manifest'});
+  mock.files.set('manifest_m01',{id:'manifest_m01',name:'manifest_2026-12-22_120000_1cards.json',mimeType:'application/json',parents:['filesfolder1'],description:'RIVIS All Files export · 2026-12-22 · metadata.csv + manifest'});
+  await post({action:'save',idea:{ideaId:'idea_marker',conceptName:'Marker'},assets:[{assetId:'as_master_m',ideaId:'idea_marker',driveFileId:'master_m001',assetType:'generated'}]});
+  await post({action:'deleteMany',ideaIds:['idea_marker']});
+  let gc,rounds=0;
+  do{gc=await post({action:'gc',force:true});assert.ok(++rounds<10);}while(gc.gcPending>0);
+  assert.equal(mock.files.get('unedited_gc1')?.trashed,true,'owned unedited SVG in Files/asset swept by GC');
+  assert.equal(mock.files.get('edited_gc01')?.trashed,true,'owned edited SVG in legacy Files/svg swept by GC');
+  assert.notEqual(mock.files.get('unknown_gc2')?.trashed,true,'unknown final SVG retained');
+  assert.notEqual(mock.files.get('meta_m00001')?.trashed,true,'metadata archive retained');
+  assert.notEqual(mock.files.get('manifest_m01')?.trashed,true,'manifest archive retained');
+ }finally{global.fetch=orig;process.env={...oldEnv};}
+
+ // Dedupe never crosses the edit marker, and upload naming preserves both.
+ const initSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
+ assert.match(initSrc,/markerMismatch/,'dedupe guard present');
+ assert.match(initSrc,/owned&&!markerMismatch/,'recovery skipped across marker states');
+ const dataSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8');
+ assert.match(dataSrc,/folder\.kind==='files'&&\(child\.name==='asset'\|\|child\.name==='svg'\)/,'GC traverses asset + legacy svg');
 });
