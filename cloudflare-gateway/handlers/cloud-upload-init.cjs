@@ -94,23 +94,36 @@ exports.handler=async(event)=>{
   // Deterministic canonical folder (oldest createdTime) with re-check
   // after create + duplicate consolidation; parallel batch uploads are
   // serialized per parent+name and cached within this request.
-  const folderCache=new Map();
-  const findOrCreateFolder=(name,parentId,description)=>
-   h.resolveDriveFolder(state.session.access_token,name,parentId,description,{cache:folderCache});
-  let targetFolderId=folderId,dateFolderFallback=false;
+  const folderCache=new Map(),duplicateFolderWarnings=[];
+  const findOrCreateFolder=(name,parentId,description,registryPath)=>
+   h.resolveDriveFolder(state.session.access_token,name,parentId,description,{cache:folderCache,registryRootId:folderId,registryPath,
+    onDuplicates:info=>{if(info.remaining)duplicateFolderWarnings.push(info);}});
+  let targetFolderId=folderId,dateFolderFallback=false,canonicalDateFolderId='';
   try{
-   let cursor=await findOrCreateFolder(dateFolder,folderId,'RIVIS batch '+dateFolder+' · Card/ paket kartu terekstraksi + Files/ metadata gabungan');
-   if(!cursor)dateFolderFallback=true;
-   else{
+   // Serialize the whole date/Card/Files/asset resolution cross-isolate.
+   // Without this, parallel upload-init requests can both observe an empty
+   // Drive list (eventual consistency) and create same-named folders.
+   targetFolderId=await h.withDriveFolderLease('folder:'+folderId+':'+dateFolder,async()=>{
+    let cursor=await findOrCreateFolder(dateFolder,folderId,'RIVIS batch '+dateFolder+' · Card/ paket kartu terekstraksi + Files/ metadata gabungan',dateFolder);
+    if(!cursor)return '';
+    canonicalDateFolderId=cursor;
+    let registryPath=dateFolder;
     for(const segment of folderPath){
      const desc=segment==='Card'?'RIVIS Card · ekstraksi semua card '+dateFolder:segment==='Files'?'RIVIS Files · metadata gabungan '+dateFolder+' (asset final di asset/)':'RIVIS '+folderPath.join('/')+' · '+dateFolder;
-     cursor=await findOrCreateFolder(segment,cursor,desc);
-     if(!cursor){dateFolderFallback=true;break;}
+     registryPath+='/'+segment;
+     cursor=await findOrCreateFolder(segment,cursor,desc,registryPath);
+     if(!cursor)return '';
     }
-    if(cursor)targetFolderId=cursor;
-   }
-  }catch(_){dateFolderFallback=true;}
-  const folderInfo={dateFolder,folderPath,dateFolderId:dateFolderFallback?undefined:targetFolderId,dateFolderFallback,exportFolderId:fileExport&&!dateFolderFallback?targetFolderId:undefined,exportFolderFallback:fileExport?dateFolderFallback:undefined};
+    return cursor;
+   });
+   if(!targetFolderId){targetFolderId=folderId;dateFolderFallback=true;}
+  }catch(error){
+   if(String(error?.message||'').includes('DRIVE_FOLDER_QUEUE_WAIT'))
+    return h.json(409,{error:'Folder Drive sedang disiapkan proses lain. Coba simpan lagi.'},headers);
+   dateFolderFallback=true;
+  }
+  const folderInfo={dateFolder,folderPath,dateFolderId:dateFolderFallback?undefined:canonicalDateFolderId,targetFolderId:dateFolderFallback?undefined:targetFolderId,dateFolderFallback,exportFolderId:fileExport&&!dateFolderFallback?targetFolderId:undefined,exportFolderFallback:fileExport?dateFolderFallback:undefined,
+   ...(duplicateFolderWarnings.length?{duplicateFolderWarnings}:{})};
   // Existing asset with identical content (client fingerprint match):
   // verify it in Drive, rename to the exact filename, untrash if GC or
   // cleanup trashed it while the catalog still referenced it, and move

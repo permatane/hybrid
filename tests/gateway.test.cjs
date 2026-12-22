@@ -2077,7 +2077,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.196');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.197');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -3118,4 +3118,83 @@ test('asset edit marker: unedited SVG has no -edt, metadata keeps -edt.svg, cons
  assert.match(initSrc,/owned&&!markerMismatch/,'recovery skipped across marker states');
  const dataSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8');
  assert.match(dataSrc,/folder\.kind==='files'&&\(child\.name==='asset'\|\|child\.name==='svg'\)/,'GC traverses asset + legacy svg');
+});
+
+
+test('duplicate folder prevention: D1 lease, registry reuse, catalog duplicate consolidation',async()=>{
+ const {DatabaseSync}=require('node:sqlite');
+ const sqlite=new DatabaseSync(':memory:');
+ for(const name of ['0004_cloud_mutation_locks.sql','0006_cloud_mutation_queue.sql','0007_folder_registry.sql'])
+  sqlite.exec(fs.readFileSync(path.join(root,'cloudflare-gateway/migrations',name),'utf8'));
+ const db={prepare(sql){const stmt=sqlite.prepare(sql);return{bind:(...args)=>({first:()=>stmt.get(...args),run:()=>({meta:stmt.run(...args)})})};}};
+ try{
+  // Cross-isolate lease: same user/date key serializes, FIFO order kept.
+  const order=[];
+  await Promise.all([
+   h.withDriveFolderLease('folder:folder12345:2026-12-22',async()=>{order.push('a-start');await new Promise(r=>setTimeout(r,30));order.push('a-end');},{db,pollMs:5}),
+   h.withDriveFolderLease('folder:folder12345:2026-12-22',async()=>{order.push('b');},{db,pollMs:5})]);
+  assert.deepEqual(order,['a-start','a-end','b'],'folder lease serializes concurrent upload-init');
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM rivis_cloud_locks').get().n,0,'lease released');
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM rivis_cloud_queue').get().n,0,'queue tickets cleaned');
+
+  const F='application/vnd.google-apps.folder';
+  const resp=(body,status=200)=>({ok:status<300,status,headers:{get:()=>null},json:async()=>body});
+  // Registry reuse when Drive list lags and returns no folders: verify the
+  // registered ID by metadata instead of creating a duplicate.
+  await h.registerFolderId('folder12345','2026-12-22/Card','card_canon1',{db});
+  let creates=0;
+  const lagFetch=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q='))return resp({files:[]});
+   if(opts.method==='POST'){creates++;return resp({id:'card_dup001',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-22T03:00:00Z'});}
+   if(uri.includes('/drive/v3/files/card_canon1'))
+    return resp({id:'card_canon1',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-22T01:00:00Z',trashed:false});
+   return resp({},404);
+  };
+  const reused=await h.resolveDriveFolder('tok_registry','Card','datefolder1','desc',
+   {fetchImpl:lagFetch,db,registryRootId:'folder12345',registryPath:'2026-12-22/Card'});
+  assert.equal(reused,'card_canon1','registered canonical folder reused despite list lag');
+  assert.equal(creates,0,'no duplicate folder created');
+
+  // Catalog-referenced duplicate Card: exact kode_nama20 master/data move by
+  // file ID even without owner description; unknown file stays and blocks trash.
+  const files=new Map([
+   ['card_canon1',{id:'card_canon1',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-22T01:00:00Z',trashed:false}],
+   ['card_dup001',{id:'card_dup001',name:'Card',mimeType:F,parents:['datefolder1'],createdTime:'2026-12-22T02:00:00Z',trashed:false}],
+   ['master_dup1',{id:'master_dup1',name:'31aq_reading_reward_.jpg',mimeType:'image/jpeg',parents:['card_dup001'],description:'',trashed:false}],
+   ['data_dup001',{id:'data_dup001',name:'31aq_reading_reward__data.json',mimeType:'application/json',parents:['card_dup001'],description:'',trashed:false}],
+   ['unknown001',{id:'unknown001',name:'notes.txt',mimeType:'text/plain',parents:['card_dup001'],description:'',trashed:false}]]);
+  const fetchImpl=async(url,opts={})=>{
+   const uri=String(url);
+   if(uri.includes('/drive/v3/files?q=')){
+    const q=decodeURIComponent(uri),name=(q.match(/name = '([^']+)'/)||[])[1],parent=(q.match(/'([^']+)' in parents/)||[])[1];
+    return resp({files:[...files.values()].filter(f=>!f.trashed&&(!name||f.name===name)&&(!parent||f.parents.includes(parent))&&(!q.includes('mimeType =')||f.mimeType===F))});
+   }
+   const id=decodeURIComponent((uri.match(/\/drive\/v3\/files\/([^?]+)/)||[])[1]||''),file=files.get(id);
+   if(opts.method==='PATCH'){
+    if(!file)return resp({},404);
+    const add=(uri.match(/addParents=([^&]+)/)||[])[1],rem=(uri.match(/removeParents=([^&]+)/)||[])[1];
+    if(add&&!file.parents.includes(decodeURIComponent(add)))file.parents.push(decodeURIComponent(add));
+    if(rem)file.parents=file.parents.filter(x=>x!==decodeURIComponent(rem));
+    if(JSON.parse(opts.body||'{}').trashed)file.trashed=true;
+    return resp(file);
+   }
+   return file?resp(file):resp({},404);
+  };
+  const warnings=[];
+  const id=await h.resolveDriveFolder('tok_catalog_dup','Card','datefolder1','desc',
+   {fetchImpl,db,registryRootId:'folder12345',registryPath:'2026-12-22/Card',onDuplicates:x=>warnings.push(x)});
+  assert.equal(id,'card_canon1');
+  assert.deepEqual(files.get('master_dup1').parents,['card_canon1'],'catalog master ID preserved and moved');
+  assert.deepEqual(files.get('data_dup001').parents,['card_canon1'],'catalog data ID preserved and moved');
+  assert.deepEqual(files.get('unknown001').parents,['card_dup001'],'unknown preserved');
+  assert.equal(files.get('card_dup001').trashed,false,'duplicate with unknown not trashed');
+  assert.equal(warnings.at(-1).remaining,1,'post-save duplicate warning reported');
+  assert.equal(await h.registeredFolderId('folder12345','2026-12-22/Card',{db}),'card_canon1','canonical ID registered');
+
+  const initSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-upload-init.cjs'),'utf8');
+  assert.ok(initSrc.includes("withDriveFolderLease('folder:'+folderId+':'+dateFolder"),'upload-init folder resolution serialized per user/date');
+  assert.match(initSrc,/registryPath/,'canonical folder IDs registered per structural path');
+  assert.match(initSrc,/duplicateFolderWarnings/,'remaining duplicates surfaced after save');
+ }finally{sqlite.close();}
 });
