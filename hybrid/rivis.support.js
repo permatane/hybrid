@@ -3653,6 +3653,42 @@ window.RIVIS_SAVE_IDEA_TO_CLOUD=async(idea,referenceSource)=>{
   throw error;
  }
 };
+/* Boot-only auto-update for already-installed Canvas loaders: check once
+   shortly after load, before the user starts working. If the user has
+   already interacted, do not reload mid-work; the manual ↻ button beside
+   the version badge remains the update path once RIVIS is open. */
+let rivisBootInteracted=false;
+window.addEventListener('pointerdown',()=>{rivisBootInteracted=true;},{once:true,capture:true});
+window.addEventListener('keydown',()=>{rivisBootInteracted=true;},{once:true,capture:true});
+async function checkRivisBootUpdate(){
+ const names=['rivis.ai.js','rivis.ai-vector.js','rivis.support.js','rivis.meta-gen.html','rivis.gateway.js'];
+ try{
+  const current=window.RIVIS_BUILD&&window.RIVIS_BUILD.version;
+  if(!current)return;
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
+  let manifest;
+  try{
+   const response=await fetch(GATEWAY_ORIGIN+'/app/release.json?t='+Date.now(),{cache:'no-store',signal:controller.signal});
+   if(!response.ok)throw Error('HTTP '+response.status);
+   manifest=await response.json();
+  }finally{clearTimeout(timer);}
+  const valid=manifest&&typeof manifest.version==='string'&&/^[0-9.]{3,20}$/.test(manifest.version)&&manifest.hashes&&names.every(n=>/^[0-9a-f]{64}$/.test(manifest.hashes[n]||''));
+  if(!valid)throw Error('Manifest tidak valid');
+  let stored=null;try{stored=JSON.parse(localStorage.getItem('rivis.release.v1')||'null');}catch(_){}
+  const isLatest=manifest.version===current&&(!stored||!stored.hashes||names.every(n=>manifest.hashes[n]===stored.hashes[n]));
+  if(isLatest||rivisBootInteracted)return;
+  const fingerprint=manifest.version+':'+manifest.hashes['rivis.support.js'].slice(0,16);
+  if(sessionStorage.getItem('rivis.release.bootUpdate')===fingerprint)return;
+  sessionStorage.setItem('rivis.release.bootUpdate',fingerprint);
+  localStorage.setItem('rivis.release.v1',JSON.stringify({version:manifest.version,hashes:manifest.hashes}));
+  location.reload();
+ }catch(error){
+  console.warn('RIVIS boot update check failed; opening cached release.',error);
+  const refresh=document.querySelector('button[aria-label="Periksa update RIVIS"]');
+  if(refresh)refresh.title='Cek update otomatis gagal: '+String(error&&error.message||error)+'. Klik untuk memeriksa update manual.';
+ }
+}
+setTimeout(()=>{checkRivisBootUpdate();},0);
 window.RIVIS_CLOUD_INIT=()=>{render();updateCloudControls();updateRivisAccessGate();status(gatewayVerified?'CLOUD CONNECTED · Google Drive JSON siap digunakan.':'CLOUD NOT CONNECTED · Klik Connect Google untuk mulai.',gatewayVerified?'success':'warning');if(gatewayVerified)refreshCloudGallery();};
 window.RIVIS_CLOUD_STATUS=()=>({connected:gatewayConnected,verified:gatewayVerified,gatewayUrl:GATEWAY_ORIGIN+'/rivis-cloud/'});
 window.addEventListener('focus',()=>{if(gatewayPopup&&gatewayPopup.closed)invalidateGateway();});

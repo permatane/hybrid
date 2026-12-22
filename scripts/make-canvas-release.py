@@ -54,9 +54,33 @@ async function verifiedFetch(name){
 }
 Object.defineProperty(window,'RIVIS_VERIFIED_RUNTIME_FETCH',{value:verifiedFetch,writable:false,configurable:false});
 Object.defineProperty(window,'RIVIS_GATEWAY_ORIGIN',{value:RELEASE.gateway,writable:false,configurable:false});
+async function bootUpdateCheck(){
+ // Boot-only auto-update: check once before modules load so the latest
+ // release opens directly. Once open, updates stay manual via the ↻ button.
+ msg.textContent='Memeriksa update RIVIS…';
+ const c=new AbortController(),timer=setTimeout(()=>c.abort(),6000);
+ try{
+  const r=await fetch(RELEASE.gateway+'/app/release.json?t='+Date.now(),{cache:'no-store',signal:c.signal});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const manifest=await r.json();if(!validManifest(manifest))throw Error('Manifest tidak valid');
+  if(manifest.version===RELEASE.version&&NAMES.every(n=>manifest.hashes[n]===files[n]))return;
+  const fingerprint=manifest.version+':'+manifest.hashes['rivis.support.js'].slice(0,16);
+  if(sessionStorage.getItem('rivis.release.bootUpdate')===fingerprint)return;
+  sessionStorage.setItem('rivis.release.bootUpdate',fingerprint);
+  localStorage.setItem('rivis.release.v1',JSON.stringify({version:manifest.version,hashes:manifest.hashes}));
+  msg.textContent='Update v'+manifest.version+' ditemukan, memuat versi terbaru…';
+  location.reload();
+  await new Promise(()=>{});
+ }catch(e){
+  // Offline/failed check must not block boot: open the cached/pinned release
+  // and leave the manual ↻ check available once the dashboard is open.
+  msg.textContent='Cek update otomatis gagal, membuka versi v'+RELEASE.version+'…';
+ }finally{clearTimeout(timer);}
+}
 (async()=>{
  try{
   if(!window.crypto?.subtle)throw Error('Web Crypto is required for runtime verification.');
+  await bootUpdateCheck();
   const modules=['rivis.ai.js','rivis.ai-vector.js','rivis.support.js'];
   // Verify ALL modules before executing any. Lazy META GEN uses identical pin/hash checks.
   const sources=await Promise.all(modules.map(verifiedFetch));
