@@ -2077,7 +2077,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.194');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.195');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2127,6 +2127,30 @@ test('update badge: backend-only version bump is detected and deployed runtime h
  const stampedCurrent=crypto.createHash('sha256').update(Buffer.concat([support,Buffer.from('\n/* RIVIS release '+version+' */\n')])).digest('hex');
  assert.notEqual(stampedCurrent,stamped188,'client-visible support hash changes on version bump');
  assert.notEqual(stampedCurrent,crypto.createHash('sha256').update(support).digest('hex'));
+});
+
+test('boot auto-update: checks once on open, manual refresh unchanged once open',()=>{
+ const loader=fs.readFileSync(path.join(root,'scripts/make-canvas-release.py'),'utf8');
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ // Loader checks release before loading modules, cache-busted + no-store.
+ assert.match(loader,/async function bootUpdateCheck\(\)/);
+ assert.ok(loader.indexOf('await bootUpdateCheck()')<loader.indexOf('const sources=await Promise.all(modules.map(verifiedFetch))'),'boot check runs before module load');
+ assert.match(loader,/release\.json\?t='\+Date\.now\(\),\{cache:'no-store',signal:c\.signal\}/);
+ assert.match(loader,/manifest\.version===RELEASE\.version&&NAMES\.every\(n=>manifest\.hashes\[n\]===files\[n\]\)/,'version+hash comparison');
+ // No reload loop: one attempt per fingerprint per session.
+ assert.match(loader,/sessionStorage\.getItem\('rivis\.release\.bootUpdate'\)===fingerprint/);
+ assert.match(loader,/sessionStorage\.setItem\('rivis\.release\.bootUpdate',fingerprint\)/);
+ // Offline/failed check falls back to cached/pinned release, manual button stays.
+ assert.match(loader,/Cek update otomatis gagal, membuka versi v'\+RELEASE\.version/);
+ assert.match(loader,/refresh\.onclick=async\(\)=>\{refresh\.disabled=true/,'manual refresh handler unchanged');
+ assert.match(loader,/Sudah versi terbaru v'\+manifest\.version/);
+ // Already-installed loaders get the same boot check from the remote module,
+ // but never reload after the user has started interacting.
+ assert.match(support,/async function checkRivisBootUpdate\(\)/);
+ assert.match(support,/sessionStorage\.getItem\('rivis\.release\.bootUpdate'\)===fingerprint/,'no reload loop');
+ assert.match(support,/if\(isLatest\|\|rivisBootInteracted\)return;/,'no mid-work reload');
+ assert.match(support,/Cek update otomatis gagal/,'offline fallback is honest');
+ assert.match(support,/setTimeout\(\(\)=>\{checkRivisBootUpdate\(\);\},0\)/);
 });
 
 test('save/download panel: handlers bound directly with visible feedback, sticky on mobile',()=>{
