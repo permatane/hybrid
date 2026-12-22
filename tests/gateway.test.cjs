@@ -2077,7 +2077,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.193');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.194');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2935,4 +2935,53 @@ test('dedupe resurrect-after-trash: trashed master still referenced is untrashed
   assert.match(fn,/const savedIds=new Set\(\(cards\.savedIds\|\|\[\]\)\.map\(String\)\)/);
   assert.match(fn,/savedIds\.has\(String\(i\.ideaId\)\)/,'manifest/metadata only from cards saved in this batch');
  }finally{global.fetch=orig;process.env={...oldEnv};}
+});
+
+test('metadata SEO: dynamic one-word-majority composition, buyer/job first, Graphic Resources, synonyms',()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const ai=fs.readFileSync(path.join(root,'hybrid/rivis.ai.js'),'utf8');
+ const metaGen=fs.readFileSync(path.join(root,'hybrid/rivis.meta-gen.html'),'utf8');
+ const start=support.indexOf('function getCardUniqueCode');
+ const end=support.indexOf('function checkForDuplicateConcept',start);
+ const api=vm.runInNewContext(support.slice(start,end)+'\n({metadataKeywordPlan,normalizeAdobeStockMetadata,metadataSimilarityWarnings,getMetadataAssetFilename,buildAdobeStockCsv,buildAdobeStockCsvRow})',{
+  state:{selectedCategory:null,selectedSubcategory:''},scanIpRisk:()=>[],isRasterIdea:idea=>idea?.outputMode==='photo',rasterSnapshot:()=>({format:'jpg'}),isOfflineDemo:()=>false,seriesSceneAssetIdea:(idea,scene)=>idea
+ });
+ const singles=['teacher','classroom','reading','reward','badge','badges','book','books','school','student','students','education','learning','motivation','blank','editable','printable','folk','botanical','hedgehog','nursery','autumn','organisation','mothering','sunday','gift','tags','candle','labels','sensory','break','choice','board','frame','corner','wreath','pattern','clipart','vector','sage','terracotta','cream','forest','aqua'];
+ const phrases=['blank gift tags','mothering sunday','classroom reward badges','sensory break cards','teacher classroom decor','reading reward chart','blank candle labels','folk botanical frame','nursery wall art','editable classroom labels','printable reward badges','school reading log','handmade candle packaging','special education resources','uk mothers day','design element','graphic design','modern illustration','isolated composition','creative concept'];
+ const candidates=[...singles,...phrases,...singles];
+ const cases=[
+  [{productionType:'collection',suggestedAssetType:'Clipart Set',conceptName:'Folk hedgehog elements',mainSubject:'hedgehog botanical elements'},28,12,'collection'],
+  [{productionType:'single',suggestedAssetType:'Template',conceptName:'Teacher reading reward badges',mainSubject:'blank reading reward badges',targetBuyer:'teachers',designNeed:'classroom reward badges',commercialUseCase:'classroom decor'},24,16,'template'],
+  [{productionType:'single',suggestedAssetType:'Gift Tag Set',conceptName:'Mothering Sunday gift tags',mainSubject:'blank gift tags with teapot',targetBuyer:'uk card designers',designNeed:'blank gift tags',commercialUseCase:'mothering sunday'},25,15,'seasonal'],
+  [{productionType:'single',suggestedAssetType:'Vector Illustration',conceptName:'Folk hedgehog frame',mainSubject:'hedgehog botanical corner frame'},30,10,'single']
+ ];
+ for(const [idea,single,phrase,kind] of cases){
+  const plan=api.metadataKeywordPlan(idea,{});
+  assert.deepEqual({single:plan.single,phrase:plan.phrase,kind:plan.kind},{single,phrase,kind});
+  const meta=api.normalizeAdobeStockMetadata(idea,{stockTitle:idea.conceptName,keywords:candidates,adobeCategory:'Animals'});
+  assert.equal(meta.keywords.length,40,kind+' keeps 40 after dedupe/filter');
+  assert.equal(meta.keywords.filter(k=>!k.includes(' ')).length,single,kind+' one-word count');
+  assert.equal(meta.keywords.filter(k=>k.includes(' ')).length,phrase,kind+' phrase count');
+  assert.ok(single>phrase,'one-word tags are majority');
+  assert.equal(meta.adobeCategoryCode,8,kind+' graphic product category overrides subject');
+  assert.ok(!meta.keywords.some(k=>['design element','graphic design','modern illustration','isolated composition','creative concept'].includes(k)),'generic phrases suppressed');
+ }
+ const teacher=api.normalizeAdobeStockMetadata(cases[1][0],{stockTitle:'Teacher reading reward badges for classroom',keywords:candidates,adobeCategory:'People'});
+ const first10=teacher.keywords.slice(0,10).join(' ');
+ assert.match(first10,/teacher/);assert.match(first10,/classroom|reward/);assert.match(first10,/badge|badges|printable|editable/);
+ assert.ok(teacher.keywords.includes('preschool')&&teacher.keywords.includes('kindergarten'),'nursery education synonyms selective');
+ assert.ok(teacher.keywords.includes('fall')&&teacher.keywords.includes('organization'),'autumn/organisation synonyms selective');
+ const mothering=api.normalizeAdobeStockMetadata(cases[2][0],{stockTitle:'Mothering Sunday blank gift tags',keywords:candidates,adobeCategory:'Plants and Flowers'});
+ assert.ok(mothering.keywords.includes("uk mother's day"),'Mothering Sunday synonym');
+ const photo=api.normalizeAdobeStockMetadata({outputMode:'photo',suggestedAssetType:'Commercial Photography',conceptName:'Cat portrait',mainSubject:'grey cat portrait'},{stockTitle:'Grey cat portrait',keywords:['cat','portrait','grey'],adobeCategory:'Animals'});
+ assert.equal(photo.adobeCategoryCode,1,'pure raster subject category preserved');
+ const warnings=api.metadataSimilarityWarnings([
+  {ideaId:'a',metadata:{stockTitle:'Teacher reading reward badges',keywords:teacher.keywords}},
+  {ideaId:'b',metadata:{stockTitle:'Teacher reading reward badges',keywords:teacher.keywords}}
+ ]);
+ assert.equal(warnings.length,1,'similar metadata flagged without blocking export');
+ assert.match(ai,/Target Buyer/);assert.match(ai,/Design Need \/ Buyer Job/);assert.match(ai,/48 truthful candidates/);assert.match(ai,/attempt<2/);
+ assert.match(metaGen,/28 single words \+ 12 phrases/);assert.match(metaGen,/24 \+ 16/);assert.match(metaGen,/25 \+ 15/);assert.match(metaGen,/30 \+ 10/);
+ assert.match(support,/metadataSimilarityWarnings:metadataSimilarityWarnings\(withMetadata\)/);
+ assert.match(support,/assetFolder:dateFolder\+'\/Files\/asset'/,'Card/Files/asset structure unchanged');
 });
