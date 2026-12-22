@@ -160,7 +160,7 @@ async function driveFileMeta(accessToken,fileId,cache,fetchImpl){
  if(cache&&cache.has(fileId))return cache.get(fileId);
  let meta=null;
  try{
-  const res=await (fetchImpl||fetch)('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?fields=id,name,mimeType,parents&supportsAllDrives=true',{headers:{Authorization:'Bearer '+accessToken}});
+  const res=await (fetchImpl||fetch)('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(fileId)+'?fields=id,name,mimeType,parents,createdTime,description,trashed&supportsAllDrives=true',{headers:{Authorization:'Bearer '+accessToken}});
   if(res.ok)meta=await res.json().catch(()=>null);
  }catch(_){meta=null;}
  if(cache)cache.set(fileId,meta);
@@ -246,7 +246,8 @@ function isOwnedDriveFile(file){
  return desc.includes('RIVIS Cloud Asset ·')||desc.includes('RIVIS Card Package ·')||
   desc.includes('RIVIS All Files export ·')||/^metadata_\d{4}-\d{2}-\d{2}_\d{6}_\d+cards\.csv$/.test(name)||
   /^manifest_\d{4}-\d{2}-\d{2}_\d{6}_\d+cards\.json$/.test(name)||isFinalAssetSvgName(name)||/-edt\.svg$/i.test(name)||
-  /^as_[a-z0-9]+_/i.test(name);
+  /^as_[a-z0-9]+_/i.test(name)||
+  /^[a-z0-9]{4}_[a-z0-9_]{15}(?:_data\.json|\.(?:jpg|jpeg|png|webp|gif))$/i.test(name);
 }
 async function driveList(accessToken,query,fetchImpl){
  const files=[];let pageToken='';
@@ -298,15 +299,15 @@ async function trashFolderIfEmpty(accessToken,folder,expectedName,parentId,canon
 // Files -> asset, legacy svg) are consolidated recursively; unknown
 // folders/files and catalog files stay put, which keeps the duplicate non-empty and untrashed.
 async function consolidateDuplicateFolders(accessToken,canonical,duplicates,expectedName,parentId,fetchImpl,depth=0){
- if(!canonical||depth>3)return;
+ if(!canonical||depth>3)return {remaining:0,moved:0};
+ let remaining=0,moved=0;
  const attempts=globalThis.__rivisFolderConsolidation||(globalThis.__rivisFolderConsolidation=new Map());
  for(const dup of duplicates||[]){
   if(!dup||dup.id===canonical.id)continue;
   // A duplicate blocked by unowned/catalog files would otherwise be
   // re-scanned on every upload init in the batch; retry at most every 5 min.
   const attemptKey=accessToken+'|'+canonical.id+'|'+dup.id;
-  if(Date.now()-(attempts.get(attemptKey)||0)<5*60*1000)continue;
-  attempts.set(attemptKey,Date.now());
+  if(Date.now()-(attempts.get(attemptKey)||0)<5*60*1000){remaining++;continue;}
   try{
    const children=await listFolderChildren(accessToken,dup.id,fetchImpl);
    for(const child of children){
@@ -321,24 +322,97 @@ async function consolidateDuplicateFolders(accessToken,canonical,duplicates,expe
      const target=canonicalFolder(targets);
      if(!target&&targetName===child.name){
       // No same-name folder in canonical yet: move the whole subfolder.
-      await moveDriveFile(accessToken,child,dup.id,canonical.id,fetchImpl);
+      if(await moveDriveFile(accessToken,child,dup.id,canonical.id,fetchImpl))moved++;
      }else{
       const canonicalTarget=target||{id:await resolveDriveFolder(accessToken,targetName,canonical.id,'RIVIS Files/asset · final assets',{fetchImpl})};
-      if(canonicalTarget.id)
-       await consolidateDuplicateFolders(accessToken,canonicalTarget,[child,...targets.filter(x=>x.id!==canonicalTarget.id)],targetName,canonical.id,fetchImpl,depth+1);
+      if(canonicalTarget.id){
+       const nested=await consolidateDuplicateFolders(accessToken,canonicalTarget,[child,...targets.filter(x=>x.id!==canonicalTarget.id)],targetName,canonical.id,fetchImpl,depth+1);
+       moved+=nested.moved||0;
+      }
      }
     }else if(isOwnedDriveFile(child)||(expectedName===SYSTEM_FOLDER_NAME&&child.mimeType==='application/json'&&isSystemJsonName(child.name))){
      // Duplicate _system folders: catalog/idea JSON moves (never deleted)
      // into the canonical folder; unknown files stay and block trashing.
-     await moveDriveFile(accessToken,child,dup.id,canonical.id,fetchImpl);
+     if(await moveDriveFile(accessToken,child,dup.id,canonical.id,fetchImpl))moved++;
     }
    }
-   await trashFolderIfEmpty(accessToken,dup,expectedName,(dup.parents||[])[0]||parentId,canonical.id,fetchImpl);
-  }catch(_){/* consolidation is best-effort; never block the save */}
+   const trashed=await trashFolderIfEmpty(accessToken,dup,expectedName,(dup.parents||[])[0]||parentId,canonical.id,fetchImpl);
+   if(!trashed){
+    remaining++;
+    // Only throttle a duplicate that is still blocked (unknown/catalog
+    // contents). A duplicate whose owned files just moved, or one created
+    // by an in-flight upload, is retried on the next save immediately.
+    const left=await listFolderChildren(accessToken,dup.id,fetchImpl).catch(()=>[]);
+    if(left.some(x=>x.mimeType!==FOLDER_MIME&&!isOwnedDriveFile(x)&&!(expectedName===SYSTEM_FOLDER_NAME&&x.mimeType==='application/json'&&isSystemJsonName(x.name))))
+     attempts.set(attemptKey,Date.now());
+   }
+  }catch(_){remaining++;/* consolidation is best-effort; never block the save */}
+ }
+ return {remaining,moved};
+}
+
+// Cross-isolate folder lease + canonical registry. Drive list/create is not
+// atomic and list results can lag, so parallel upload-init requests in
+// different isolates must serialize folder resolution per user/date and
+// reuse the registered canonical folder ID instead of trusting list alone.
+// Registry reads/writes are best-effort: before migration 0007 is applied,
+// deterministic oldest-folder lookup + consolidation still applies.
+const folderWait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function withDriveFolderLease(lockKey,fn,options={}){
+ if(!process.env.RIVIS_DB&&!options.db)return fn();
+ const db=options.db||database();
+ const key=String(lockKey||'').slice(0,240);
+ const leaseId='folder_'+crypto.randomBytes(12).toString('hex');
+ const ticketId='fticket_'+crypto.randomBytes(12).toString('hex');
+ const started=Date.now(),waitMs=options.waitMs??20000,leaseMs=options.leaseMs??45000;
+ await db.prepare('INSERT INTO rivis_cloud_queue(folder_id,ticket_id,created_at,expires_at) VALUES(?,?,?,?)')
+  .bind(key,ticketId,started,started+120000).run();
+ let acquired=false;
+ try{
+  while(Date.now()-started<waitMs){
+   const time=Date.now();
+   await db.prepare('DELETE FROM rivis_cloud_queue WHERE expires_at<=?').bind(time).run();
+   const head=await db.prepare('SELECT ticket_id FROM rivis_cloud_queue WHERE folder_id=? ORDER BY queue_id ASC LIMIT 1').bind(key).first();
+   if(head?.ticket_id===ticketId){
+    const result=await db.prepare('INSERT INTO rivis_cloud_locks(folder_id,lease_id,expires_at) VALUES(?,?,?) ON CONFLICT(folder_id) DO UPDATE SET lease_id=excluded.lease_id,expires_at=excluded.expires_at WHERE rivis_cloud_locks.expires_at<=?')
+     .bind(key,leaseId,time+leaseMs,time).run();
+    if(result.meta.changes===1){
+     acquired=true;
+     await db.prepare('DELETE FROM rivis_cloud_queue WHERE ticket_id=?').bind(ticketId).run();
+     return await fn();
+    }
+   }
+   await folderWait(options.pollMs??150);
+  }
+  throw new Error('DRIVE_FOLDER_QUEUE_WAIT: Folder Drive sedang disiapkan proses lain. Coba lagi.');
+ }finally{
+  try{await db.prepare('DELETE FROM rivis_cloud_queue WHERE ticket_id=?').bind(ticketId).run();}catch(_){}
+  if(acquired)try{await db.prepare('DELETE FROM rivis_cloud_locks WHERE folder_id=? AND lease_id=?').bind(key,leaseId).run();}catch(_){}
  }
 }
-async function resolveDriveFolderOnce(accessToken,name,parentId,description,fetchImpl){
+async function registeredFolderId(rootId,path,options={}){
+ if(!validFileId(rootId)||!path||(!process.env.RIVIS_DB&&!options.db))return '';
+ try{
+  const row=await (options.db||database()).prepare('SELECT folder_id FROM rivis_folder_registry WHERE root_folder_id=? AND folder_path=?')
+   .bind(rootId,String(path).slice(0,240)).first();
+  return validFileId(row?.folder_id)?row.folder_id:'';
+ }catch(_){return '';}
+}
+async function registerFolderId(rootId,path,folderId,options={}){
+ if(!validFileId(rootId)||!validFileId(folderId)||!path||(!process.env.RIVIS_DB&&!options.db))return;
+ try{
+  await (options.db||database()).prepare('INSERT INTO rivis_folder_registry(root_folder_id,folder_path,folder_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(root_folder_id,folder_path) DO UPDATE SET folder_id=excluded.folder_id,updated_at=excluded.updated_at')
+   .bind(rootId,String(path).slice(0,240),folderId,Date.now()).run();
+ }catch(_){/* migration pending: deterministic lookup remains authoritative */}
+}
+async function resolveDriveFolderOnce(accessToken,name,parentId,description,fetchImpl,options={}){
  let existing=await listNamedFolders(accessToken,name,parentId,fetchImpl);
+ const registeredId=await registeredFolderId(options.registryRootId,options.registryPath,options);
+ if(registeredId&&!existing.some(x=>x.id===registeredId)){
+  const meta=await driveFileMeta(accessToken,registeredId,null,fetchImpl);
+  if(meta&&meta.name===name&&meta.mimeType===FOLDER_MIME&&(meta.parents||[]).includes(parentId)&&!meta.trashed)
+   existing.push(meta);
+ }
  let canonical=canonicalFolder(existing);
  if(!canonical){
   const created=await (fetchImpl||fetch)('https://www.googleapis.com/drive/v3/files?fields=id,name,mimeType,parents,createdTime,description&supportsAllDrives=true',
@@ -352,8 +426,11 @@ async function resolveDriveFolderOnce(accessToken,name,parentId,description,fetc
   if(!existing.some(x=>x.id===body.id))existing.push({id:body.id,name,mimeType:FOLDER_MIME,parents:[parentId],createdTime:body.createdTime||''});
   canonical=canonicalFolder(existing);
  }
- if(existing.length>1)
-  await consolidateDuplicateFolders(accessToken,canonical,existing.filter(x=>x.id!==canonical.id),name,parentId,fetchImpl);
+ if(existing.length>1){
+  const result=await consolidateDuplicateFolders(accessToken,canonical,existing.filter(x=>x.id!==canonical.id),name,parentId,fetchImpl);
+  if(options.onDuplicates)options.onDuplicates({name,parentId,canonicalId:canonical.id,duplicates:existing.length-1,remaining:result.remaining});
+ }
+ await registerFolderId(options.registryRootId,options.registryPath,canonical.id,options);
  return canonical.id;
 }
 // Serialize concurrent resolutions for the same parent+name within this
@@ -367,7 +444,7 @@ async function resolveDriveFolder(accessToken,name,parentId,description,options=
  const key=accessToken+'|'+cacheKey;
  let pending=inflight.get(key);
  if(!pending){
-  pending=resolveDriveFolderOnce(accessToken,name,parentId,description,options.fetchImpl)
+  pending=resolveDriveFolderOnce(accessToken,name,parentId,description,options.fetchImpl,options)
    .finally(()=>{if(inflight.get(key)===pending)inflight.delete(key);});
   inflight.set(key,pending);
  }
@@ -376,4 +453,4 @@ async function resolveDriveFolder(accessToken,name,parentId,description,options=
  return id;
 }
 
-module.exports={canonicalFolder,isOwnedDriveFile,isFinalAssetSvgName,consolidateDuplicateFolders,resolveDriveFolder,isDateFolderName,isInsideLibrary,SYSTEM_FOLDER_NAME,isSystemJsonName,driveList,listNamedFolders,listFolderChildren,moveDriveFile,registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};
+module.exports={withDriveFolderLease,registeredFolderId,registerFolderId,canonicalFolder,isOwnedDriveFile,isFinalAssetSvgName,consolidateDuplicateFolders,resolveDriveFolder,isDateFolderName,isInsideLibrary,SYSTEM_FOLDER_NAME,isSystemJsonName,driveList,listNamedFolders,listFolderChildren,moveDriveFile,registerSession,revokeSession,pkceVerifier,pkceChallenge,loginProof,baseUrl,redirectUri,cookie,parseCookie,sessionKey,seal,unseal,readSession,sessionCookie,json,redirect,onlyGet,tokenEnv,googleToken,activeSession,validFileId,normalizeError,googleIdentity,authorizeAccount,adminOnly,database,normalizeEmail,COOKIE_SESSION,COOKIE_STATE,DRIVE_SCOPE};

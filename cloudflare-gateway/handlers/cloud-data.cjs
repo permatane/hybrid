@@ -253,7 +253,7 @@ async function driveFetch(ctx,url,options={},timeout=22000){
 async function systemFolderId(ctx,create=false){
  if(ctx.systemFolderId)return ctx.systemFolderId;
  if(create){
-  const id=await h.resolveDriveFolder(ctx.token,h.SYSTEM_FOLDER_NAME,ctx.folderId,'RIVIS system · katalog dan JSON kartu',{cache:ctx.folderCache||(ctx.folderCache=new Map()),fetchImpl:(url,options)=>driveFetch(ctx,url,options)});
+  const id=await h.resolveDriveFolder(ctx.token,h.SYSTEM_FOLDER_NAME,ctx.folderId,'RIVIS system · katalog dan JSON kartu',{cache:ctx.folderCache||(ctx.folderCache=new Map()),registryRootId:ctx.folderId,registryPath:h.SYSTEM_FOLDER_NAME,fetchImpl:(url,options)=>driveFetch(ctx,url,options)});
   if(id)ctx.systemFolderId=id;
   return id||null;
  }
