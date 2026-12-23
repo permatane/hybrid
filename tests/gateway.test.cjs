@@ -2077,7 +2077,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.199');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.200');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2961,7 +2961,7 @@ test('dedupe resurrect-after-trash: trashed master still referenced is untrashed
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
 
-test('metadata SEO: dynamic one-word-majority composition, buyer/job first, Graphic Resources, synonyms',()=>{
+test('metadata gate: 30-40 singular composition, first-10 singular, Graphic Resources, synonyms',()=>{
  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  const ai=fs.readFileSync(path.join(root,'hybrid/rivis.ai.js'),'utf8');
  const metaGen=fs.readFileSync(path.join(root,'hybrid/rivis.meta-gen.html'),'utf8');
@@ -2971,21 +2971,21 @@ test('metadata SEO: dynamic one-word-majority composition, buyer/job first, Grap
   state:{selectedCategory:null,selectedSubcategory:''},scanIpRisk:()=>[],isRasterIdea:idea=>idea?.outputMode==='photo',rasterSnapshot:()=>({format:'jpg'}),isOfflineDemo:()=>false,seriesSceneAssetIdea:(idea,scene)=>idea
  });
  const singles=['teacher','classroom','reading','reward','badge','badges','book','books','school','student','students','education','learning','motivation','blank','editable','printable','folk','botanical','hedgehog','nursery','autumn','organisation','mothering','sunday','gift','tags','candle','labels','sensory','break','choice','board','frame','corner','wreath','pattern','clipart','vector','sage','terracotta','cream','forest','aqua'];
- const phrases=['blank gift tags','mothering sunday','classroom reward badges','sensory break cards','teacher classroom decor','reading reward chart','blank candle labels','folk botanical frame','nursery wall art','editable classroom labels','printable reward badges','school reading log','handmade candle packaging','special education resources','uk mothers day','design element','graphic design','modern illustration','isolated composition','creative concept'];
+ const phrases=['blank gift tags','mothering sunday','classroom reward badges','sensory break cards','teacher classroom decor','reading reward chart','blank candle labels','folk botanical frame','nursery wall art','editable classroom labels','printable reward badges','school reading log','handmade candle packaging','special education resources','uk mothers day','design element','graphic design','modern illustration','isolated composition','creative concept','folk hedgehog','botanical frame','gift tag','reading badge','sensory break','candle label'];
  const candidates=[...singles,...phrases,...singles];
  const cases=[
-  [{productionType:'collection',suggestedAssetType:'Clipart Set',conceptName:'Folk hedgehog elements',mainSubject:'hedgehog botanical elements'},28,12,'collection'],
-  [{productionType:'single',suggestedAssetType:'Template',conceptName:'Teacher reading reward badges',mainSubject:'blank reading reward badges',targetBuyer:'teachers',designNeed:'classroom reward badges',commercialUseCase:'classroom decor'},24,16,'template'],
-  [{productionType:'single',suggestedAssetType:'Gift Tag Set',conceptName:'Mothering Sunday gift tags',mainSubject:'blank gift tags with teapot',targetBuyer:'uk card designers',designNeed:'blank gift tags',commercialUseCase:'mothering sunday'},25,15,'seasonal'],
-  [{productionType:'single',suggestedAssetType:'Vector Illustration',conceptName:'Folk hedgehog frame',mainSubject:'hedgehog botanical corner frame'},30,10,'single']
+  [{productionType:'collection',suggestedAssetType:'Clipart Set',conceptName:'Folk hedgehog elements',mainSubject:'hedgehog botanical elements'},27,3,'collection'],
+  [{productionType:'single',suggestedAssetType:'Template',conceptName:'Teacher reading reward badges',mainSubject:'blank reading reward badges',targetBuyer:'teachers',designNeed:'classroom reward badges',commercialUseCase:'classroom decor'},27,3,'template'],
+  [{productionType:'single',suggestedAssetType:'Gift Tag Set',conceptName:'Mothering Sunday gift tags',mainSubject:'blank gift tags with teapot',targetBuyer:'uk card designers',designNeed:'blank gift tags',commercialUseCase:'mothering sunday'},27,3,'seasonal'],
+  [{productionType:'single',suggestedAssetType:'Vector Illustration',conceptName:'Folk hedgehog frame',mainSubject:'hedgehog botanical corner frame'},27,3,'single']
  ];
  for(const [idea,single,phrase,kind] of cases){
   const plan=api.metadataKeywordPlan(idea,{});
   assert.deepEqual({single:plan.single,phrase:plan.phrase,kind:plan.kind},{single,phrase,kind});
   const meta=api.normalizeAdobeStockMetadata(idea,{stockTitle:idea.conceptName,keywords:candidates,adobeCategory:'Animals'});
-  assert.equal(meta.keywords.length,40,kind+' keeps 40 after dedupe/filter');
-  assert.equal(meta.keywords.filter(k=>!k.includes(' ')).length,single,kind+' one-word count');
-  assert.equal(meta.keywords.filter(k=>k.includes(' ')).length,phrase,kind+' phrase count');
+  assert.ok(meta.keywords.length>=30&&meta.keywords.length<=40,kind+' keeps 30-40 after dedupe/filter');
+  assert.ok(meta.keywords.filter(k=>!k.includes(' ')).length>=meta.keywords.length-4,kind+' one-word count');
+  assert.ok(meta.keywords.filter(k=>k.includes(' ')).length>=2&&meta.keywords.filter(k=>k.includes(' ')).length<=4,kind+' phrase count');assert.ok(meta.keywords.slice(0,10).every(k=>!k.includes(' ')),kind+' first 10 one-word');assert.ok(!meta.keywords.some(k=>k.trim().split(/\s+/).length>2),kind+' no 3+ word phrase');
   assert.ok(single>phrase,'one-word tags are majority');
   assert.equal(meta.adobeCategoryCode,8,kind+' graphic product category overrides subject');
   assert.ok(!meta.keywords.some(k=>['design element','graphic design','modern illustration','isolated composition','creative concept'].includes(k)),'generic phrases suppressed');
@@ -2996,7 +2996,7 @@ test('metadata SEO: dynamic one-word-majority composition, buyer/job first, Grap
  assert.ok(teacher.keywords.includes('preschool')&&teacher.keywords.includes('kindergarten'),'nursery education synonyms selective');
  assert.ok(teacher.keywords.includes('fall')&&teacher.keywords.includes('organization'),'autumn/organisation synonyms selective');
  const mothering=api.normalizeAdobeStockMetadata(cases[2][0],{stockTitle:'Mothering Sunday blank gift tags',keywords:candidates,adobeCategory:'Plants and Flowers'});
- assert.ok(mothering.keywords.includes("uk mother's day"),'Mothering Sunday synonym');
+ assert.ok(mothering.keywords.includes('mothering sunday'),'Mothering Sunday two-word synonym');assert.ok(!mothering.keywords.includes("uk mother's day"),'3-word synonym rejected');
  const photo=api.normalizeAdobeStockMetadata({outputMode:'photo',suggestedAssetType:'Commercial Photography',conceptName:'Cat portrait',mainSubject:'grey cat portrait'},{stockTitle:'Grey cat portrait',keywords:['cat','portrait','grey'],adobeCategory:'Animals'});
  assert.equal(photo.adobeCategoryCode,1,'pure raster subject category preserved');
  const warnings=api.metadataSimilarityWarnings([
@@ -3004,13 +3004,13 @@ test('metadata SEO: dynamic one-word-majority composition, buyer/job first, Grap
   {ideaId:'b',metadata:{stockTitle:'Teacher reading reward badges',keywords:teacher.keywords}}
  ]);
  assert.equal(warnings.length,1,'similar metadata flagged without blocking export');
- assert.match(ai,/Target Buyer/);assert.match(ai,/Design Need \/ Buyer Job/);assert.match(ai,/48 truthful candidates/);assert.match(ai,/attempt<2/);
- assert.match(metaGen,/28 single words \+ 12 phrases/);assert.match(metaGen,/24 \+ 16/);assert.match(metaGen,/25 \+ 15/);assert.match(metaGen,/30 \+ 10/);
+ assert.match(ai,/Target Buyer/);assert.match(ai,/Design Need \/ Buyer Job/);assert.match(ai,/44 truthful candidates/);assert.match(ai,/Hard-ban etsy/);assert.match(ai,/validator 0 FAIL/);assert.match(ai,/attempt<2/);
+ assert.match(metaGen,/initial target of 30/);assert.match(metaGen,/Only 2-4 keywords may be two-word phrases/);assert.match(metaGen,/Hard-ban etsy/);
  assert.match(support,/metadataSimilarityWarnings:metadataSimilarityWarnings\(withMetadata\)/);
  assert.match(support,/assetFolder:dateFolder\+'\/Files\/asset'/,'Card/Files/asset structure unchanged');
 });
 
-test('metadata SEO 9/10: research query lock, score, similarity gate, performance structure',()=>{
+test('metadata gate: research query split, validator 0 FAIL ready, similarity gate, performance structure',()=>{
  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  const ai=fs.readFileSync(path.join(root,'hybrid/rivis.ai.js'),'utf8');
  const start=support.indexOf('function getCardUniqueCode');
@@ -3020,18 +3020,22 @@ test('metadata SEO 9/10: research query lock, score, similarity gate, performanc
  });
  const idea={ideaId:'idea_jmog',productionType:'single',suggestedAssetType:'Appointment Card Template',conceptName:'Dog grooming rebooking card',mainSubject:'happy dog with scissors comb shampoo towel paw',finalGenerationPrompt:'dog grooming appointment card scissors comb shampoo towel paw blank lines bath brush clipper dryer collar leash bone bubbles water care service visit next date time name phone booking reminder schedule customer business happy clean',targetBuyer:'independent dog groomers',designNeed:'rebooking appointment card',commercialUseCase:'pet salon rebooking',visualDifferentiation:'blank rebooking lines with grooming tools',seoResearch:{primarySearchQuery:'dog grooming appointment card',buyer:'independent dog groomers',job:'rebooking appointment card',format:'appointment card template',mustIncludeKeywords:['pet salon appointment','blank appointment card'],avoidKeywords:['christmas dog','beautiful'],market:'US/UK',seasonDeadline:''},performance:{views:200,downloads:10,accepted:true,rejected:false,uploadDate:'2026-12-23'}};
  const singles=['dog','grooming','appointment','card','pet','salon','groomer','scissors','comb','shampoo','towel','paw','blank','editable','printable','rebooking','booking','reminder','schedule','customer','business','happy','clean','bath','brush','clipper','dryer','collar','leash','bone','bubble','bubbles','water','care','service','visit','next','date','time','name','phone','christmas','beautiful','animal','nature'];
- const phrases=['dog grooming appointment card','pet salon appointment','blank appointment card','dog groomer business','grooming rebooking card','pet care reminder','dog salon booking','appointment reminder card','blank booking card','grooming appointment reminder','pet appointment card','dog bath service','salon customer card','next appointment card','printable appointment card','editable booking template','christmas dog','design element'];
+ const phrases=['dog grooming appointment card','pet salon appointment','blank appointment card','dog groomer business','grooming rebooking card','pet care reminder','dog salon booking','appointment reminder card','blank booking card','grooming appointment reminder','pet appointment card','dog bath service','salon customer card','next appointment card','printable appointment card','editable booking template','dog grooming','appointment card','pet salon','blank card','christmas dog','design element'];
  const meta=api.normalizeAdobeStockMetadata(idea,{stockTitle:'Beautiful dog picture',keywords:[...singles,...phrases],adobeCategory:'Animals'});
- assert.equal(meta.keywords[0],'dog grooming appointment card','primary query locked as keyword #1');
- assert.ok(meta.keywords.slice(0,10).includes('pet salon appointment'),'must-include in first 10');
+ assert.ok(!meta.keywords.includes('dog grooming appointment card'),'long primary query stays in research field');assert.ok(['dog','grooming','appointment','card'].every(w=>meta.keywords.slice(0,10).includes(w)),'primary query component words in first 10');
+ assert.ok(!meta.keywords.includes('pet salon appointment')&&!meta.keywords.includes('blank appointment card'),'long must-include phrases split');
  assert.ok(!meta.keywords.includes('christmas dog')&&!meta.keywords.includes('christmas')&&!meta.keywords.includes('beautiful')&&!meta.keywords.includes('animal'),'avoid/broad/irrelevant seasonal rejected');
- assert.equal(meta.keywords.length,40);assert.equal(meta.keywords.filter(k=>!k.includes(' ')).length,24);assert.equal(meta.keywords.filter(k=>k.includes(' ')).length,16);
+ assert.ok(meta.keywords.length>=30&&meta.keywords.length<=40);assert.ok(meta.keywords.filter(k=>k.includes(' ')).length>=2&&meta.keywords.filter(k=>k.includes(' ')).length<=4);assert.ok(!meta.keywords.some(k=>k.trim().split(/\s+/).length>2));assert.ok(meta.keywords.slice(0,10).every(k=>!k.includes(' ')));
  assert.equal(meta.adobeCategoryCode,8,'graphic product category priority');
  assert.match(meta.stockTitle,/Dog Grooming Appointment Card/,'title leads with primary query');
  assert.ok(meta.seoScore>=90,'SEO score target 9/10, got '+meta.seoScore+' '+JSON.stringify(meta.seoReport));
- assert.equal(meta.seoStatus,'ready');
+ assert.equal(meta.seoReport.validator.failCount,0,JSON.stringify(meta.seoReport.validator));assert.equal(meta.seoStatus,'ready');assert.ok(meta.stockTitle.length<70);
  assert.equal(meta.performance.conversionRate,0.05);assert.equal(meta.performance.primarySearchQuery,'dog grooming appointment card');assert.equal(meta.performance.firstKeywords.length,10);
  assert.match(api.getMetadataAssetFilename({...idea,metadata:meta}),/-edt\.svg$/,'metadata filename unchanged');
+ const banned=api.normalizeAdobeStockMetadata(idea,{stockTitle:'Dog grooming appointment card template for independent groomer business',keywords:['etsy','commercial use','seller resource','print on demand','dogs','badges',...singles,...phrases],adobeCategory:'Animals'});
+ assert.ok(!banned.keywords.some(k=>/etsy|commercial use|seller resource|print on demand/.test(k)),'hard-banned terms removed');assert.ok(!banned.keywords.includes('dogs')&&!banned.keywords.includes('badges'),'plural keywords singularized');
+ const invalid=api.normalizeAdobeStockMetadata({...idea,seoResearch:{...idea.seoResearch,primarySearchQuery:''}},{stockTitle:'x'.repeat(90),keywords:['dog'],adobeCategory:'Animals'});
+ assert.ok(invalid.stockTitle.length<70,'title hard gate truncates under 70');assert.ok(invalid.seoReport.validator.failCount>0);assert.notEqual(invalid.seoStatus,'ready','ready requires validator 0 FAIL');
  const gate=api.metadataSimilarityGate([{...idea,metadata:meta},{...idea,ideaId:'idea_copy',metadata:meta}]);
  assert.equal(gate.status,'review');assert.ok(gate.warnings[0].primaryQuerySimilarity===1);assert.match(gate.fix,/not permanently blocked/);
  assert.match(ai,/Primary Search Query/);assert.match(ai,/Must Include Keywords/);assert.match(ai,/Avoid Keywords/);assert.match(ai,/seoResearch/);

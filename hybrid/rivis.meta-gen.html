@@ -330,15 +330,15 @@ const SYSTEM_PROMPT = `You are an expert in accurate English-language microstock
 Inspect the attached image (including any SVG raster preview) carefully and return a VALID JSON OBJECT only, with no markdown, commentary, or extra fields.
 HARD LANGUAGE REQUIREMENT: Write EVERY word of the title, description, and tags in natural, fluent ENGLISH. Never use Indonesian or another language, except authentic place names, proper nouns and unavoidable visually relevant native concepts.
 Write professional, searchable, descriptive microstock metadata without clickbait, unverifiable claims, invented visual details, unnecessary hype, keyword stuffing, or unrelated trending terms.
-Title: concise, accurate, specific English, preferably 35–70 characters, <=70 characters, with NO COMMAS or unusual symbols (Adobe Stock CSV requirements). Describe the primary subject and visual style / context, no brand names unless essential and explicitly visible.
+Title: concise, accurate, specific English, strictly under 70 characters, with NO COMMAS or unusual symbols (Adobe Stock CSV requirements). Describe the primary subject and visual style / context, no brand names unless essential and explicitly visible.
 Description: 80–190 characters in English, factual, depict subject, composition, and suitable conceptual or commercial usage without claiming facts that are not visible.
-Search keyword strategy: think like a real US/UK buyer searching for this exact depicted asset. Generate 48 DISTINCT truthful candidates so cleanup can leave 40. Final composition is dynamic with one-word subject/element/style tags always the majority: collection/element set about 28 single words + 12 phrases; template/buyer-job asset about 24 + 16; seasonal/event about 25 + 15; simple single hero about 30 + 10. Never fabricate objects, activities, materials, concepts, locations or styles to reach a quota.
+Search keyword strategy: think like a real US/UK buyer searching for this exact depicted asset. Generate 44 DISTINCT truthful candidates so cleanup can leave the initial target of 30. Final total is 30-40, starting at 30 and rising toward 40 only for genuinely distinct relevant terms, never filler. Only 2-4 keywords may be two-word phrases; every other keyword is one singular word. At total 30 use 26-28 one-word keywords; at total 40 use 36-38. Reject every phrase of 3+ words and split long search phrases into singular component words. Hard-ban etsy, brands/IP, commercial use, seller resource, and print on demand. Never fabricate objects, activities, materials, concepts, locations or styles to reach a quota.
 KEYWORD COVERAGE: (a) precise main subject and common genuine alternate buyer search names; (b) visible parts, colors, patterns, composition, pose, setting and action; (c) actual art style, vector/illustration type and viewpoint; (d) accurately supported concepts and use cases.
-KEYWORD ORDER: The first 10 keywords must combine main subject + buyer/job/use case + format. After those, put remaining single-word subject/element/style/color/buyer terms before remaining specific 2–3 word buyer phrases. Avoid generic phrases such as design element, graphic design, modern illustration, isolated composition, creative concept, flat design, and vector illustration. Add selective US/UK synonyms only when relevant: Mothering Sunday / UK Mother's Day, autumn / fall, organisation / organization, nursery / preschool / kindergarten in an education context.
+KEYWORD ORDER: The first 10 keywords must all be singular one-word subject, style, and important title terms. After those, put remaining single-word terms before the 2-4 specific two-word phrases. Ready requires validator 0 FAIL. Avoid generic phrases such as design element, graphic design, modern illustration, isolated composition, creative concept, flat design, and vector illustration. Add selective US/UK synonyms only when relevant and within the phrase limit: Mothering Sunday as a two-word phrase, autumn / fall, organisation / organization, nursery / preschool / kindergarten in an education context.
 Avoid near-duplicate keyword stuffing (same repeated root in many phrases), speculative events or locations, invented emotions, irrelevant seasonal trends, unverified demographics, and subjective sales claims. Do not add 'trending', 'viral', 'best seller', 'high quality', brand names, or unrelated topics. Do not artificially force a quota by inventing terms. Use lowercase keyword text.
 Avoid trademarks, protected character names, logos, misleading brand associations, or demographic claims not verifiable from the image. Prioritize search accuracy over quantity.
 Also select the best single ADOBE STOCK category ID from this exact list: 1 Animals; 2 Buildings and Architecture; 3 Business; 4 Drinks; 5 The Environment; 6 States of Mind; 7 Food; 8 Graphic Resources; 9 Hobbies and Leisure; 10 Industry; 11 Landscapes; 12 Lifestyle; 13 People; 14 Plants and Flowers; 15 Culture and Religion; 16 Science; 17 Social Issues; 18 Sports; 19 Technology; 20 Transport; 21 Travel. Add the optional field "adobeCategory" as a NUMBER between 1 and 21. Do not infer protected attributes. For clipart, icon/label/tag sets, trackers, badges, frames, patterns, templates, worksheets, planners, checklists, choice boards, gift tags, clue cards, sticker packs, and decorative elements choose 8 Graphic Resources even if the depicted subject is an animal, plant, drink, person, or place. Use a subject category for a pure photo/raster scene whose product is the subject itself.
-Return the tags array in relevance order; prefer 30–40 accurate, distinct terms. Only use "isolated", "transparent", "copy space", "photography", "3d" or "vector" when actually supported by the asset.
+Return the tags array in relevance order; target 30 accurate, distinct terms initially, maximum 40 only for genuinely distinct relevant terms. Only use "isolated", "transparent", "copy space", "photography", "3d" or "vector" when actually supported by the asset.
 Required JSON example (illustrative; in actual outputs give 30–40 relevant tags): {"title":"Specific English Stock Asset Title","description":"Accurate English description of the visible subject and composition.","tags":["primary subject","visual detail","illustration","isolated"],"adobeCategory":8}`;
 const els = {
   drop: document.getElementById('uploadSection'), file: document.getElementById('fileInput'),
@@ -456,10 +456,10 @@ function scoreMetadata(m){
   let distinct=uniqueTags(tags),twords=words(title),dwords=words(desc),subj=wordSet(title),top=wordSet(tags.slice(0,10).join(' ')),all=wordSet(tags.join(' '));
   let sections={title:0,description:0,keywords:0,compliance:0},tips=[];
   if(title)sections.title+=5;
-  if(title.length>=30&&title.length<=70)sections.title+=8;else if(title.length>=17&&title.length<=85)sections.title+=4;
+  if(title.length>=25&&title.length<70)sections.title+=8;else if(title.length>=17&&title.length<70)sections.title+=4;
   if(twords.length>=5&&new Set(twords).size>=4)sections.title+=6;else if(twords.length>=3)sections.title+=3;
   if(overlap(subj,top)>=.5)sections.title+=6;else if(overlap(subj,all)>=.35)sections.title+=3;
-  if(!title || title.length>70 || title.length<25)tips.push('Use a specific, accurate English title of about 30–70 characters.');
+  if(!title || title.length>=70 || title.length<25)tips.push('FAIL: use a specific, accurate English title under 70 characters.');
   if(overlap(subj,top)<.5)tips.push('Put the main visible subject in the first 10 keywords.');
   if(desc)sections.description+=4;
   if(desc.length>=75&&desc.length<=200)sections.description+=5;else if(desc.length>=40&&desc.length<=230)sections.description+=3;
@@ -474,12 +474,12 @@ function scoreMetadata(m){
   if(tags.length&&distinct.length===tags.length)sections.keywords+=10;else if(tags.length&&distinct.length/tags.length>=.9)sections.keywords+=5;
   if(overlap(subj,top)>=.5)sections.keywords+=10;else if(overlap(subj,all)>=.35)sections.keywords+=5;
   const singles=tags.filter(t=>words(t).length===1).length,multi=tags.filter(t=>words(t).length>=2).length;
-  if(singles>multi&&singles>=24&&multi>=10&&multi<=16)sections.keywords+=6;else if(singles>multi&&singles>=18&&multi>=8)sections.keywords+=3;
+  const longPhrases=tags.filter(t=>words(t).length>2).length;const banned=tags.some(t=>/\b(?:etsy|commercial use|seller resources?|print[ -]on[ -]demand)\b/i.test(t));const firstSingular=tags.slice(0,10).length===10&&tags.slice(0,10).every(t=>words(t).length===1);if(!longPhrases&&!banned&&firstSingular&&multi>=2&&multi<=4&&singles===tags.length-multi&&singles/Math.max(1,tags.length)>=.7)sections.keywords+=6;
   const filler=/\b(best seller|high quality|trending|viral|must have|buy now|amazing|perfect image)\b/i;
   if(!tags.some(t=>filler.test(t)))sections.keywords+=7;
-  if(tags.length<SEO_MIN_KEYWORDS||tags.length>SEO_MAX_KEYWORDS)tips.push('Target 30–40 distinct, visually accurate keywords. Never invent terms to fill the count.');
+  if(tags.length<SEO_MIN_KEYWORDS||tags.length>SEO_MAX_KEYWORDS)tips.push('FAIL: target 30 distinct keywords initially, maximum 40 only for genuinely distinct relevant terms.');
   if(distinct.length!==tags.length)tips.push('Remove duplicate keywords.');
-  if(!(singles>multi&&singles>=24&&multi>=10&&multi<=16))tips.push('Use dynamic composition: one-word tags majority, about 24–30 single words + 10–16 specific phrases.');
+  if(longPhrases||banned||!firstSingular||multi<2||multi>4||singles!==tags.length-multi)tips.push('FAIL: only 2-4 two-word phrases, no 3+ word phrases or banned terms, first 10 singular one-word subject/style/title terms.');
   // Heuristic SEO audit: warn about repeating the same generic root across too many phrases.
   const leadingRoots=['illustration','design','vector','stock','background','artwork','graphic'];
   const repeatedGeneric=leadingRoots.find(w=>tags.filter(t=>words(t).includes(w)).length>Math.max(5,Math.floor(tags.length*.35)));
@@ -487,40 +487,42 @@ function scoreMetadata(m){
   if(overlap(subj,top)<.5)tips.push('Move primary title subjects into the first ten keywords; keep them visually accurate.');
   if(!likelyNonEnglish(m))sections.compliance+=8;else tips.push('Translate non-English content to English.');
   if(!filler.test(title+' '+desc))sections.compliance+=4;else tips.push('Avoid promotional or unverifiable claims.');
-  if(title.length<=70&&desc.length<=200)sections.compliance+=3;else tips.push('Stay within the recommended title and description limits.');
+  if(title.length<70&&desc.length<=200)sections.compliance+=3;else tips.push('Stay within the recommended title and description limits.');
   let score=Object.values(sections).reduce((sum,x)=>sum+x,0);
   return {score,sections,tips:tips.slice(0,5)};
 }
 // Conservative local SEO tidy-up on AI output, not a search popularity estimator.
 // Never invent keywords. Keep the AI's order as the main signal and elevate obvious title terms
 // into the first ten when the AI placed them later. Manual keyword edits are never rewritten.
+function seoSingularWord(word){let w=String(word||'').toLowerCase().replace(/’/g,"'").replace(/'s$/,'');const irregular={children:'child',men:'man',women:'woman',people:'person',feet:'foot',teeth:'tooth',geese:'goose',mice:'mouse',leaves:'leaf',knives:'knife',wolves:'wolf',lives:'life',wives:'wife',tomatoes:'tomato',potatoes:'potato',heroes:'hero',babies:'baby',berries:'berry',families:'family',activities:'activity',stories:'story',classes:'class',boxes:'box',churches:'church',dishes:'dish',buses:'bus',statuses:'status'};if(irregular[w])return irregular[w];if(/^(?:christmas|business|glass|class|canvas|series|species|news|physics|mathematics|economics|scissors|trousers|glasses|mothering|grooming|reading|learning|teaching|booking|rebooking|wedding|morning|evening|spring|king|ring|thing|string|wing|swing|being|during)$/.test(w))return w;if(/ies$/.test(w)&&w.length>4)return w.slice(0,-3)+'y';if(/(?:ches|shes|sses|xes|zes)$/.test(w))return w.slice(0,-2);if(/oes$/.test(w)&&w.length>4)return w.slice(0,-2);if(/ves$/.test(w)&&w.length>4)return w.slice(0,-3)+'f';if(/s$/.test(w)&&!/ss$|us$|is$|ous$/.test(w)&&w.length>3)return w.slice(0,-1);return w;}
 function seoKeywordOrder(tags,title,description=''){
  const generic=/^(?:design element|design elements|graphic design|modern illustration|isolated composition|creative concept|flat design|vector illustration|stock illustration|digital art|creative background|modern design|graphic element|design resource)$/i;
- let clean=uniqueTags(tags.map(t=>String(t||'').toLowerCase().replace(/\s+/g,' ').trim()).filter(t=>t&&!generic.test(t)));
+ const banned=/\b(?:etsy|amazon|ebay|shopify|canva|adobe stock|shutterstock|freepik|vecteezy|dreamstime|depositphotos|istock|getty images|pinterest|instagram|tiktok|youtube|google|microsoft|facebook|whatsapp|telegram|spotify|netflix|commercial use|seller resources?|print[ -]on[ -]demand)\b/i;
+ const expand=tag=>{const clean=String(tag||'').toLowerCase().replace(/[-_/]+/g,' ').replace(/\s+/g,' ').trim();if(!clean||generic.test(clean)||banned.test(clean))return[];const parts=clean.split(/\s+/).filter(Boolean);if(parts.length<=2)return[parts.map(seoSingularWord).join(' ')];return parts.map(seoSingularWord).filter(w=>w.length>=2&&!/^(?:the|and|for|with|from|into|that|this|your|you)$/.test(w));};
+ let clean=uniqueTags(tags.flatMap(expand).filter(t=>t&&!generic.test(t)&&!banned.test(t)));
  const context=(title+' '+description+' '+clean.join(' ')).toLowerCase();const synonyms=[];
- if(/\bmothering sunday\b/.test(context))synonyms.push("uk mother's day",'mothering','mum');
+ if(/\bmothering sunday\b/.test(context))synonyms.push('mothering sunday','mother','mum');
  if(/\bautumn\b/.test(context))synonyms.push('fall');
  if(/\bfall\b/.test(context)&&/\b(leaf|leaves|harvest|pumpkin|season|autumnal)\b/.test(context))synonyms.push('autumn');
  if(/\borganisation\b/.test(context))synonyms.push('organization');
  if(/\borganization\b/.test(context))synonyms.push('organisation');
  if(/\bnursery\b/.test(context)&&/\b(teacher|classroom|school|education|children|kids|preschool|kindergarten)\b/.test(context))synonyms.push('preschool','kindergarten');
- clean=uniqueTags([...clean,...synonyms]);
- if(clean.length<2)return clean.slice(0,40);
- const plan=/\b(mothering sunday|mother'?s day|easter|christmas|halloween|valentine|ramadan|eid|seasonal|holiday)\b/.test(context)?{single:25,phrase:15}:/\b(tracker|labels?|gift tags?|badges?|worksheet|planner|checklist|choice board|voucher|certificate|reading log|clue cards?|flash ?cards?|template)\b/.test(context)?{single:24,phrase:16}:/\b(collection|clipart set|icon set|element set|sticker pack|pattern|seamless|decorative elements)\b/.test(context)?{single:28,phrase:12}:{single:30,phrase:10};
- const titleTokens=wordSet(title+' '+description);
- const enriched=clean.map((tag,index)=>{const kwTokens=wordSet(tag);let match=0;for(const w of kwTokens)if(titleTokens.has(w))match++;const specific=(kwTokens.size&&match/kwTokens.size>=.5)?2:0;const priority=Math.max(0,60-index)+match*5+specific;const wordCount=String(tag).trim().split(/\s+/).filter(Boolean).length;return{tag,index,priority,wordCount}});
+ clean=uniqueTags([...clean,...synonyms.flatMap(expand)]);
+ const titleTokens=new Set(words(title+' '+description).map(seoSingularWord));
+ const enriched=clean.map((tag,index)=>{const kwTokens=words(tag).map(seoSingularWord);let match=0;for(const w of kwTokens)if(titleTokens.has(w))match++;const priority=Math.max(0,70-index)+match*35+(kwTokens.length===2?10:0);return{tag,index,priority,wordCount:kwTokens.length,match}});
  const byPriority=(a,b)=>b.priority-a.priority||a.index-b.index;
- const singles=enriched.filter(x=>x.wordCount===1).sort(byPriority),phrases=enriched.filter(x=>x.wordCount>1).sort(byPriority);
- let selected=[...singles.slice(0,plan.single),...phrases.slice(0,plan.phrase)];
- if(selected.length<40){const chosen=new Set(selected);for(const item of enriched.filter(x=>!chosen.has(x)).sort(byPriority)){if(selected.length>=40)break;selected.push(item);chosen.add(item)}}
- const first=[...selected].sort(byPriority).slice(0,10),firstSet=new Set(first);
- return[...first,...selected.filter(x=>!firstSet.has(x)&&x.wordCount===1).sort(byPriority),...selected.filter(x=>!firstSet.has(x)&&x.wordCount>1).sort(byPriority)].map(x=>x.tag).slice(0,40);
+ const singles=enriched.filter(x=>x.wordCount===1).sort(byPriority),phrases=enriched.filter(x=>x.wordCount===2).sort(byPriority);
+ const phraseTarget=Math.min(4,Math.max(2,phrases.length));let selected=[...singles.slice(0,Math.max(0,30-phraseTarget)),...phrases.slice(0,phraseTarget)];
+ if(selected.length<30){const chosen=new Set(selected);for(const item of enriched.filter(x=>!chosen.has(x)).sort(byPriority)){if(selected.length>=30)break;if(item.wordCount===2&&selected.filter(x=>x.wordCount===2).length>=4)continue;selected.push(item);chosen.add(item)}}
+ if(selected.length===30){const chosen=new Set(selected);const roots=new Set(selected.flatMap(x=>words(x.tag).map(seoSingularWord)));for(const item of enriched.filter(x=>!chosen.has(x)).sort(byPriority)){if(selected.length>=40)break;if(item.wordCount===2&&selected.filter(x=>x.wordCount===2).length>=4)continue;const itemRoots=words(item.tag).map(seoSingularWord);if(!itemRoots.some(w=>!roots.has(w))||item.match<item.wordCount)continue;selected.push(item);chosen.add(item);itemRoots.forEach(w=>roots.add(w));}}
+ const first=selected.filter(x=>x.wordCount===1).sort(byPriority).slice(0,10),firstSet=new Set(first);
+ return[...first,...selected.filter(x=>!firstSet.has(x)&&x.wordCount===1).sort(byPriority),...selected.filter(x=>!firstSet.has(x)&&x.wordCount===2).sort(byPriority)].map(x=>x.tag).slice(0,40);
 }
 function normalizeMetadata(raw){
   const clean=s=>String(s==null?'':s).replace(/\s+/g,' ').trim();
   let tags=Array.isArray(raw.tags)?raw.tags:typeof raw.tags==='string'?tagsFromText(raw.tags):[];
   tags=uniqueTags(tags.flatMap(tag=>tagsFromText(tag))).slice(0,48);
-  let title=clean(raw.title).replace(/[,，]+/g,' '),description=clean(raw.description);
+  let title=clean(raw.title).replace(/[,，]+/g,' '),description=clean(raw.description);if(title.length>=70)title=title.slice(0,69).replace(/\s+\S*$/,'').trim();
   if(!title || !description || !tags.length)throw new Error('The AI returned incomplete metadata. Retry this image.');
   tags=seoKeywordOrder(tags,title,description);
   return {title,description,tags,adobeCategory:Number.isInteger(Number(raw.adobeCategory))&&Number(raw.adobeCategory)>=1&&Number(raw.adobeCategory)<=21?Number(raw.adobeCategory):null};
@@ -577,7 +579,7 @@ async function rasterizeSvg(file){
 }
 function apiError(err,status,text){const message=(text||'').slice(0,280);if(status===401||status===403)return new Error('Gemini authorization unavailable. Periksa API Key dan izin Gemini pada RIVIS.');if(status===429)return new Error('Gemini rate limit reached (429). Try again after some time.');if(status>=500)return new Error('Gemini service is temporarily unavailable ('+status+').');return new Error('Gemini API HTTP '+status+(message?': '+message:''))}
 async function fetchGeminiMetadata(base64Data,mimeType,extraEnglish=false,existingMetadata=null){
-  const payload={contents:[{role:'user',parts:[{text:SYSTEM_PROMPT+(extraEnglish?'\nIMPORTANT CORRECTION: The previous attempt did not fully comply. Generate all fields entirely in English.':'' )+(existingMetadata?'\nKEYWORD COMPLETENESS REFINEMENT: Your earlier image analysis produced '+existingMetadata.tags.length+' keywords. Inspect this same image again and add NEW truthful, non-duplicative buyer search terms so the final JSON has 30–40 entries (ideally 36) whenever supported. Retain the same main subject, title and description. Preserve the 10 most specific original keywords in the top positions; do not invent irrelevant terms. Existing metadata: '+JSON.stringify(existingMetadata):'')},{inlineData:{mimeType,data:base64Data}}]}],generationConfig:{responseMimeType:'application/json',responseSchema:{type:'OBJECT',properties:{title:{type:'STRING'},description:{type:'STRING'},tags:{type:'ARRAY',items:{type:'STRING'}},adobeCategory:{type:'INTEGER'}},required:['title','description','tags']}}};
+  const payload={contents:[{role:'user',parts:[{text:SYSTEM_PROMPT+(extraEnglish?'\nIMPORTANT CORRECTION: The previous attempt did not fully comply. Generate all fields entirely in English.':'' )+(existingMetadata?'\nKEYWORD COMPLETENESS REFINEMENT: Your earlier image analysis produced '+existingMetadata.tags.length+' keywords. Inspect this same image again and add NEW truthful, non-duplicative buyer search terms so the final JSON has 30 entries initially, maximum 40 only for genuinely distinct relevant terms whenever supported. Retain the same main subject, title and description. Preserve 10 singular one-word subject/style/title keywords in the top positions; only 2-4 two-word phrases total and no phrase of 3+ words; do not invent irrelevant terms. Existing metadata: '+JSON.stringify(existingMetadata):'')},{inlineData:{mimeType,data:base64Data}}]}],generationConfig:{responseMimeType:'application/json',responseSchema:{type:'OBJECT',properties:{title:{type:'STRING'},description:{type:'STRING'},tags:{type:'ARRAY',items:{type:'STRING'}},adobeCategory:{type:'INTEGER'}},required:['title','description','tags']}}};
   for(let attempt=1;attempt<=1;attempt++){
     let response;
     try{
