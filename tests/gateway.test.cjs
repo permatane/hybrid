@@ -2077,7 +2077,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.198');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.199');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2456,7 +2456,7 @@ test('date is main structure: exact metadata filename in YYYY-MM-DD folder, lega
   assert.match(support,/function localDateFolder/);
   assert.match(support,/dateFolder:localDateFolder\(\)/);
   assert.match(support,/uploadCloudImage\(idea,idea\.generatedImageUrl,'generated','',base,old\.cover,/,'raster master uses original base name without -edt');
-  assert.match(support,/filename:marker\.metadataFilename,svgFilename:marker\.assetFilename,\.\.\.marker,rasterFilename:/);
+  assert.match(support,/filename:marker\.metadataFilename,svgFilename:marker\.assetFilename,\.\.\.marker,primarySearchQuery:/);
   assert.doesNotMatch(support,/base\+'-cover'/);
   const dataSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/handlers/cloud-data.cjs'),'utf8');
   assert.match(dataSrc,/isInsideLibrary\(ctx\.token,ctx\.folderId,metadata\?\.parents/,'delete/GC parent check accepts date folder');
@@ -3010,6 +3010,35 @@ test('metadata SEO: dynamic one-word-majority composition, buyer/job first, Grap
  assert.match(support,/assetFolder:dateFolder\+'\/Files\/asset'/,'Card/Files/asset structure unchanged');
 });
 
+test('metadata SEO 9/10: research query lock, score, similarity gate, performance structure',()=>{
+ const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
+ const ai=fs.readFileSync(path.join(root,'hybrid/rivis.ai.js'),'utf8');
+ const start=support.indexOf('function getCardUniqueCode');
+ const end=support.indexOf('function checkForDuplicateConcept',start);
+ const api=vm.runInNewContext(support.slice(start,end)+'\n({normalizeAdobeStockMetadata,metadataSimilarityGate,metadataResearch,getMetadataAssetFilename})',{
+  state:{selectedCategory:null,selectedSubcategory:''},scanIpRisk:()=>[],isRasterIdea:()=>false,rasterSnapshot:()=>({format:'jpg'}),isOfflineDemo:()=>false,seriesSceneAssetIdea:(idea,scene)=>idea
+ });
+ const idea={ideaId:'idea_jmog',productionType:'single',suggestedAssetType:'Appointment Card Template',conceptName:'Dog grooming rebooking card',mainSubject:'happy dog with scissors comb shampoo towel paw',finalGenerationPrompt:'dog grooming appointment card scissors comb shampoo towel paw blank lines bath brush clipper dryer collar leash bone bubbles water care service visit next date time name phone booking reminder schedule customer business happy clean',targetBuyer:'independent dog groomers',designNeed:'rebooking appointment card',commercialUseCase:'pet salon rebooking',visualDifferentiation:'blank rebooking lines with grooming tools',seoResearch:{primarySearchQuery:'dog grooming appointment card',buyer:'independent dog groomers',job:'rebooking appointment card',format:'appointment card template',mustIncludeKeywords:['pet salon appointment','blank appointment card'],avoidKeywords:['christmas dog','beautiful'],market:'US/UK',seasonDeadline:''},performance:{views:200,downloads:10,accepted:true,rejected:false,uploadDate:'2026-12-23'}};
+ const singles=['dog','grooming','appointment','card','pet','salon','groomer','scissors','comb','shampoo','towel','paw','blank','editable','printable','rebooking','booking','reminder','schedule','customer','business','happy','clean','bath','brush','clipper','dryer','collar','leash','bone','bubble','bubbles','water','care','service','visit','next','date','time','name','phone','christmas','beautiful','animal','nature'];
+ const phrases=['dog grooming appointment card','pet salon appointment','blank appointment card','dog groomer business','grooming rebooking card','pet care reminder','dog salon booking','appointment reminder card','blank booking card','grooming appointment reminder','pet appointment card','dog bath service','salon customer card','next appointment card','printable appointment card','editable booking template','christmas dog','design element'];
+ const meta=api.normalizeAdobeStockMetadata(idea,{stockTitle:'Beautiful dog picture',keywords:[...singles,...phrases],adobeCategory:'Animals'});
+ assert.equal(meta.keywords[0],'dog grooming appointment card','primary query locked as keyword #1');
+ assert.ok(meta.keywords.slice(0,10).includes('pet salon appointment'),'must-include in first 10');
+ assert.ok(!meta.keywords.includes('christmas dog')&&!meta.keywords.includes('christmas')&&!meta.keywords.includes('beautiful')&&!meta.keywords.includes('animal'),'avoid/broad/irrelevant seasonal rejected');
+ assert.equal(meta.keywords.length,40);assert.equal(meta.keywords.filter(k=>!k.includes(' ')).length,24);assert.equal(meta.keywords.filter(k=>k.includes(' ')).length,16);
+ assert.equal(meta.adobeCategoryCode,8,'graphic product category priority');
+ assert.match(meta.stockTitle,/Dog Grooming Appointment Card/,'title leads with primary query');
+ assert.ok(meta.seoScore>=90,'SEO score target 9/10, got '+meta.seoScore+' '+JSON.stringify(meta.seoReport));
+ assert.equal(meta.seoStatus,'ready');
+ assert.equal(meta.performance.conversionRate,0.05);assert.equal(meta.performance.primarySearchQuery,'dog grooming appointment card');assert.equal(meta.performance.firstKeywords.length,10);
+ assert.match(api.getMetadataAssetFilename({...idea,metadata:meta}),/-edt\.svg$/,'metadata filename unchanged');
+ const gate=api.metadataSimilarityGate([{...idea,metadata:meta},{...idea,ideaId:'idea_copy',metadata:meta}]);
+ assert.equal(gate.status,'review');assert.ok(gate.warnings[0].primaryQuerySimilarity===1);assert.match(gate.fix,/not permanently blocked/);
+ assert.match(ai,/Primary Search Query/);assert.match(ai,/Must Include Keywords/);assert.match(ai,/Avoid Keywords/);assert.match(ai,/seoResearch/);
+ assert.match(support,/metadataSimilarityGate:metadataSimilarityGate\(withMetadata\)/);
+ assert.doesNotMatch(JSON.stringify(meta),/recraftPlan|commercialRights/,'forbidden fields not introduced');
+});
+
 test('asset edit marker: unedited SVG has no -edt, metadata keeps -edt.svg, consolidation/GC/dedupe recognize both',async()=>{
  const support=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  const start=support.indexOf('function getCardUniqueCode');
@@ -3024,7 +3053,7 @@ test('asset edit marker: unedited SVG has no -edt, metadata keeps -edt.svg, cons
  assert.deepEqual({...api.assetEditMarker({...idea,assetEditStatus:'edited'})},{assetFilename:'7b6q_modern_folk_hed-edt.svg',metadataFilename:'7b6q_modern_folk_hed-edt.svg',assetEditStatus:'edited'});
  assert.match(api.buildAdobeStockCsvRow(idea),/7b6q_modern_folk_hed-edt\.svg/,'CSV unchanged');
  // Manifest/data carry the marker; legacy filename/exportedFilename stay metadata names.
- assert.match(support,/filename:marker\.metadataFilename,svgFilename:marker\.assetFilename,\.\.\.marker,rasterFilename:/);
+ assert.match(support,/filename:marker\.metadataFilename,svgFilename:marker\.assetFilename,\.\.\.marker,primarySearchQuery:/);
  assert.match(support,/exportedFilename:editMarker\.metadataFilename,\.\.\.editMarker,packageVersion:2/);
  // Download helper contents/naming are untouched by the marker fields.
  const helper=support.slice(support.indexOf('async function helperCreateCardZipContent'),support.indexOf('function qualityDownloadNotice'));
