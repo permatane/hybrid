@@ -327,12 +327,15 @@ function rivisExactGraphicResourceFormat(idea={}){
 function rivisFormatKind(idea={}){
  const explicit=rivisExplicitFormatText(idea);
  const fallback=[idea.conceptName,idea.mainSubject,idea.designNeed,idea.commercialUseCase].filter(Boolean).join(' ').toLowerCase();
+ const asset=[idea.suggestedAssetType,idea.selectedAssetType,idea.assetType].filter(Boolean).join(' ').toLowerCase();
+ // Explicit isolated asset type wins over pattern/tile wording in the
+ // composition/concept: an isolated bouquet described with pattern words
+ // must run isolated/background proof, never tile proof (4VO2).
+ if(/\b(isolated|single element|cutout)\b/.test(asset))return 'isolated';
  const seamless=/\b(seamless|tileable|repeat[-\s]?ready|repeating(?:\s+(?:pattern|tile|motif))?|repeat(?:ing)?\s+(?:pattern|tile)|pattern\s+tile|tile\s+pattern|pattern)\b/;
  const seamlessFallback=/\b(seamless|tileable|repeat[-\s]?ready|repeating\s+(?:pattern|tile|motif)|repeat\s+(?:pattern|tile)|pattern\s+tile|tile\s+pattern)\b/;
  if(seamless.test(explicit)||seamlessFallback.test(fallback))return 'seamless';
  if(String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|element set|elements set|icon set|sticker pack|clipart set|set of)\b/.test(explicit))return 'collection';
- const asset=[idea.suggestedAssetType,idea.selectedAssetType,idea.assetType].filter(Boolean).join(' ').toLowerCase();
- if(/\b(isolated|single element|cutout)\b/.test(asset))return 'isolated';
  if(/\b(frame|border|wreath|greeting card frame)\b/.test(asset))return 'centre';
  if(/\b(frame|border|wreath|greeting card frame)\b/.test(explicit)&&!/\b(isolated|single element|cutout)\b/.test(explicit))return 'centre';
  if(/\b(isolated|single element|sticker|clipart|cutout|isolated object)\b/.test(explicit+' '+fallback))return 'isolated';
@@ -433,7 +436,7 @@ function rivisHasVectorProof(idea={},meta={}){
 function rivisDisplayHeading(idea={}){
  let heading=String(idea.conceptName||idea.mainSubject||'Untitled').replace(/\beucalytus\b/gi,'Eucalyptus');
  if(!rivisHasTileProofPass(idea))heading=heading.replace(/\bseamless\s+pattern\b/gi,'Pattern Tile').replace(/\b(?:seamless|tileable|repeating|repeat)\b/gi,'').replace(rivisFormatKind(idea)==='seamless'?/\bpattern\s+tile\b/gi:/$^/,'Pattern Tile');
- if(rivisFormatKind(idea)==='isolated')heading=heading.replace(/\b(?:centre|center)\s+frame\b/gi,'Isolated Object');
+ if(rivisFormatKind(idea)==='isolated')heading=heading.replace(/\b(?:centre|center)\s+frame\b/gi,'Isolated Object').replace(/\b(?:seamless\s+pattern|pattern\s+tile|seamless|tileable|repeating|repeat|pattern|tile)\b/gi,'Isolated Object');
  if(!rivisHasIsolatedProofPass(idea)&&rivisFormatKind(idea)!=='isolated')heading=heading.replace(/\bisolated\b/gi,'');
  if(!rivisHasCentreProofPass(idea))heading=heading.replace(/\bcopy\s+space\b/gi,'');
  return heading.replace(/\s+/g,' ').trim()||'Untitled';
@@ -590,11 +593,11 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
   if(words.includes('eucalytus'))filler.push('"'+keyword+'" is a typo; use "eucalyptus"');
   const formatProven=(['editable','printable'].includes(term)&&/\b(template|worksheet|planner|checklist|label|tag|badge|tracker)\b/.test(formatText))
    ||(term==='blank'&&/\b(blank|template|label|tag|frame|card)\b/.test(formatText+' '+visibleText))
-   ||(term==='isolated'&&rivisHasIsolatedProofPass(idea))
+   ||(term==='isolated'&&rivisFormatKind(idea)==='isolated'&&rivisHasIsolatedProofPass(idea))
    ||(term==='clipart'&&/\bclipart\b/.test(formatText)&&rivisHasIsolatedProofPass(idea))
    ||(term==='template'&&/\btemplate\b/.test(formatText))
-   ||(['pattern','tile','repeat','seamless'].includes(term)&&rivisHasTileProofPass(idea))
-   ||(['centre','center','empty','space','frame','border'].includes(term)&&rivisHasCentreProofPass(idea))
+   ||(['pattern','tile','repeat','seamless'].includes(term)&&rivisFormatKind(idea)==='seamless'&&rivisHasTileProofPass(idea))
+   ||(['centre','center','empty','space','frame','border'].includes(term)&&rivisFormatKind(idea)==='centre'&&rivisHasCentreProofPass(idea))
    ||(['greeting','card'].includes(term)&&/\b(greeting card|appointment card|template|card template)\b/.test(formatText))
    ||(term==='object'&&rivisHasIsolatedProofPass(idea))
    ||(['texture','background'].includes(term)&&typeof rivisExactGraphicResourceFormat==='function'&&rivisExactGraphicResourceFormat(idea)&&new RegExp('\\b'+term+'\\b').test([idea.suggestedAssetType,idea.selectedAssetType,idea.assetType].filter(Boolean).join(' ').toLowerCase()))
@@ -632,7 +635,7 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
  const claimText=keywords.join(' ').toLowerCase();
  if(/\bvector\b/.test(claimText)&&!rivisHasVectorProof(idea,meta))
   failures.push('FAIL vector claim before converted vector file is proven.');
- if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/.test(claimText)&&!rivisHasTileProofPass(idea))
+ if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/.test(claimText)&&(rivisFormatKind(idea)!=='seamless'||!rivisHasTileProofPass(idea)))
   failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
  if(rivisFormatKind(idea)==='seamless'&&/\b(repeat|tile)\b/.test(claimText)&&!rivisHasTileProofPass(idea)
   &&!failures.some(f=>f.includes('seamless/repeat/tile claim')))
@@ -654,7 +657,7 @@ function rivisMetadataSemanticFailures(idea={},meta={}){
  if(weird.length)failures.push('FAIL weird/non-visible keyword rejected: '+weird.join(', ')+'.');
  failures.push(...rivisKeywordQualityFailures(idea,meta,keywords,title));
  if(/\bvector\b/i.test(title)&&!rivisHasVectorProof(idea,meta))failures.push('FAIL vector claim before converted vector file is proven.');
- if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/i.test(title)&&!rivisHasTileProofPass(idea))failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
+ if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/i.test(title)&&(rivisFormatKind(idea)!=='seamless'||!rivisHasTileProofPass(idea)))failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
  if(rivisFormatKind(idea)==='seamless'&&/\b(repeat|tile)\b/i.test(title)&&!rivisHasTileProofPass(idea)
   &&!failures.some(f=>f.includes('seamless/repeat/tile claim')))failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
  if(/\bisolated\b/i.test(title)&&!rivisHasIsolatedProofPass(idea))failures.push('FAIL isolated claim before isolated/background proof passes.');
@@ -799,11 +802,14 @@ function rivisFormatProofFromPixels(pixels,width,height,idea={}){
    innerHorizontal.push((pixelDiff(px(x,0),px(x,1))+pixelDiff(px(x,height-2),px(x,height-1)))/2);
   }
   const v=stats(vertical),h=stats(horizontal),sv=stats(seamVertical),iv=stats(innerVertical),sh=stats(seamHorizontal),ih=stats(innerHorizontal);
-  const seamFail=(seam,inner)=>seam.mean>Math.max(28,inner.mean*2.4+8)||seam.p95>Math.max(100,inner.p95*2.6+20);
+  const seamFail=(seam,inner)=>seam.mean>Math.max(18,inner.mean*1.8+6)||seam.p95>Math.max(70,inner.p95*2+15);
   const verticalFail=seamFail(sv,iv);
   const horizontalFail=seamFail(sh,ih);
   const area=verticalFail&&horizontalFail?'tepi kiri-kanan dan atas-bawah':verticalFail?'tepi kiri-kanan':horizontalFail?'tepi atas-bawah':'';
-  if(verticalFail||horizontalFail)
+  const ambiguous=!verticalFail&&!horizontalFail&&(v.mean>10||h.mean>10||v.p95>45||h.p95>45);
+  if(ambiguous)
+   fail('Seamless tile 2×2','Tile proof 2×2/tepi berlawanan REVIEW ambigu: kontinuitas tepi belum cukup ketat (kiri-kanan rata-rata '+v.mean.toFixed(1)+'/p95 '+v.p95.toFixed(1)+', atas-bawah rata-rata '+h.mean.toFixed(1)+'/p95 '+h.p95.toFixed(1)+'); zoom tepi/cek visual manusia, klaim seamless belum terbukti, jangan Ready.');
+  else if(verticalFail||horizontalFail)
    fail('Seamless tile 2×2','Tile proof 2×2/tepi berlawanan FAIL di '+area+': motif terpotong/bergeser atau kontinuitas seam putus (kiri-kanan rata-rata '+v.mean.toFixed(1)+'/p95 '+v.p95.toFixed(1)+', seam '+sv.mean.toFixed(1)+' vs interior '+iv.mean.toFixed(1)+'; atas-bawah rata-rata '+h.mean.toFixed(1)+'/p95 '+h.p95.toFixed(1)+', seam '+sh.mean.toFixed(1)+' vs interior '+ih.mean.toFixed(1)+'); klaim seamless belum terbukti, jangan Ready.');
   else pass('Seamless tile 2×2','Tile proof 2×2/tepi berlawanan PASS: kiri-kanan rata-rata '+v.mean.toFixed(1)+'/p95 '+v.p95.toFixed(1)+', atas-bawah rata-rata '+h.mean.toFixed(1)+'/p95 '+h.p95.toFixed(1)+', seam kontinu.');
  };
