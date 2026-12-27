@@ -689,3 +689,96 @@ test('isolated bersih dengan kantong background sama tetap PASS; opsi ON tidak k
   }).join('\n');
   assert.doesNotMatch(failures, /contradicts Gradasi OFF|contradicts No Text ON/);
 });
+
+test('N8YK/LOTI/GSVK Category floral konsisten 14, exact graphic 8, ambigu 0', () => {
+  const cards = [
+    {
+      code: 'N8YK', mainSubject: 'botanical floral leaf motif',
+      suggestedAssetType: 'Seamless Pattern Tile',
+      suggestedComposition: 'repeating pattern tile on solid background',
+      visualPreflight: { status: 'PASS', score: 92, manualChecks: ['Format proof: PASS — Seamless tile 2×2: seam kontinu.'], stockReadiness: { status: 'READY' } },
+    },
+    {
+      code: 'LOTI', mainSubject: 'folk floral wildflower wreath',
+      suggestedAssetType: 'Wreath Frame',
+      suggestedComposition: 'empty centre copy space on solid background texture',
+      visualPreflight: { status: 'PASS', score: 98, manualChecks: ['Format proof: PASS — Copy-space/centre: Area kosong terbukti.'], stockReadiness: { status: 'READY' } },
+    },
+    {
+      code: 'GSVK', mainSubject: 'botanical floral bouquet',
+      suggestedAssetType: 'Isolated Object',
+      suggestedComposition: 'isolated object on solid background',
+      visualPreflight: { status: 'PASS', score: 97, manualChecks: ['Format proof: PASS — Isolated/background: Background konsisten dan margin subjek aman.'], stockReadiness: { status: 'READY' } },
+    },
+  ];
+  for (const idea of cards) {
+    assert.equal(API.resolveAdobeCategoryCode(idea, { adobeCategoryCode: 8 }), 14, idea.code);
+    assert.equal(API.isGraphicResourceMetadata(idea, {}), false, idea.code);
+  }
+  assert.equal(API.resolveAdobeCategoryCode({
+    mainSubject: 'floral bouquet', suggestedAssetType: 'Background Texture',
+    suggestedComposition: 'full frame background texture',
+  }, {}), 8, 'exact background/texture product tetap Graphic Resources');
+  assert.equal(API.resolveAdobeCategoryCode({
+    mainSubject: 'floral bouquet', suggestedAssetType: 'Printable Template',
+  }, {}), 8, 'exact template tetap Graphic Resources');
+  const ambiguous = {
+    mainSubject: 'abstract shape', suggestedAssetType: 'Isolated Object',
+    suggestedComposition: 'isolated object on solid background',
+  };
+  assert.equal(API.resolveAdobeCategoryCode(ambiguous, { adobeCategoryCode: 14 }), 0);
+  assert.ok(API.rivisMetadataSemanticFailures(ambiguous, {
+    stockTitle: 'Abstract Shape', keywords: ['abstract', 'shape'], adobeCategoryCode: 14,
+  }).some(f => /category is ambiguous.*Needs review/.test(f)));
+});
+
+test('keyword lemah exact/varian/frasa ditolak, sah bertahan, kurang 30 CSV terkunci', () => {
+  const idea = {
+    mainSubject: 'folk floral wildflower wreath',
+    conceptName: 'Floral wildflower wreath frame',
+    suggestedAssetType: 'Wreath Frame',
+    suggestedComposition: 'empty centre copy space on solid background',
+    creativeDirection: 'folk flat illustration',
+    supportingElements: 'botanical wildflower leaf stem petal bloom berry',
+    finalGenerationPrompt: 'folk floral botanical wildflower wreath leaf stem petal bloom berry sage cream flat illustration using featuring avoiding any raster texture none strictly fill',
+    visualPreflight: { status: 'PASS', score: 98, manualChecks: ['Format proof: PASS — Copy-space/centre: Area kosong terbukti.'], stockReadiness: { status: 'READY' } },
+  };
+  const weak = ['using', 'featuring', 'avoiding', 'any', 'raster', 'texture', 'none', 'strictly', 'fill',
+    'use', 'used', 'feature', 'avoid', 'fills', 'textures', 'using floral', 'featuring leaf'];
+  const good = ['wreath', 'wildflower', 'floral', 'botanical', 'leaf', 'stem', 'petal', 'bloom',
+    'berry', 'folk', 'flat', 'sage', 'cream'];
+  const failures = API.rivisMetadataSemanticFailures(idea, {
+    stockTitle: 'Floral Wildflower Wreath',
+    keywords: [...good, ...weak],
+    adobeCategoryCode: 8,
+  }).join('\n');
+  for (const term of ['using', 'featuring', 'avoiding', 'any', 'raster', 'texture', 'none', 'strictly', 'fill']) {
+    assert.match(failures, new RegExp(`"${term}" is filler`), term);
+  }
+  assert.match(failures, /category 8 does not match.*expected 14/);
+  const normalized = API.normalizeAdobeStockMetadata(idea, {
+    stockTitle: 'Floral Wildflower Wreath Using Texture',
+    keywords: [...good, ...weak],
+    adobeCategoryCode: 8,
+  });
+  assert.equal(normalized.adobeCategoryCode, 14);
+  assert.doesNotMatch(normalized.stockTitle, /using|raster|strictly/i);
+  for (const term of weak) assert.ok(!normalized.keywords.includes(term), term);
+  for (const term of good) assert.ok(normalized.keywords.includes(term), term);
+  assert.ok(normalized.keywords.length < 30, 'keyword sah kurang tidak dipadding filler');
+  assert.ok(API.metadataValidator(idea, normalized).failCount > 0);
+  assert.equal(API.rivisCsvExportGate(idea, normalized, API.metadataValidator(idea, normalized).failCount).ready, false);
+  assert.equal(API.rivisCsvReady(idea, normalized, 0), false, 'proof PASS saja tidak membuka CSV bila keyword <30');
+
+  const textureProduct = {
+    mainSubject: 'abstract texture', suggestedAssetType: 'Background Texture',
+    suggestedComposition: 'full frame background texture',
+    finalGenerationPrompt: 'abstract texture background',
+  };
+  const textureFailures = API.rivisMetadataSemanticFailures(textureProduct, {
+    stockTitle: 'Abstract Background Texture',
+    keywords: ['abstract', 'background', 'texture'],
+    adobeCategoryCode: 8,
+  }).join('\n');
+  assert.doesNotMatch(textureFailures, /"texture" is filler|"background" is filler/);
+});
