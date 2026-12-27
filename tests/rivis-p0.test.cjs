@@ -782,3 +782,102 @@ test('keyword lemah exact/varian/frasa ditolak, sah bertahan, kurang 30 CSV terk
   }).join('\n');
   assert.doesNotMatch(textureFailures, /"texture" is filler|"background" is filler/);
 });
+
+test('NI96/5PPY/OKEM keyword lemah baru ditolak, Category/proof/CSV gate tetap', () => {
+  const weak = ['influence', 'small', 'field', 'shape', 'intentional', 'rhythm',
+    'clean', 'sharp', 'solid', 'friendly', 'edge', 'blocking'];
+  const cards = [
+    {
+      code: 'NI96', mainSubject: 'botanical floral leaf motif',
+      conceptName: 'Floral leaf seamless pattern',
+      suggestedAssetType: 'Seamless Pattern Tile',
+      suggestedComposition: 'repeating pattern tile on solid background',
+      creativeDirection: 'folk flat illustration',
+      supportingElements: 'botanical floral leaf stem petal bloom berry',
+      finalGenerationPrompt: 'folk floral leaf pattern solid background clean paths svg friendly sharp edge intentional rhythm influence blocking small field shape',
+      visualPreflight: { status: 'PASS', score: 92, manualChecks: ['Format proof: PASS — Seamless tile 2×2: seam kontinu.'], stockReadiness: { status: 'READY' } },
+    },
+    {
+      code: '5PPY', mainSubject: 'folk floral wildflower wreath',
+      conceptName: 'Floral wildflower wreath frame',
+      suggestedAssetType: 'Wreath Frame',
+      suggestedComposition: 'empty centre copy space on solid background',
+      creativeDirection: 'folk flat illustration',
+      supportingElements: 'botanical wildflower leaf stem petal bloom berry',
+      finalGenerationPrompt: 'folk floral wreath solid background clean paths svg friendly sharp edge intentional rhythm influence blocking small field shape',
+      visualPreflight: { status: 'PASS', score: 95, manualChecks: ['Format proof: PASS — Copy-space/centre: Area kosong terbukti.'], stockReadiness: { status: 'READY' } },
+    },
+    {
+      code: 'OKEM', mainSubject: 'botanical floral bouquet',
+      conceptName: 'Floral bouquet isolated object',
+      suggestedAssetType: 'Isolated Object',
+      suggestedComposition: 'isolated object on solid background',
+      creativeDirection: 'folk flat illustration',
+      supportingElements: 'botanical floral leaf stem petal bloom berry',
+      finalGenerationPrompt: 'folk floral bouquet solid background clean paths svg friendly sharp edge intentional rhythm influence blocking small field shape',
+      visualPreflight: { status: 'REVIEW', score: 90, manualChecks: ['Format proof: REVIEW — Isolated/background: kantong tertutup bukan background terhubung ke tepi.'], stockReadiness: { status: 'REVIEW' } },
+    },
+  ];
+  const good = ['floral', 'botanical', 'leaf', 'stem', 'petal', 'bloom', 'berry', 'folk', 'flat'];
+  for (const idea of cards) {
+    assert.equal(API.resolveAdobeCategoryCode(idea, { adobeCategoryCode: 8 }), 14, idea.code);
+    const failures = API.rivisMetadataSemanticFailures(idea, {
+      stockTitle: 'Floral Botanical Leaf', keywords: [...good, ...weak], adobeCategoryCode: 14,
+    }).join('\n');
+    for (const term of weak) assert.match(failures, new RegExp(`"${term}" is filler`), `${idea.code} ${term}`);
+    const normalized = API.normalizeAdobeStockMetadata(idea, {
+      stockTitle: 'Floral Botanical Leaf Influence Intentional',
+      keywords: [...good, ...weak], adobeCategoryCode: 14,
+    });
+    for (const term of weak) assert.ok(!normalized.keywords.includes(term), `${idea.code} normalized ${term}`);
+    assert.doesNotMatch(normalized.stockTitle, /influence|intentional/i, idea.code);
+    assert.ok(normalized.keywords.length < 30, `${idea.code} tidak dipadding`);
+    assert.equal(API.rivisCsvExportGate(idea, normalized, API.metadataValidator(idea, normalized).failCount).ready, false, idea.code);
+    assert.equal(API.rivisCsvReady(idea, normalized, 0), false, `${idea.code} CSV terkunci keyword <30`);
+  }
+});
+
+test('keyword lemah varian/frasa ditolak; sah spesifik bertahan', () => {
+  const idea = {
+    mainSubject: 'folk floral wildflower wreath', conceptName: 'Floral wreath frame',
+    suggestedAssetType: 'Wreath Frame', suggestedComposition: 'empty centre on solid background',
+    creativeDirection: 'folk flat illustration',
+    supportingElements: 'botanical wildflower leaf stem petal',
+    finalGenerationPrompt: 'folk floral wreath solid background clean paths svg friendly',
+    visualPreflight: { status: 'PASS', score: 95, manualChecks: ['Format proof: PASS — Copy-space/centre: Area kosong terbukti.'], stockReadiness: { status: 'READY' } },
+  };
+  const variants = ['influenced', 'influencing', 'intentionally', 'smaller', 'smallest',
+    'fields', 'shapes', 'rhythmic', 'cleaned', 'cleaning', 'sharply', 'sharpness',
+    'solidly', 'friendlier', 'friendliest', 'edges', 'edged',
+    'influence floral', 'intentional design', 'blocking leaf', 'small floral',
+    'solid background', 'clean path', 'friendly fox', 'sharp edge'];
+  const failures = API.rivisMetadataSemanticFailures(idea, {
+    stockTitle: 'Floral Wildflower Wreath', keywords: ['wreath', 'floral', ...variants], adobeCategoryCode: 14,
+  }).join('\n');
+  for (const term of variants) assert.match(failures, new RegExp(`"${term}" is filler`), term);
+  const normalized = API.normalizeAdobeStockMetadata(idea, {
+    stockTitle: 'Floral Wildflower Wreath', keywords: ['wreath', 'floral', 'wildflower', ...variants], adobeCategoryCode: 14,
+  });
+  for (const term of variants) assert.ok(!normalized.keywords.includes(term), `normalized ${term}`);
+
+  // Sah spesifik: terbukti subjek/detail/style/format, bukan prompt leakage.
+  const proven = [
+    [{ mainSubject: 'wildflower field', conceptName: 'Wildflower field scene', supportingElements: 'wildflower grass' }, 'field'],
+    [{ mainSubject: 'geometric shape set', conceptName: 'Geometric shape collection', suggestedAssetType: 'Element Set' }, 'shape'],
+    [{ mainSubject: 'small cottage', conceptName: 'Small cottage garden' }, 'small'],
+    [{ mainSubject: 'drum music rhythm', conceptName: 'Music rhythm drum', supportingElements: 'drum beat' }, 'rhythm'],
+    [{ mainSubject: 'botanical leaf', conceptName: 'Botanical leaf', creativeDirection: 'clean minimal line illustration' }, 'clean'],
+    [{ mainSubject: 'hawthorn branch', conceptName: 'Hawthorn branch', detailFocus: 'sharp thorn detail' }, 'sharp'],
+    [{ mainSubject: 'abstract solid color', conceptName: 'Solid color background', suggestedAssetType: 'Background Texture' }, 'solid'],
+    [{ mainSubject: 'friendly fox', conceptName: 'Friendly fox character' }, 'friendly'],
+    [{ mainSubject: 'paper frame', conceptName: 'Paper frame', detailFocus: 'deckle edge paper border' }, 'edge'],
+    [{ mainSubject: 'floral bouquet', conceptName: 'Floral bouquet', creativeDirection: 'color blocking folk illustration' }, 'color blocking'],
+  ];
+  for (const [partial, term] of proven) {
+    const provenIdea = { creativeDirection: 'folk flat illustration', supportingElements: '', ...partial };
+    const f = API.rivisMetadataSemanticFailures(provenIdea, {
+      stockTitle: partial.conceptName, keywords: [term], adobeCategoryCode: 14,
+    }).join('\n');
+    assert.doesNotMatch(f, new RegExp(`"${term}" is filler`), `sah ${term}: ${f}`);
+  }
+});
