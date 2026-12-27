@@ -1102,7 +1102,7 @@ test('Discover Auto Generate checkbox is beside Idea Count, persists OFF by defa
  assert.match(source,/#ideaDiscoverActionBar\.is-compact #discoverAutoGenerateControl/);
 });
 
-test('Discover Auto Generate schedules Image All and Meta All once, never cancels a running batch',async()=>{
+test('Discover Auto Generate schedules Image All first, Meta All after image final, never cancels a running batch',async()=>{
  const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  const start=source.indexOf("const DISCOVER_AUTO_GENERATE_KEY='rvis_discover_auto_generate_v1';");
  const end=source.indexOf('\nfunction setDiscoverBarCollapsed(',start);
@@ -1125,16 +1125,22 @@ test('Discover Auto Generate schedules Image All and Meta All once, never cancel
  assert.equal(timers.length,1,'Duplicate scheduling must be prevented');
  timers.shift()();
  await new Promise(resolve=>setImmediate(resolve));
- assert.deepEqual(runs,['image','meta']);
+ assert.deepEqual(runs,['image'],'Meta All must wait for image final + Visual Preflight');
+ api.resumePendingDiscoverAutoBatch('images');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(runs,['image','meta'],'Meta All starts after Image All finishes');
  batchState.images={abort:()=>{throw Error('Existing Image All must not be cancelled');}};
  api.scheduleDiscoverAutoGeneration();
  timers.shift()();
  await new Promise(resolve=>setImmediate(resolve));
- assert.deepEqual(runs,['image','meta','meta'],'Only idle Meta All should launch');
+ assert.deepEqual(runs,['image','meta'],'Running Image All must not be cancelled and Meta All must wait');
  batchState.images=null;
  api.resumePendingDiscoverAutoBatch('images');
  await new Promise(resolve=>setImmediate(resolve));
- assert.deepEqual(runs,['image','meta','meta','image'],'Queued Image All must resume when prior batch finishes');
+ assert.deepEqual(runs,['image','meta','image'],'Queued Image All must resume when prior batch finishes');
+ api.resumePendingDiscoverAutoBatch('images');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(runs,['image','meta','image','meta'],'Queued Meta All follows the resumed Image All');
  api.setDiscoverAutoGenerate(false);
  api.scheduleDiscoverAutoGeneration();timers.shift()();
  await new Promise(resolve=>setImmediate(resolve));
@@ -1206,7 +1212,7 @@ test('Discover checkbox is labeled Auto Process in UI, accessibility and notific
  const source=fs.readFileSync(path.join(root,'hybrid/rivis.support.js'),'utf8');
  assert.match(source,/Auto<br\/>Process/);
  assert.match(source,/Auto Process Image All dan Meta All/);
- assert.match(source,/Auto Process: Image All dan Meta All dimulai/);
+ assert.match(source,/Auto Process: Image All dulu; Meta All sesudah image final/);
  assert.match(source,/Auto Process aktif: batch yang masih berjalan/);
  assert.doesNotMatch(source,/Auto<br\/>Generate|aria-label=\\\"Auto Generate Image All dan Meta All/);
  assert.match(source,/DISCOVER_AUTO_GENERATE_KEY/,'Existing storage key is preserved for user preferences');
@@ -2077,7 +2083,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.200');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.201');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2983,9 +2989,13 @@ test('metadata gate: 30-40 singular composition, first-10 singular, Graphic Reso
   const plan=api.metadataKeywordPlan(idea,{});
   assert.deepEqual({single:plan.single,phrase:plan.phrase,kind:plan.kind},{single,phrase,kind});
   const meta=api.normalizeAdobeStockMetadata(idea,{stockTitle:idea.conceptName,keywords:candidates,adobeCategory:'Animals'});
-  assert.ok(meta.keywords.length>=30&&meta.keywords.length<=40,kind+' keeps 30-40 after dedupe/filter');
+  // P0: this mixed candidate pool is rejected where irrelevant instead of
+  // padded to 30; validator fails honestly and metadata cannot become Ready.
+  // The research-query case below supplies a truthful pool and reaches 30.
+  assert.ok(meta.keywords.length<=40,kind+' never exceeds 40 after dedupe/filter');
+  if(meta.keywords.length<30)assert.ok(meta.seoReport.validator.failCount>0,kind+' under-30 metadata is not Ready');
   assert.ok(meta.keywords.filter(k=>!k.includes(' ')).length>=meta.keywords.length-4,kind+' one-word count');
-  assert.ok(meta.keywords.filter(k=>k.includes(' ')).length>=2&&meta.keywords.filter(k=>k.includes(' ')).length<=4,kind+' phrase count');assert.ok(meta.keywords.slice(0,10).every(k=>!k.includes(' ')),kind+' first 10 one-word');assert.ok(!meta.keywords.some(k=>k.trim().split(/\s+/).length>2),kind+' no 3+ word phrase');
+  assert.ok(meta.keywords.filter(k=>k.includes(' ')).length>=2&&meta.keywords.filter(k=>k.includes(' ')).length<=4,kind+' phrase count');if(meta.keywords.filter(k=>!k.includes(' ')).length>=10)assert.ok(meta.keywords.slice(0,10).every(k=>!k.includes(' ')),kind+' first 10 one-word');assert.ok(!meta.keywords.some(k=>k.trim().split(/\s+/).length>2),kind+' no 3+ word phrase');
   assert.ok(single>phrase,'one-word tags are majority');
   assert.equal(meta.adobeCategoryCode,8,kind+' graphic product category overrides subject');
   assert.ok(!meta.keywords.some(k=>['design element','graphic design','modern illustration','isolated composition','creative concept'].includes(k)),'generic phrases suppressed');
