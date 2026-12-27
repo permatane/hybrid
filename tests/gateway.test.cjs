@@ -2083,7 +2083,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.201');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.202');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2997,14 +2997,14 @@ test('metadata gate: 30-40 singular composition, first-10 singular, Graphic Reso
   assert.ok(meta.keywords.filter(k=>!k.includes(' ')).length>=meta.keywords.length-4,kind+' one-word count');
   assert.ok(meta.keywords.filter(k=>k.includes(' ')).length>=2&&meta.keywords.filter(k=>k.includes(' ')).length<=4,kind+' phrase count');if(meta.keywords.filter(k=>!k.includes(' ')).length>=10)assert.ok(meta.keywords.slice(0,10).every(k=>!k.includes(' ')),kind+' first 10 one-word');assert.ok(!meta.keywords.some(k=>k.trim().split(/\s+/).length>2),kind+' no 3+ word phrase');
   assert.ok(single>phrase,'one-word tags are majority');
-  assert.equal(meta.adobeCategoryCode,8,kind+' graphic product category overrides subject');
+  assert.equal(meta.adobeCategoryCode,kind==='single'?1:8,kind+' category follows functional graphic product or visible subject');
   assert.ok(!meta.keywords.some(k=>['design element','graphic design','modern illustration','isolated composition','creative concept'].includes(k)),'generic phrases suppressed');
  }
  const teacher=api.normalizeAdobeStockMetadata(cases[1][0],{stockTitle:'Teacher reading reward badges for classroom',keywords:candidates,adobeCategory:'People'});
  const first10=teacher.keywords.slice(0,10).join(' ');
  assert.match(first10,/teacher/);assert.match(first10,/classroom|reward/);assert.match(first10,/badge|badges|printable|editable/);
- assert.ok(teacher.keywords.includes('preschool')&&teacher.keywords.includes('kindergarten'),'nursery education synonyms selective');
- assert.ok(teacher.keywords.includes('fall')&&teacher.keywords.includes('organization'),'autumn/organisation synonyms selective');
+ assert.ok(!teacher.keywords.includes('preschool')&&!teacher.keywords.includes('kindergarten'),'nursery synonyms need visible nursery context');
+ assert.ok(!teacher.keywords.includes('fall')&&!teacher.keywords.includes('organization'),'seasonal/spelling synonyms need visible counterpart');
  const mothering=api.normalizeAdobeStockMetadata(cases[2][0],{stockTitle:'Mothering Sunday blank gift tags',keywords:candidates,adobeCategory:'Plants and Flowers'});
  assert.ok(mothering.keywords.includes('mothering sunday'),'Mothering Sunday two-word synonym');assert.ok(!mothering.keywords.includes("uk mother's day"),'3-word synonym rejected');
  const photo=api.normalizeAdobeStockMetadata({outputMode:'photo',suggestedAssetType:'Commercial Photography',conceptName:'Cat portrait',mainSubject:'grey cat portrait'},{stockTitle:'Grey cat portrait',keywords:['cat','portrait','grey'],adobeCategory:'Animals'});
@@ -3044,7 +3044,7 @@ test('metadata gate: research query split, validator 0 FAIL ready, similarity ga
  assert.match(api.getMetadataAssetFilename({...idea,metadata:meta}),/-edt\.svg$/,'metadata filename unchanged');
  const banned=api.normalizeAdobeStockMetadata(idea,{stockTitle:'Dog grooming appointment card template for independent groomer business',keywords:['etsy','commercial use','seller resource','print on demand','dogs','badges',...singles,...phrases],adobeCategory:'Animals'});
  assert.ok(!banned.keywords.some(k=>/etsy|commercial use|seller resource|print on demand/.test(k)),'hard-banned terms removed');assert.ok(!banned.keywords.includes('dogs')&&!banned.keywords.includes('badges'),'plural keywords singularized');
- const invalid=api.normalizeAdobeStockMetadata({...idea,seoResearch:{...idea.seoResearch,primarySearchQuery:''}},{stockTitle:'x'.repeat(90),keywords:['dog'],adobeCategory:'Animals'});
+ const invalid=api.normalizeAdobeStockMetadata({...idea,conceptName:'Dog',mainSubject:'dog',finalGenerationPrompt:'dog',seoResearch:{...idea.seoResearch,primarySearchQuery:'',mustIncludeKeywords:[]}},{stockTitle:'x'.repeat(90),keywords:['dog'],adobeCategory:'Animals'});
  assert.ok(invalid.stockTitle.length<70,'title hard gate truncates under 70');assert.ok(invalid.seoReport.validator.failCount>0);assert.notEqual(invalid.seoStatus,'ready','ready requires validator 0 FAIL');
  const gate=api.metadataSimilarityGate([{...idea,metadata:meta},{...idea,ideaId:'idea_copy',metadata:meta}]);
  assert.equal(gate.status,'review');assert.ok(gate.warnings[0].primaryQuerySimilarity===1);assert.match(gate.fix,/not permanently blocked/);
