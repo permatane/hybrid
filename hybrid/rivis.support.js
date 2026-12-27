@@ -536,13 +536,40 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
   if(term==='flat design')return /\bflat\b/.test(styleText+' '+visibleText);
   if(term==='copy space')return rivisHasCentreProofPass(idea);
   if(term==='mothering sunday')return visibleText.includes('mothering sunday');
+  if(/^(?:color|colour) blocking$/.test(term))return new RegExp('\\b'+term.replace(' ','\\s+')+'\\b').test([idea.mainSubject,idea.conceptName,idea.creativeDirection,idea.style].filter(Boolean).join(' ').toLowerCase());
   const subjectPhrase=normalizeTerm(idea.mainSubject||'').join(' ');
   return term===subjectPhrase;
  };
- const hardFiller=new Set(['using','use','used','featuring','feature','avoiding','avoid','any','none','strictly','raster','fill','without','including','include','containing','contain','depicting','showing','ensuring','exactly','precisely','various','several','unique','perfect','ideal','suitable','versatile','sleek','curated','innovative','solution','storytelling','harmonious','eye catching','professional asset','creative concept','design resource','visual communication','marketing','branding','commercial','editorial','banner','social','media','workplace','growth','reusable']);
- const conditionalFiller=new Set(['texture','commercial','marketing','branding','editorial','banner','social','media','print','contemporary','professional','contrast','balanced','framing','studio','lifestyle','business','growth','artistic','element','resource','shapes','colors','colour','workplace','concept','layout','digital','reusable','ornamental','festive','seasonal','classroom','teacher','nursery','preschool','kindergarten','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless']);
+ const hardFiller=new Set(['influence','influenced','influencing','intentional','intentionally','blocking','using','use','used','featuring','feature','avoiding','avoid','any','none','strictly','raster','fill','without','including','include','containing','contain','depicting','showing','ensuring','exactly','precisely','various','several','unique','perfect','ideal','suitable','versatile','sleek','curated','innovative','solution','storytelling','harmonious','eye catching','professional asset','creative concept','design resource','visual communication','marketing','branding','commercial','editorial','banner','social','media','workplace','growth','reusable']);
+ const conditionalFiller=new Set(['small','smaller','smallest','field','shape','rhythm','rhythmic','clean','cleaned','cleaning','sharp','sharply','sharpness','solid','solidly','friendly','friendlier','friendliest','edge','edged','texture','commercial','marketing','branding','editorial','banner','social','media','print','contemporary','professional','contrast','balanced','framing','studio','lifestyle','business','growth','artistic','element','resource','shapes','colors','colour','workplace','concept','layout','digital','reusable','ornamental','festive','seasonal','classroom','teacher','nursery','preschool','kindergarten','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless']);
  const clipped=new Set(['vect','illust','illustrat','graphi','seamles','patter','backgroun','decorat','composit','keywor','subjec','anim','botan','wreat','isolate']);
  const commonShort=new Set(['art','red','cat','dog','sea','sky','paw','egg','cup','tea','bee','owl','fox','hen','pig','cow','sun','ink','oak','pine','rose','leaf','book','card','gift','tag','badge','frame','wreath','panda','folk','flat','copy','space']);
+ // Conditional weak words (small/field/shape/rhythm/clean/sharp/solid/
+ // friendly/edge) are prompt leakage by default ("solid background",
+ // "clean paths", "svg friendly", "sharp edge"). They survive only when
+ // the visible subject/detail/style/format itself proves them; the final
+ // generation prompt, composition boilerplate, and generated title are
+ // not proof. "color blocking" is the one proven phrase using a hard word.
+ const subjectText=[idea.mainSubject,idea.conceptName].filter(Boolean).join(' ').toLowerCase();
+ const detailText=[idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment].filter(Boolean).join(' ').toLowerCase();
+ const assetText=[idea.suggestedAssetType,idea.selectedAssetType,idea.assetType].filter(Boolean).join(' ').toLowerCase();
+ const specificText=[subjectText,detailText,styleText,assetText].join(' ');
+ const weakBase={smaller:'small',smallest:'small',rhythmic:'rhythm',cleaned:'clean',cleaning:'clean',sharply:'sharp',sharpness:'sharp',solidly:'solid',friendlier:'friendly',friendliest:'friendly',edged:'edge'};
+ const conditionalWeak=new Set(['small','field','shape','rhythm','clean','sharp','solid','friendly','edge',...Object.keys(weakBase)]);
+ const weakProven=word=>{
+  const base=weakBase[word]||word;
+  if(base==='small')return /\bsmall\b/.test(subjectText);
+  if(base==='field')return /\bfield\b/.test(subjectText+' '+detailText);
+  if(base==='shape')return /\bshape\b/.test(specificText)&&/\b(geometric|abstract|set|collection)\b/.test(specificText);
+  if(base==='rhythm')return /\brhythm\b/.test(specificText)&&/\b(music|musical|dance|dancing|drum|song|beat)\b/.test(specificText);
+  if(base==='clean')return /\bclean\b/.test(subjectText)||(/\bclean\b/.test(styleText)&&/\b(line|minimal|modern|flat)\b/.test(styleText)&&!/\bclean\s+paths?\b/.test(styleText));
+  if(base==='sharp')return /\bsharp\b/.test(subjectText+' '+detailText);
+  if(base==='solid')return /\bsolid\s+(colou?r)\b/.test(specificText)||(typeof rivisExactGraphicResourceFormat==='function'&&rivisExactGraphicResourceFormat(idea)&&/\bsolid\b/.test(assetText));
+  if(base==='friendly')return /\bfriendly\b/.test((subjectText+' '+styleText).replace(/\b(svg|vector|print)[\s-]+friendly\b/g,''));
+  if(base==='edge')return /\bedge\b/.test(subjectText)||(/\b(deckle|torn|scalloped|wavy|rough|paper)\b[^.]*\bedge\b|\bedge\b[^.]*\b(deckle|torn|scalloped|wavy|rough|paper)\b/.test(detailText+' '+assetText));
+  return false;
+ };
+ const colorBlockingProven=term=>/^(?:color|colour) blocking$/.test(term)&&/\b(?:color|colour)\s+blocking\b/.test(specificText);
  const filler=[],truncated=[],nonVisible=[],optionContradictions=[];
  for(const keyword of keywords){
   const raw=String(keyword||'').trim().toLowerCase();
@@ -563,7 +590,7 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
   const useCaseFiller=new Set(['texture','teacher','classroom','nursery','preschool','kindergarten','template','editable','printable','blank','clipart','isolated','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless','layout','digital','element','resource','concept','business','lifestyle','studio','framing','balanced','contrast','professional','contemporary','print']);
   if(idea.gradientEnabled!==true&&words.some(w=>['gradient','gradation'].includes(w)))optionContradictions.push('"'+keyword+'" contradicts Gradasi OFF');
   if(idea.noTextChecked!==false&&words.some(w=>['text','typography','lettering'].includes(w)))optionContradictions.push('"'+keyword+'" contradicts No Text ON');
-  const weakWord=words.some(w=>hardFiller.has(w)||((w==='texture'||w==='background')&&!formatProven));
+  const weakWord=!colorBlockingProven(term)&&words.some(w=>hardFiller.has(w)||(conditionalWeak.has(w)&&!weakProven(w))||((w==='texture'||w==='background')&&!formatProven));
   if(weakWord||hardFiller.has(term)||(useCaseFiller.has(term)&&!formatProven)||(conditionalFiller.has(term)&&!formatProven&&!words.every(w=>visible.has(w))))filler.push('"'+keyword+'" is filler or an unproven use-case');
   const isTruncated=/(?:^-|-$|\.\.\.|…)/.test(raw)||words.some(w=>
    clipped.has(w)||(w.length<3&&!['uk','us','ai','3d'].includes(w))
@@ -968,7 +995,7 @@ const SEO_BANNED_KEYWORD=/\b(?:etsy|amazon|ebay|shopify|canva|adobe stock|shutte
 function seoKeywordWordCount(term){return String(term||'').trim().split(/\s+/).filter(Boolean).length;}
 function seoExpandKeyword(term){const clean=seoCleanText(term,80).toLowerCase().replace(/[-_/]+/g,' ').replace(/\s+/g,' ').trim();if(!clean||SEO_BANNED_KEYWORD.test(clean))return[];const words=clean.split(/\s+/).filter(Boolean);if(words.length<=2)return[seoSingularTerm(clean)];return words.map(seoSingularWord).filter(w=>w.length>=2&&!/^(?:the|and|for|with|from|into|that|this|your|you)$/.test(w));}
 function metadataVisibleText(idea={},meta={}){return [idea.conceptName,idea.mainSubject,idea.finalGenerationPrompt,idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.creativeDirection,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
-const SEO_BROAD_KEYWORDS=new Set(['using','use','used','featuring','feature','avoiding','avoid','any','none','strictly','raster','fill','without','including','include','containing','contain','depicting','showing','ensuring','exactly','precisely','various','several','unique','perfect','ideal','suitable','animal','nature','design','art','background','image','graphic','illustration','vector','stock','creative','modern','beautiful','stunning','amazing','pretty','nice','thing','object','element','elements','concept','style','color','colour','all','enclose','enclosed','solitary','perched']);
+const SEO_BROAD_KEYWORDS=new Set(['influence','influenced','influencing','intentional','intentionally','blocking','using','use','used','featuring','feature','avoiding','avoid','any','none','strictly','raster','fill','without','including','include','containing','contain','depicting','showing','ensuring','exactly','precisely','various','several','unique','perfect','ideal','suitable','animal','nature','design','art','background','image','graphic','illustration','vector','stock','creative','modern','beautiful','stunning','amazing','pretty','nice','thing','object','element','elements','concept','style','color','colour','all','enclose','enclosed','solitary','perched']);
 const SEO_SEASONAL_TERMS=['christmas','halloween','easter','valentine','ramadan','eid','thanksgiving','mothering sunday',"mother's day",'bonfire night','pancake day','st patrick'];
 
 function seoKeywordAllowed(term,idea={},meta={},research=metadataResearch(idea,meta)){
@@ -993,6 +1020,7 @@ function seoKeywordAllowed(term,idea={},meta={},research=metadataResearch(idea,m
  if(key==='folk art'&&/\bfolk\b/.test(context))return true;
  if(key==='flat design'&&/\bflat\b/.test(context))return true;
  if(key==='copy space'&&typeof rivisHasCentreProofPass==='function'&&rivisHasCentreProofPass(idea))return true;
+ if(key.split(/\s+/).some(w=>['influence','influenced','influencing','intentional','intentionally','blocking','small','smaller','smallest','field','shape','rhythm','rhythmic','clean','cleaned','cleaning','sharp','sharply','sharpness','solid','solidly','friendly','friendlier','friendliest','edge','edged'].includes(w))&&typeof rivisKeywordQualityFailures==='function'&&rivisKeywordQualityFailures(idea,meta,[key],String(meta.stockTitle||'')).length)return false;
  if(key===String(idea.mainSubject||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').trim())return true;
  if(typeof rivisKeywordQualityFailures==='function'&&rivisKeywordQualityFailures(idea,meta,[key],String(meta.stockTitle||'')).length)return false;
  const visible=seoTokens(metadataVisibleText(idea,meta));
@@ -1037,7 +1065,7 @@ function normalizeSeoTitle(idea={},meta={},research=metadataResearch(idea,meta))
  if(!rivisHasCentreProofPass(idea))title=title.replace(/\bcopy\s+space\b/gi,'').replace(/\s+/g,' ').trim();
  if(idea.gradientEnabled!==true)title=title.replace(/\b(?:gradient|gradation)\b/gi,'').replace(/\s+/g,' ').trim();
  if(idea.noTextChecked!==false)title=title.replace(/\b(?:text|typography|lettering)\b/gi,'').replace(/\s+/g,' ').trim();
- title=title.replace(/\b(?:using|featuring|avoiding|strictly|raster|none|any)\b/gi,'').replace(/\s+/g,' ').trim();
+ title=title.replace(/\b(?:using|featuring|avoiding|strictly|raster|none|any|influence|influenced|influencing|intentional|intentionally)\b/gi,'').replace(/\s+/g,' ').trim();
  const rawSubjectTokens=rivisSubjectTokens(idea);
  if(title.length>=70&&rawSubjectTokens.length&&!rawSubjectTokens.some(w=>new Set(rivisP0Tokens(title)).has(w)))
   title=normalizeStockAssetTitle(String(idea.conceptName||idea.mainSubject||'Stock asset'),69);
