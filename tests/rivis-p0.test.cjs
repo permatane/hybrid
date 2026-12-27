@@ -270,7 +270,7 @@ function extractProductionApi() {
        rivisProductTypeLabel, rivisFormatKind, rivisFormatProofFromPixels,
        rivisFormatProofLines, rivisMetadataSemanticFailures, rivisHasTileProofPass,
        rivisHasIsolatedProofPass, rivisHasCentreProofPass, rivisFormatProofGate,
-       rivisCsvReady, normalizeAdobeStockMetadata
+       rivisCsvExportGate, rivisCsvReady, normalizeAdobeStockMetadata
      };`,
     context
   );
@@ -562,4 +562,130 @@ test('FOLR isolated: proof isolated bukan copy-space, klaim gugur, Category subj
   assert.ok(!normalized.keywords.includes('isolated'));
   assert.equal(normalized.adobeCategoryCode, 1);
   assert.equal(API.rivisCsvReady(reviewed, normalized, 0), false);
+});
+
+
+test('QU7C isolated plate/shadow false-positive, Category ambigu, keyword opsi, CSV terkunci', () => {
+  const idea = {
+    mainSubject: 'abstract organic shape',
+    conceptName: 'Abstract organic isolated shape',
+    subcategory: 'Plants and Flowers',
+    suggestedAssetType: 'Isolated Object',
+    suggestedComposition: 'isolated object',
+    creativeDirection: 'folk flat illustration',
+    supportingElements: 'leaf sprig',
+    finalGenerationPrompt: 'abstract organic shape leaf botanical gradient text isolated object',
+    noTextChecked: true,
+    gradientEnabled: false,
+  };
+  // Cream rectangular plate + darker subject + grey shadow on white. The old
+  // corner/margin-only proof passed this; plate/shadow evidence must REVIEW.
+  const data = pixels(80, 80, (x, y) => {
+    if (x >= 14 && x < 66 && y >= 14 && y < 66) {
+      if (x >= 30 && x < 50 && y >= 28 && y < 54) return [190, 100, 50];
+      return [238, 226, 198];
+    }
+    if (x >= 20 && x < 70 && y >= 64 && y < 70) return [232, 232, 232];
+    return white;
+  });
+  const proof = API.rivisFormatProofFromPixels(data, 80, 80, idea);
+  assert.equal(proof.status, 'REVIEW');
+  assert.equal(proof.checks[0].name, 'Isolated/background');
+  assert.match(proof.checks[0].detail, /plate persegi|halo\/shadow|background tidak satu bidang/);
+  assert.doesNotMatch(proof.checks[0].name, /Copy-space|centre/);
+
+  const reviewed = {
+    ...idea,
+    visualPreflight: {
+      status: 'REVIEW', score: 99,
+      manualChecks: API.rivisFormatProofLines(proof),
+      stockReadiness: { status: 'REVIEW', summary: 'Format proof REVIEW.' },
+    },
+  };
+  const meta = {
+    stockTitle: 'Abstract Organic Shape Gradient Text Isolated',
+    keywords: ['abstract', 'organic', 'shape', 'leaf', 'folk', 'flat', 'gradient', 'text', 'isolated'],
+    adobeCategoryCode: 14,
+  };
+  const failures = API.rivisMetadataSemanticFailures(reviewed, meta).join('\n');
+  assert.match(failures, /category is ambiguous.*Needs review/);
+  assert.match(failures, /"gradient" contradicts Gradasi OFF/);
+  assert.match(failures, /"text" contradicts No Text ON/);
+  assert.match(failures, /isolated claim before isolated\/background proof/);
+  const normalized = API.normalizeAdobeStockMetadata(reviewed, meta);
+  assert.equal(normalized.adobeCategoryCode, 0, 'Category ambigu tidak dipaksa 14');
+  assert.doesNotMatch(normalized.stockTitle, /gradient|text|isolated/i);
+  assert.ok(!normalized.keywords.includes('gradient'));
+  assert.ok(!normalized.keywords.includes('text'));
+  assert.ok(!normalized.keywords.includes('isolated'));
+  const gate = API.rivisCsvExportGate(reviewed, normalized, API.metadataValidator(reviewed, normalized).failCount);
+  assert.equal(gate.ready, false);
+  assert.equal(gate.status, 'CHECK');
+  assert.match(gate.reasons.join(' '), /Format proof|Validator|Category/);
+  assert.equal(API.rivisCsvReady(reviewed, normalized, 0), false);
+});
+
+test('OCD4 tile FAIL tombol/aksi CSV CHECK, LCEY centre PASS gate terbuka', () => {
+  const ocd4 = {
+    mainSubject: 'botanical leaf motif',
+    suggestedAssetType: 'Seamless Pattern Tile',
+    suggestedComposition: 'repeating pattern tile',
+    visualPreflight: {
+      status: 'REVIEW',
+      manualChecks: ['Format proof: REVIEW — Seamless tile 2×2: Tile proof FAIL di tepi kiri-kanan.'],
+      stockReadiness: { status: 'REVIEW' },
+    },
+  };
+  const meta = {
+    stockTitle: 'Botanical Leaf Pattern',
+    keywords: Array.from({ length: 30 }, (_, i) => 'keyword' + i),
+    adobeCategoryCode: 14,
+  };
+  assert.equal(API.rivisCsvExportGate(ocd4, meta, 0).ready, false);
+  assert.match(API.rivisCsvExportGate(ocd4, meta, 0).reasons.join(' '), /Format proof/);
+  assert.match(support, /disabled aria-disabled="true"/);
+  assert.match(support, /CSV CHECK: export nonaktif sampai format proof PASS, validator 0 FAIL, dan readiness lulus/);
+  assert.match(support, /const gate=rivisCsvExportGate\(idea,meta,metadataValidator\(idea,meta\)\.failCount\);\s+if\(!gate\.ready\)\{showToast\('CSV CHECK:/);
+
+  const lcey = {
+    mainSubject: 'botanical wildflower wreath',
+    suggestedAssetType: 'Wreath Frame',
+    suggestedComposition: 'empty centre copy space',
+    visualPreflight: {
+      status: 'PASS', score: 97,
+      manualChecks: ['Format proof: PASS — Copy-space/centre: Area kosong terbukti.'],
+      stockReadiness: { status: 'READY' },
+    },
+  };
+  assert.equal(API.rivisFormatProofGate(lcey).pass, true);
+  assert.equal(API.rivisCsvExportGate(lcey, meta, 0).ready, true);
+  assert.equal(API.rivisCsvExportGate(lcey, meta, 1).ready, false, 'validator gagal tetap mengunci CSV');
+});
+
+
+test('isolated bersih dengan kantong background sama tetap PASS; opsi ON tidak kontradiksi', () => {
+  const ring = pixels(80, 80, (x, y) => {
+    const dx = x - 40, dy = y - 40, d = dx * dx + dy * dy;
+    return d > 225 && d < 625 ? ink : white;
+  });
+  const idea = {
+    mainSubject: 'folk leaf wreath',
+    suggestedAssetType: 'Isolated Object',
+    suggestedComposition: 'isolated object',
+    finalGenerationPrompt: 'folk leaf wreath gradient text isolated object',
+    noTextChecked: false,
+    gradientEnabled: true,
+  };
+  const proof = API.rivisFormatProofFromPixels(ring, 80, 80, idea);
+  assert.equal(proof.status, 'PASS');
+  assert.match(proof.checks[0].detail, /tanpa plate\/kantong\/shadow ambigu/);
+  const failures = API.rivisMetadataSemanticFailures({
+    ...idea,
+    visualPreflight: { status: 'PASS', manualChecks: API.rivisFormatProofLines(proof), stockReadiness: { status: 'READY' } },
+  }, {
+    stockTitle: 'Folk Leaf Wreath Gradient Text',
+    keywords: ['wreath', 'leaf', 'folk', 'gradient', 'text', 'isolated'],
+    adobeCategoryCode: 14,
+  }).join('\n');
+  assert.doesNotMatch(failures, /contradicts Gradasi OFF|contradicts No Text ON/);
 });
