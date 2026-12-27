@@ -200,13 +200,21 @@ function extractImagePalette(imgElementUrl,count=5){return new Promise(resolve=>
    canvas=document.createElement('canvas');canvas.width=64;canvas.height=64;
    const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)throw new Error('Canvas palette tidak tersedia.');
    ctx.drawImage(img,0,0,64,64);const imgData=ctx.getImageData(0,0,64,64).data,colorMap={};
+   const cornerIdx=[0,(63)*4,(63*64)*4,(63*64+63)*4];
+   const bg=[0,1,2].map(k=>Math.round(cornerIdx.reduce((sum,i)=>sum+imgData[i+k],0)/4));
+   const toHex=(r,g,b)=>'#'+[r,g,b].map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,'0')).join('').toUpperCase();
    for(let i=0;i<imgData.length;i+=16){
     const r=imgData[i],g=imgData[i+1],b=imgData[i+2],a=imgData[i+3];if(a<128)continue;
-    const qr=Math.round(r/32)*32,qg=Math.round(g/32)*32,qb=Math.round(b/32)*32;
-    const hex='#'+((1<<24)+(qr<<16)+(qg<<8)+qb).toString(16).slice(1).toUpperCase();
-    colorMap[hex]=(colorMap[hex]||0)+1;
+    const key=[r,g,b].map(v=>Math.min(224,Math.floor(v/32)*32)).join(',');
+    const bucket=colorMap[key]||(colorMap[key]={count:0,r:0,g:0,b:0});
+    bucket.count++;bucket.r+=r;bucket.g+=g;bucket.b+=b;
    }
-   const palette=Object.keys(colorMap).sort((a,b)=>colorMap[b]-colorMap[a]).slice(0,count);
+   const subjectColors=Object.values(colorMap)
+    .map(bucket=>({count:bucket.count,hex:toHex(bucket.r/bucket.count,bucket.g/bucket.count,bucket.b/bucket.count),
+      rgb:[bucket.r/bucket.count,bucket.g/bucket.count,bucket.b/bucket.count]}))
+    .filter(c=>Math.max(Math.abs(c.rgb[0]-bg[0]),Math.abs(c.rgb[1]-bg[1]),Math.abs(c.rgb[2]-bg[2]))>24)
+    .sort((a,b)=>b.count-a.count).map(c=>c.hex);
+   const palette=[toHex(bg[0],bg[1],bg[2]),...subjectColors.filter(hex=>hex!==toHex(bg[0],bg[1],bg[2]))].slice(0,count);
    resolve(palette.length?palette:null);
   }catch(error){console.warn('Palette extraction failed',error);resolve(null);}
   finally{if(canvas){canvas.width=0;canvas.height=0;}img.onload=null;img.onerror=null;img.src='';img.removeAttribute('src');}
@@ -1142,9 +1150,13 @@ function rivisStockReadinessGate(idea,preflight){
   else if(tech.eligibility==='REVIEW'){technicalStatus='REVIEW';technicalDetail=(tech.issues||[]).map(x=>x.text).join(' ');}
   add('technical','Persyaratan teknis',technicalStatus,technicalDetail);
   const metadata=idea?.metadata||{},title=String(metadata.stockTitle||metadata.title||'').trim(),keywords=Array.isArray(metadata.keywords)?metadata.keywords:[];
-  const titleOk=title.length>0&&title.length<70,keywordsOk=keywords.length>=30&&keywords.length<=40&&keywords.filter(k=>String(k).trim().split(/\s+/).length===2).length>=2&&keywords.filter(k=>String(k).trim().split(/\s+/).length===2).length<=4&&!keywords.some(k=>String(k).trim().split(/\s+/).length>2)&&metadata.seoStatus==='ready',disclosureOk=metadata.aiDisclosure===true||metadata.createdWithGenerativeAI===true;
+  const validator=typeof metadataValidator==='function'?metadataValidator(idea,metadata):{failCount:metadata.seoStatus==='ready'?0:1,failures:[]};const titleOk=title.length>0&&title.length<70,keywordsOk=keywords.length>=30&&keywords.length<=40&&validator.failCount===0&&metadata.imageGrounded===true,disclosureOk=metadata.aiDisclosure===true||metadata.createdWithGenerativeAI===true;
   const metadataOk=titleOk&&keywordsOk&&disclosureOk;
-  add('metadata','Metadata Adobe Stock',metadataOk?'PASS':'REVIEW',!titleOk?'Judul belum tersedia atau harus di bawah 70 karakter.':!keywordsOk?`Keyword berjumlah ${keywords.length}; target awal 30, maksimum 40, frasa dua kata 2–4, validator 0 FAIL.`:!disclosureOk?'Deklarasi generative AI belum dikonfirmasi.':'Judul, keyword dan deklarasi AI tersedia.');
+  add('metadata','Metadata Adobe Stock',metadataOk?'PASS':'REVIEW',!titleOk?'Judul belum tersedia atau harus di bawah 70 karakter.':!keywordsOk?('Metadata belum final/validator belum 0 FAIL: '+(validator.failures.slice(0,3).join(' ')||'metadata draft sebelum image final.')):!disclosureOk?'Deklarasi generative AI belum dikonfirmasi.':'Judul, keyword validator 0 FAIL, dan deklarasi AI tersedia.');
+  const formatIssues=issues.filter(x=>String(x.area||'').startsWith('Format Proof'));
+  add('format','Format proof',formatIssues.length?'REVIEW':'PASS',formatIssues.length?formatIssues.map(x=>x.area+': '+x.text).join(' '):'Klaim format terbukti dari pixel image final (seamless/isolated/copy-space/overlap/line-art sesuai klaim).');
+  const antiSimilar=typeof rivisAntiSimilarGate==='function'?rivisAntiSimilarGate(idea,typeof state!=='undefined'?state.savedIdeas:[]):{status:'Aman',reason:'Tidak ada pembanding.'};
+  add('similar','Anti-similar '+antiSimilar.status,antiSimilar.status==='Aman'?'PASS':'REVIEW',antiSimilar.status==='Aman'?antiSimilar.reason:('Pembanding '+(antiSimilar.against||'-')+': '+antiSimilar.reason));
   const ipRisks=scanIpRisk([idea?.finalGenerationPrompt,idea?.conceptName,idea?.mainSubject].filter(Boolean).join(' '));
   add('ip','IP risk pre-check',ipRisks.length?'BLOCKED':'PASS',ipRisks.length?'Periksa istilah: '+ipRisks.join(', '):'Tidak ada istilah berisiko yang dikenali; pemeriksaan hak/IP final tetap manual.');
   if(!raster){
@@ -1208,6 +1220,15 @@ async function technicalImageScan(url,idea,{includeAiParts=true}={}){
   if(raster&&fileBytes>45*1024*1024){eligibility='FAIL';issues.push({severity:'critical',area:'Ukuran file',text:`Ukuran ${(fileBytes/1048576).toFixed(2)} MB melebihi batas 45 MB.`});}
   if(raster&&mimeType!=='unknown'&&!['image/jpeg','image/png'].includes(mimeType)){
    eligibility='FAIL';issues.push({severity:'critical',area:'Format raster',text:`Format ${mimeType} bukan JPEG atau PNG.`});}
+  if(typeof rivisFormatProofFromPixels==='function'){
+   const proof=rivisFormatProofFromPixels(pixels,canvas.width,canvas.height,idea||{});
+   for(const check of proof.checks){
+    if(check.status!=='PASS'){
+     if(eligibility==='PASS')eligibility='REVIEW';
+     issues.push({severity:'major',area:'Format Proof: '+check.name,text:check.detail});
+    }
+   }
+  }
 
   // Small PNG preview: Library cards no longer decode every full-size 4K image.
   const previewScale=Math.min(1,640/Math.max(width,height));
@@ -1640,7 +1661,7 @@ async function generateSeriesMetadataForIdea(idea,signal=null){if(!idea||idea.pr
 async function handleGenerateMetadataForIdea(ideaId,btnEl){const idea=state.savedIdeas.find(i=>i.ideaId===ideaId);
 if(!idea)return;const owner=Symbol('meta');if(!claimCardJob(ideaId,'meta',owner)){showToast('Metadata kartu ini sedang diproses.',
 'info');return;}const rev=getCardRevision(ideaId),snapshot=structuredClone(idea);const finishProgress=startRivisMetadataProgress(btnEl,'Re Metadata...');let succeeded=false;
-try{const current=state.savedIdeas.find(i=>i.ideaId===ideaId);if(snapshot.productionType==='series'){const made=await generateSeriesMetadataForIdea(current);if(current&&getCardRevision(ideaId)===rev){current.metadataOutdated=false;if(!await persistSavedIdeas())throw new Error('Library belum menyimpan perubahan.');renderSavedIdeasGrid(ideaId);succeeded=made>0||!seriesNeedsMetadata(current);showToast(`Metadata Series: ${current.seriesScenes.filter(x=>x.metadata).length}/${current.seriesScenes.length} scene siap.`,'success');}}else{const metadata=await requestSeoMetadata(snapshot);if(current&&getCardRevision(ideaId)===rev&&current.generatedImageUrl===snapshot.generatedImageUrl){current.imageSourceHash=metadata.sourceImageHash;current.metadata=metadata;current.metadataOutdated=!metadata.imageGrounded;refreshRivisStockReadiness(current);await persistSavedIdeas();queueGeneratedMetadataCloudSync(current);renderSavedIdeasGrid(ideaId);succeeded=true;showToast('SEO Metadata berhasil dibuat.','success');}}}catch(err){showToast('Metadata gagal: '+sanitizeApiErrorText(err?.message),'error');}finally{releaseCardJob(ideaId,'meta',owner);if(finishProgress)await finishProgress(succeeded);}}
+try{const current=state.savedIdeas.find(i=>i.ideaId===ideaId);if(snapshot.productionType==='series'){const made=await generateSeriesMetadataForIdea(current);if(current&&getCardRevision(ideaId)===rev){current.metadataOutdated=false;if(!await persistSavedIdeas())throw new Error('Library belum menyimpan perubahan.');renderSavedIdeasGrid(ideaId);succeeded=made>0||!seriesNeedsMetadata(current);showToast(`Metadata Series: ${current.seriesScenes.filter(x=>x.metadata).length}/${current.seriesScenes.length} scene siap.`,'success');}}else{const previousMetadata=snapshot.metadata||{};const metadata=await requestSeoMetadata(snapshot);if(current&&getCardRevision(ideaId)===rev&&current.generatedImageUrl===snapshot.generatedImageUrl){current.imageSourceHash=metadata.sourceImageHash;current.metadata=metadata;current.metadataOutdated=!metadata.imageGrounded;refreshRivisStockReadiness(current);await persistSavedIdeas();queueGeneratedMetadataCloudSync(current);renderSavedIdeasGrid(ideaId);succeeded=true;const diff=typeof rivisMetadataDiff==='function'?rivisMetadataDiff(previousMetadata,metadata):'';showToast('SEO Metadata berhasil dibuat. Diff: '+diff,'success');}}}catch(err){showToast('Metadata gagal: '+sanitizeApiErrorText(err?.message),'error');}finally{releaseCardJob(ideaId,'meta',owner);if(finishProgress)await finishProgress(succeeded);}}
 async function handleGenerateAllImages(btnEl,onlySeries=false){const btn=btnEl||byId('generateAllImagesBtn');
 if(toggleBatchCancellation('images',btn,'Image All'))return;const targets=state.savedIdeas.filter(i=>(!onlySeries||i.productionType==='series')&&seriesNeedsImages(i));
 if(!targets.length){showToast("All saved cards already have images!","info");return;}const controller=new AbortController();batchState.images=controller;RIVIS_BATCH_PROGRESS.begin('images',targets);
@@ -1659,7 +1680,7 @@ btn.classList.add('from-purple-600','to-indigo-600','hover:from-purple-500','hov
  }if(typeof resumePendingDiscoverAutoBatch==='function')resumePendingDiscoverAutoBatch('images');
 }}
 async function handleGenerateAllMetadata(btnEl){const btn=btnEl||byId('generateAllMetaBtn');if(toggleBatchCancellation('meta',
-btn,'Meta All'))return;const targets=state.savedIdeas.filter(i=>seriesNeedsMetadata(i));if(!targets.length){showToast("All saved cards already have SEO Metadata!",
+btn,'Meta All'))return;const targets=state.savedIdeas.filter(i=>seriesNeedsMetadata(i)&&!seriesNeedsImages(i));if(!targets.length){showToast("Metadata menunggu image final, atau semua kartu sudah punya metadata final validator 0 FAIL.",
 "info");return;}const controller=new AbortController();batchState.meta=controller;RIVIS_BATCH_PROGRESS.begin('meta',targets);const total=targets.length;const totalMetadataWork=targets.reduce((sum,idea)=>sum+pendingSeriesMetadataCount(idea),0);let generatedCount=0;
 let failedCount=0;let queueDone=0;updateBatchPanel('meta',0,total);const origHTML=btn?btn.innerHTML:'';if(btn){btn.disabled=false;
 btn.classList.remove('from-blue-600','to-cyan-600','hover:from-blue-500','hover:to-cyan-500');btn.classList.add('bg-red-900',
