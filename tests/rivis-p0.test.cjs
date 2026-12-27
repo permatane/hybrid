@@ -932,3 +932,29 @@ test('1EKC/JUP4/P491 heading proof, Opportunity, typo, label isolated', () => {
   });
   for (const term of weak) assert.ok(!norm491.keywords.includes(term), `normalized ${term}`);
 });
+
+
+test('P8CG/8016/4VO2 isolated eksplisit menang atas pattern, tile ambigu REVIEW', () => {
+  const p8cg={mainSubject:'botanical floral leaf motif',conceptName:'Floral Leaf Seamless Pattern',suggestedAssetType:'Seamless Pattern Tile',suggestedComposition:'repeating pattern tile',visualPreflight:{status:'PASS',manualChecks:['Format proof: PASS — Seamless tile 2×2: seam kontinu.'],stockReadiness:{status:'READY'}}};
+  assert.equal(API.rivisFormatKind(p8cg),'seamless');
+  assert.equal(API.rivisProductTypeLabel(p8cg),'Seamless Pattern');
+  const wreath={mainSubject:'eucalyptus wildflower wreath',conceptName:'Eucalyptus Wreath Frame',suggestedAssetType:'Wreath Frame',suggestedComposition:'empty centre copy space',visualPreflight:{status:'PASS',manualChecks:['Format proof: PASS — Copy-space/centre: kosong terbukti.'],stockReadiness:{status:'READY'}}};
+  assert.equal(API.rivisFormatKind(wreath),'centre');
+  assert.equal(API.rivisProductTypeLabel(wreath),'Wreath Frame');
+  const v42={mainSubject:'botanical floral bouquet',conceptName:'Floral Bouquet Seamless Pattern',suggestedAssetType:'Isolated Object',suggestedComposition:'repeating pattern tile seamless motif on solid background',supportingElements:'botanical floral leaf stem petal',visualPreflight:{status:'PASS',manualChecks:['Format proof: PASS — Seamless tile 2×2: seam kontinu.'],stockReadiness:{status:'READY'}}};
+  assert.equal(API.rivisFormatKind(v42),'isolated');
+  assert.equal(API.rivisProductTypeLabel(v42),'Isolated Object');
+  assert.doesNotMatch(API.rivisDisplayHeading(v42),/seamless|pattern|tile/i);
+  const proof=API.rivisFormatProofFromPixels(pixels(80,80,(x,y)=>(x>24&&x<56&&y>20&&y<62?[166,82,48]:white)),80,80,v42);
+  assert.match(API.rivisFormatProofLines(proof)[0],/^Format proof: PASS — Isolated\/background:/);
+  const weak=['seamless','pattern','tile','repeat','centre','frame','solid','clean','friendly','sharp','edge'];
+  const failures=API.rivisMetadataSemanticFailures(v42,{stockTitle:'Floral Bouquet Seamless Pattern',keywords:['floral','bouquet',...weak],adobeCategoryCode:14}).join('\n');
+  assert.match(failures,/seamless\/repeat\/tile claim/);
+  for(const term of weak)assert.match(failures,new RegExp(`"${term}" is filler`),term);
+  const norm=API.normalizeAdobeStockMetadata(v42,{stockTitle:'Floral Bouquet Seamless Pattern',keywords:['floral','bouquet','botanical',...weak],adobeCategoryCode:14});
+  for(const term of weak)assert.ok(!norm.keywords.includes(term),`normalized ${term}`);
+  // Ambiguous tile edges (moderate opposite-edge difference) must REVIEW.
+  const amb=API.rivisFormatProofFromPixels(pixels(64,64,(x,y)=>[200+x,210,190]),64,64,p8cg);
+  assert.equal(amb.status,'REVIEW');
+  assert.match(amb.checks[0].detail,/REVIEW ambigu|FAIL/);
+});
