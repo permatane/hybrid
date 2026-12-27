@@ -395,13 +395,21 @@ function rivisFormatProofGate(idea={}){
  if(idea.visualPreflight&&String(idea.visualPreflight.status||'').toUpperCase()!=='PASS')reasons.push('Visual Preflight belum PASS.');
  return{kind,pass:reasons.length===0,status:reasons.length?'REVIEW':'PASS',reasons,entries};
 }
+function rivisCsvExportGate(idea={},meta=null,validatorFailCount=0){
+ const reasons=[];
+ if(!meta)reasons.push('Metadata belum tersedia.');
+ const title=String(meta?.stockTitle||'');
+ const keywords=Array.isArray(meta?.keywords)?meta.keywords:[];
+ if(!title||title.length>=70)reasons.push('Title CSV belum valid.');
+ if(keywords.length<30||keywords.length>40)reasons.push('Keyword CSV harus 30-40.');
+ if(!(Number(meta?.adobeCategoryCode)>=1&&Number(meta?.adobeCategoryCode)<=21))reasons.push('Category CSV belum valid.');
+ if(validatorFailCount!==0)reasons.push('Validator metadata belum 0 FAIL.');
+ const proof=rivisFormatProofGate(idea);
+ if(!proof.pass)reasons.push(...proof.reasons);
+ return{ready:reasons.length===0,status:reasons.length?'CHECK':'CSV READY',reasons:[...new Set(reasons)],proof};
+}
 function rivisCsvReady(idea={},meta=null,validatorFailCount=0){
- if(!meta)return false;
- const title=String(meta.stockTitle||'');
- const keywords=Array.isArray(meta.keywords)?meta.keywords:[];
- return Boolean(title.length>0&&title.length<70&&keywords.length>=30&&keywords.length<=40
-  &&Number(meta.adobeCategoryCode)>=1&&Number(meta.adobeCategoryCode)<=21
-  &&validatorFailCount===0&&rivisFormatProofGate(idea).pass);
+ return rivisCsvExportGate(idea,meta,validatorFailCount).ready;
 }
 function rivisHasVectorProof(idea={},meta={}){
  return Boolean(idea.vectorFileReady||idea.vectorAssetUrl||idea.generatedSvg||idea.svgContent||idea.svgData
@@ -431,8 +439,11 @@ function rivisSubjectCategoryCode(idea={},meta={}){
   [/\bculture\b|\breligion\b/,15],[/\bscience\b/,16],[/\bsocial issues\b/,17],[/\bsports?\b/,18],
   [/\btechnology\b/,19],[/\btransport\b/,20],[/\btravel\b/,21]
  ];
- const primary=[idea.mainSubject,idea.conceptName,idea.subcategory,idea.selectedSubcategory].filter(Boolean).join(' ').toLowerCase();
- const secondary=[idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.finalGenerationPrompt,meta.stockTitle,meta.title].filter(Boolean).join(' ').toLowerCase();
+ const mainText=String(idea.mainSubject||'').toLowerCase();
+ const conceptText=String(idea.conceptName||'').toLowerCase();
+ // Prompt/title/style words are not visible-subject evidence. A lone
+ // supporting leaf/flower must not force Plants (14) on an abstract subject.
+ const secondary=[idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment].filter(Boolean).join(' ').toLowerCase();
  const rules=[
   [/\b(animal|wildlife|pet|panda|fox|cat|dog|bird|owl|fish|bee|butterfly|horse|hedgehog|rabbit|bunny|bear|hare|foxes|wolves|lion|tiger|elephant|deer|frog|turtle|penguin|whale|shark|insect|mouse|rat|squirrel|koala|sloth|otter|raccoon|wolf|goat|sheep|cow|pig|chicken|duck|goose|swan|robin|starling|mole|badger|beaver|lynx|leopard|cheetah|giraffe|zebra|monkey|ape|snake|lizard|crab|octopus|jellyfish|seahorse)\b/,1],
   [/\b(plant|flower|floral|botanical|leaf|leaves|wreath|bouquet|rose|tulip|sunflower|orchid|monstera|herb|fern|tree|garden|wildflower|petal|blossom|foliage|evergreen|pine|oak|mushroom|daisy|lavender|eucalyptus|fern|ivy|berry|berries|acorn|seedling|sprout)\b/,14],
@@ -455,10 +466,35 @@ function rivisSubjectCategoryCode(idea={},meta={}){
   [/\b(business|finance|corporate|banking|marketing|startup)\b/,3],
   [/\b(lifestyle|daily life|wellness|self care|spa|relaxation)\b/,12]
  ];
- for(const text of [primary,secondary]){
-  for(const [pattern,code] of rules)if(pattern.test(text))return code;
+ const matches=text=>{
+  const found=new Map();
+  for(const [pattern,code] of rules){
+   const hits=[...String(text||'').matchAll(new RegExp(pattern.source,'g'))];
+   if(hits.length)found.set(code,{
+    terms:new Set(hits.map(m=>m[0])),
+    first:Math.min(...hits.map(m=>m.index))
+   });
+  }
+  return found;
+ };
+ const headCode=found=>{
+  if(!found.size)return null;
+  // The first concrete subject noun is the head subject: e.g.
+  // "hedgehog botanical corner frame" is Animals, while an abstract
+  // subject with only a supporting leaf remains ambiguous below.
+  return [...found.entries()].sort((a,b)=>a[1].first-b[1].first)[0][0];
+ };
+ const mainCode=headCode(matches(mainText));
+ if(mainCode)return mainCode;
+ const conceptCode=headCode(matches(conceptText));
+ if(conceptCode)return conceptCode;
+ const secondaryMatches=matches(secondary);
+ if(secondaryMatches.size===1){
+  const [[code,match]]=[...secondaryMatches.entries()];
+  if(match.terms.size>=2)return code;
  }
- for(const [pattern,code] of namedMap)if(pattern.test(named))return code;
+ // A named subcategory alone is not enough when the visible subject is
+ // abstract/ambiguous; validator must surface Needs review.
  return null;
 }
 function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
@@ -495,7 +531,7 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
  const conditionalFiller=new Set(['commercial','marketing','branding','editorial','banner','social','media','print','contemporary','professional','contrast','balanced','framing','studio','lifestyle','business','growth','artistic','element','resource','shapes','colors','colour','workplace','concept','layout','digital','reusable','ornamental','festive','seasonal','classroom','teacher','nursery','preschool','kindergarten','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless']);
  const clipped=new Set(['vect','illust','illustrat','graphi','seamles','patter','backgroun','decorat','composit','keywor','subjec','anim','botan','wreat','isolate']);
  const commonShort=new Set(['art','red','cat','dog','sea','sky','paw','egg','cup','tea','bee','owl','fox','hen','pig','cow','sun','ink','oak','pine','rose','leaf','book','card','gift','tag','badge','frame','wreath','panda','folk','flat','copy','space']);
- const filler=[],truncated=[],nonVisible=[];
+ const filler=[],truncated=[],nonVisible=[],optionContradictions=[];
  for(const keyword of keywords){
   const raw=String(keyword||'').trim().toLowerCase();
   const words=normalizeTerm(raw);
@@ -512,6 +548,8 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
    ||(term==='object'&&rivisHasIsolatedProofPass(idea))
    ||(['teacher','classroom','nursery','preschool','kindergarten'].includes(term)&&/\b(template|worksheet|planner|checklist|label|tag|badge|tracker|reward chart|reading log)\b/.test(formatText)&&new RegExp('\\b'+term+'\\b').test(visibleText));
   const useCaseFiller=new Set(['teacher','classroom','nursery','preschool','kindergarten','template','editable','printable','blank','clipart','isolated','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless','layout','digital','element','resource','concept','business','lifestyle','studio','framing','balanced','contrast','professional','contemporary','print']);
+  if(idea.gradientEnabled!==true&&words.some(w=>['gradient','gradation'].includes(w)))optionContradictions.push('"'+keyword+'" contradicts Gradasi OFF');
+  if(idea.noTextChecked!==false&&words.some(w=>['text','typography','lettering'].includes(w)))optionContradictions.push('"'+keyword+'" contradicts No Text ON');
   if(hardFiller.has(term)||(useCaseFiller.has(term)&&!formatProven)||(conditionalFiller.has(term)&&!formatProven&&!words.every(w=>visible.has(w))))filler.push('"'+keyword+'" is filler or an unproven use-case');
   const isTruncated=/(?:^-|-$|\.\.\.|…)/.test(raw)||words.some(w=>
    clipped.has(w)||(w.length<3&&!['uk','us','ai','3d'].includes(w))
@@ -526,6 +564,7 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
   if(synonym)continue;
   if(!formatProven&&!words.every(w=>visible.has(w)||researchTerms.has(w)))nonVisible.push('"'+keyword+'" is not visible in the asset');
  }
+ if(optionContradictions.length)failures.push('FAIL keyword contradicts production options: '+[...new Set(optionContradictions)].join('; ')+'.');
  if(filler.length)failures.push('FAIL filler/use-case keyword rejected: '+[...new Set(filler)].join('; ')+'.');
  if(truncated.length)failures.push('FAIL truncated keyword rejected: '+[...new Set(truncated)].join('; ')+'.');
  if(nonVisible.length)failures.push('FAIL non-visible keyword rejected: '+[...new Set(nonVisible)].join('; ')+'.');
@@ -567,6 +606,8 @@ function rivisMetadataSemanticFailures(idea={},meta={}){
   &&!failures.some(f=>f.includes('seamless/repeat/tile claim')))failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
  if(/\bisolated\b/i.test(title)&&!rivisHasIsolatedProofPass(idea))failures.push('FAIL isolated claim before isolated/background proof passes.');
  if(/\bcopy space\b/i.test(title)&&!rivisHasCentreProofPass(idea))failures.push('FAIL copy space claim before copy-space/centre proof passes.');
+ if(idea.gradientEnabled!==true&&/\b(?:gradient|gradation)\b/i.test(title))failures.push('FAIL gradient claim contradicts Gradasi OFF.');
+ if(idea.noTextChecked!==false&&/\b(?:text|typography|lettering)\b/i.test(title))failures.push('FAIL text claim contradicts No Text ON.');
  const code=Number(meta.adobeCategoryCode??meta.categoryCode);
  if(Number.isInteger(code)&&typeof resolveAdobeCategoryCode==='function'){
   const expected=resolveAdobeCategoryCode(idea,meta);
@@ -714,9 +755,54 @@ function rivisFormatProofFromPixels(pixels,width,height,idea={}){
   else pass('Seamless tile 2×2','Tile proof 2×2/tepi berlawanan PASS: kiri-kanan rata-rata '+v.mean.toFixed(1)+'/p95 '+v.p95.toFixed(1)+', atas-bawah rata-rata '+h.mean.toFixed(1)+'/p95 '+h.p95.toFixed(1)+', seam kontinu.');
  };
  const checkIsolated=()=>{
-  if(cornerSpread>28||edge>Math.max(4,total*0.002)||overlay.marginLeft<1.5||overlay.marginRight<1.5||overlay.marginTop<1.5||overlay.marginBottom<1.5)
-   fail('Isolated/background','Background sudut tidak konsisten, subjek menyentuh tepi, atau margin <1,5% (margin '+overlay.marginLeft+'/'+overlay.marginRight+'/'+overlay.marginTop+'/'+overlay.marginBottom+'%).');
-  else pass('Isolated/background','Background konsisten dan margin subjek aman.');
+  // Isolated proof is not copy-space: verify the actual background field,
+  // subject extent, enclosed pockets, plate-like rectangles, and shadow halo.
+  let border=0,borderOff=0,halo=0;
+  const quadrantMeans=[0,0,0,0],quadrantCounts=[0,0,0,0];
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+   const d=dist(x,y),c=px(x,y);
+   if(x<2||y<2||x>=width-2||y>=height-2){
+    border++;if(d>12)borderOff++;
+    const q=(y>=height/2?2:0)+(x>=width/2?1:0);
+    quadrantMeans[q]+=c[0]*.2126+c[1]*.7152+c[2]*.0722;quadrantCounts[q]++;
+   }
+   if(!mask[y*width+x]&&d>10&&d<=28)halo++;
+  }
+  const borderOffPct=border?borderOff/border*100:100;
+  const quadrantLuma=quadrantMeans.map((v,i)=>quadrantCounts[i]?v/quadrantCounts[i]:0);
+  const backgroundSpread=Math.max(...quadrantLuma)-Math.min(...quadrantLuma);
+  const haloPct=subject?halo/subject*100:100;
+  const bboxWidth=maxX>=minX?maxX-minX+1:0,bboxHeight=maxY>=minY?maxY-minY+1:0;
+  const bboxArea=bboxWidth*bboxHeight,bboxFill=bboxArea?subject/bboxArea*100:0;
+  const rowFill=y=>{if(y<0||y>=height||!bboxWidth)return 0;let n=0;for(let x=minX;x<=maxX;x++)if(mask[y*width+x])n++;return n/bboxWidth*100;};
+  const colFill=x=>{if(x<0||x>=width||!bboxHeight)return 0;let n=0;for(let y=minY;y<=maxY;y++)if(mask[y*width+x])n++;return n/bboxHeight*100;};
+  const straightEdges=Math.min(rowFill(minY),rowFill(maxY),colFill(minX),colFill(maxX));
+  const plateLike=bboxArea/total*100>25&&bboxFill>88&&straightEdges>88;
+  // Enclosed background pockets are legitimate only when their colour is the
+  // same background field; a different enclosed field suggests plate/shadow.
+  const seenBg=new Uint8Array(total),stack=[];
+  const floodBg=start=>{let area=0,distSum=0;stack.length=0;stack.push(start);seenBg[start]=1;
+   while(stack.length){const cur=stack.pop(),x=cur%width,y=(cur/width)|0;area++;distSum+=Math.min(28,dist(x,y));
+    for(const [nx,ny] of [[x+1,y],[x-1,y],[x,y+1],[x,y-1]]){
+     if(nx<0||ny<0||nx>=width||ny>=height)continue;const ni=ny*width+nx;
+     if(!mask[ni]&&!seenBg[ni]){seenBg[ni]=1;stack.push(ni);}
+    }}
+   return{area,meanDist:area?distSum/area:0};};
+  for(let x=0;x<width;x++){if(!mask[x]&&!seenBg[x])floodBg(x);const b=(height-1)*width+x;if(!mask[b]&&!seenBg[b])floodBg(b);}
+  for(let y=0;y<height;y++){const l=y*width,r=y*width+width-1;if(!mask[l]&&!seenBg[l])floodBg(l);if(!mask[r]&&!seenBg[r])floodBg(r);}
+  let pocketArea=0,pocketDist=0;
+  for(let i=0;i<total;i++)if(!mask[i]&&!seenBg[i]){const pocket=floodBg(i);pocketArea+=pocket.area;pocketDist+=pocket.area*pocket.meanDist;}
+  const pocketPct=pocketArea/total*100,pocketMeanDist=pocketArea?pocketDist/pocketArea:0;
+  const reasons=[];
+  if(cornerSpread>18||borderOffPct>2||backgroundSpread>18)reasons.push('background tidak satu bidang solid (sudut '+cornerSpread.toFixed(1)+', tepi menyimpang '+borderOffPct.toFixed(1)+'%, sebaran kuadran '+backgroundSpread.toFixed(1)+')');
+  if(edge>Math.max(4,total*0.002)||overlay.marginLeft<2.5||overlay.marginRight<2.5||overlay.marginTop<2.5||overlay.marginBottom<2.5)reasons.push('subjek menyentuh/mepet tepi (margin '+overlay.marginLeft+'/'+overlay.marginRight+'/'+overlay.marginTop+'/'+overlay.marginBottom+'%)');
+  if(subjectPct<0.5||subjectPct>78)reasons.push('luas subjek ambigu '+subjectPct.toFixed(1)+'%');
+  if(plateLike)reasons.push('plate persegi terdeteksi (bbox '+bboxFill.toFixed(1)+'% terisi, tepi lurus '+straightEdges.toFixed(1)+'%)');
+  if(pocketPct>0.5&&pocketMeanDist>10)reasons.push('kantong tertutup bukan background yang sama ('+pocketPct.toFixed(1)+'%, jarak warna '+pocketMeanDist.toFixed(1)+')');
+  if(haloPct>8)reasons.push('halo/shadow ambigu di sekitar subjek ('+haloPct.toFixed(1)+'% dari subjek)');
+  const evidence='background tepi menyimpang '+borderOffPct.toFixed(1)+'%, subjek '+subjectPct.toFixed(1)+'%, margin '+overlay.marginLeft+'/'+overlay.marginRight+'/'+overlay.marginTop+'/'+overlay.marginBottom+'%, kantong '+pocketPct.toFixed(1)+'%, halo/shadow '+haloPct.toFixed(1)+'%';
+  if(reasons.length)fail('Isolated/background','Isolated belum terbukti: '+reasons.join('; ')+'. Bukti: '+evidence+'. Klaim isolated gugur sampai cek visual manusia.');
+  else pass('Isolated/background','Background solid, subjek terpisah, tanpa plate/kantong/shadow ambigu. Bukti: '+evidence+'.');
  };
  const checkCentre=()=>{
   const frameLike=/\b(frame|border|wreath|centre|center|empty cent(?:er|re))\b/.test(explicit);
@@ -832,7 +918,7 @@ if(typeof document!=='undefined'){
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installKatProductionPreset);
  else setTimeout(installKatProductionPreset,0);
 }
-globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvReady,rivisHasVectorProof,rivisProductTypeLabel,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
+globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvExportGate,rivisCsvReady,rivisHasVectorProof,rivisProductTypeLabel,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
 /* RIVIS_P0_HELPERS_END */
 function metadataContextText(idea={},meta={}){return [idea.productionType,idea.categoryId,idea.categoryName,idea.subcategory,idea.selectedSubcategory,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.commercialUseCase,idea.targetBuyer,idea.requestedTargetBuyer,idea.designNeed,idea.requestedDesignNeed,idea.conceptName,idea.mainSubject,idea.visualDifferentiation,idea.creativeDirection,idea.season,idea.event,idea.seasonalEvent,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
 function metadataKeywordPlan(idea={},meta={}){const text=metadataContextText(idea,meta);const seasonal=/\b(mothering sunday|mother'?s day|easter|christmas|halloween|valentine|ramadan|eid|seasonal|holiday|thanksgiving|st patrick|bonfire night|pancake day)\b/.test(text);const template=/\b(tracker|label|labels|tag|tags|badge|badges|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tag|gift tags|clue cards?|flash ?cards?|template|journaling|organizer|organiser)\b/.test(text);const collection=String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|clipart set|icon set|element set|elements set|sticker pack|pattern|seamless|decorative elements|graphic resources)\b/.test(text);
@@ -936,6 +1022,8 @@ function normalizeSeoTitle(idea={},meta={},research=metadataResearch(idea,meta))
  if(!rivisHasTileProofPass(idea))title=title.replace(/\bseamless\s+pattern\b/gi,'Pattern').replace(/\b(?:seamless|tileable|repeating|repeat)\b/gi,'').replace(rivisFormatKind(idea)==='seamless'?/\btile\b/gi:/$^/,'').replace(/\s+/g,' ').trim();
  if(!rivisHasIsolatedProofPass(idea))title=title.replace(/\bisolated\b/gi,'').replace(/\s+/g,' ').trim();
  if(!rivisHasCentreProofPass(idea))title=title.replace(/\bcopy\s+space\b/gi,'').replace(/\s+/g,' ').trim();
+ if(idea.gradientEnabled!==true)title=title.replace(/\b(?:gradient|gradation)\b/gi,'').replace(/\s+/g,' ').trim();
+ if(idea.noTextChecked!==false)title=title.replace(/\b(?:text|typography|lettering)\b/gi,'').replace(/\s+/g,' ').trim();
  const rawSubjectTokens=rivisSubjectTokens(idea);
  if(title.length>=70&&rawSubjectTokens.length&&!rawSubjectTokens.some(w=>new Set(rivisP0Tokens(title)).has(w)))
   title=normalizeStockAssetTitle(String(idea.conceptName||idea.mainSubject||'Stock asset'),69);
@@ -994,19 +1082,9 @@ function resolveAdobeCategoryCode(idea={},meta={}){
  if(graphic&&(!subjectCode||/\b(template|tracker|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|label set|tag set|icon set|badge set|background|texture|wallpaper|infographic|typography|graphic resources|clipart set|sticker pack|element set|elements set|collection set)\b/.test(rivisExplicitFormatText(idea))))return 8;
  if(subjectCode)return subjectCode;
  if(graphic)return 8;
- const direct=Number.parseInt(meta.adobeCategoryCode??meta.categoryCode,10);
- const named=adobeCsvText(meta.adobeCategory).toLowerCase();
- const exactEntry=Object.entries(ADOBE_STOCK_CATEGORIES).find(([,name])=>name.toLowerCase()===named);
- if(exactEntry)return Number(exactEntry[0]);
- const categoryId=String(idea?.categoryId||'').toLowerCase();
- if(categoryId==='bg')return 8;
- if(categoryId==='travel')return 21;
- if(categoryId==='health'||categoryId==='edu')return 16;
- if(categoryId==='tech')return 19;
- if(categoryId==='food')return 7;
- // Ambiguous subjects keep any supplied code only for display; semantic
- // validator fails them as Needs review instead of forcing 8/3.
- return Number.isInteger(direct)&&direct>=1&&direct<=21?direct:0;
+ // Ambiguous visible subject: do not retain a supplied/default category
+ // (for example 14) as if proven. Category 0 + validator FAIL = CHECK.
+ return 0;
 }
 function normalizeStockAssetTitle(value,maxLength=69){return adobeCsvText(value,maxLength).replace(/\s+(?:flat\s+)?vector(?:\s+illustration)?$/i,'').replace(/\s+(?:vector\s+)?illustration$/i,'').replace(/\s+(?:graphic|design)$/i,'').trim();}
 function normalizeAdobeStockMetadataBase(idea,meta={}){const adobeCategoryCode=resolveAdobeCategoryCode(idea,
@@ -2039,9 +2117,12 @@ AI Disclosure: ${meta.aiDisclosure!==false?'Yes (Generative AI)':'No'}
 Keywords (${meta.keywords.length} tags ordered by relevance):
 ${meta.keywords.join(', ')}`;await executeDownloadManager({data:content,filename:`${baseName}_metadata.txt`,mimeType:'text/plain;charset=utf-8'});
 }
-async function exportSavedIdeaMetadataCSV(ideaId){const idea=state.savedIdeas.find(i=>i.ideaId===ideaId);if(!idea||!idea.metadata)return;
-const baseName=getCardBaseFilename(idea);await executeDownloadManager({data:buildAdobeStockCsv([idea]),filename:`${baseName}_metadata.csv`,
-mimeType:'text/csv;charset=utf-8'});}
+async function exportSavedIdeaMetadataCSV(ideaId){const idea=state.savedIdeas.find(i=>i.ideaId===ideaId);if(!idea||!idea.metadata)return false;
+ const meta=normalizeAdobeStockMetadata(idea,idea.metadata);
+ const gate=rivisCsvExportGate(idea,meta,metadataValidator(idea,meta).failCount);
+ if(!gate.ready){showToast('CSV CHECK: '+gate.reasons.join(' '),'error');return false;}
+ const baseName=getCardBaseFilename(idea);await executeDownloadManager({data:buildAdobeStockCsv([idea]),filename:`${baseName}_metadata.csv`,
+ mimeType:'text/csv;charset=utf-8'});return true;}
 async function copyIdeaKeywords(ideaId,btnEl){const idea=state.savedIdeas.find(i=>i.ideaId===ideaId);
 if(idea&&idea.metadata){const ok=await safeCopyToClipboard(normalizeAdobeStockMetadata(idea,idea.metadata).keywords.join(', '));
 if(ok){showToast("Keywords copied!","success");if(btnEl){const origHTML=btnEl.innerHTML;btnEl.innerHTML=` <span>Copied!</span>`;
@@ -2152,7 +2233,7 @@ return`<div data-rivis-card-id="${escapeHtml(String(idea.ideaId))}" class="p-4 r
             ${idea.colorPaletteHex.map(hex=>`<button type="button" onclick="copySingleHexCode('${hex}')" title="Click to copy ${hex}" class="flex items-center gap-1 bg-slate-900 border border-slate-800 hover:border-purple-500 rounded px-1.5 py-0.5 text-[9px] font-mono text-slate-300 transition-colors"><span class="w-2.5 h-2.5 rounded-full border border-white/20" style="background-color: ${hex}"></span>${hex}</button>`).join('')}
           </div> </div></details>`:''}
         ${cardPromptEditor(idea,'library')}
-        ${meta?`<details class="rivis-meta-accordion rounded-lg bg-blue-950/30 border border-blue-900/60 text-[10px]" data-meta-id="${escapeHtml(idea.ideaId)}" ontoggle="handleMetadataAccordionToggle(this,'${escapeHtml(idea.ideaId)}')" ${openMetadataAccordions.has(idea.ideaId)?'open':''}> <summary class="rivis-meta-summary" title="Buka atau tutup metadata Adobe Stock."> <span class="font-bold text-blue-300 truncate">ADOBE STOCK CSV METADATA</span> <span class="flex items-center gap-1.5 shrink-0"><span class="px-1.5 py-0.5 rounded border ${csvReady?'bg-emerald-950/80 border-emerald-700 text-emerald-300':'bg-amber-950/80 border-amber-700 text-amber-300'} text-[9px] font-mono">${csvReady?'CSV READY':'CHECK'}</span></span> </summary> <div class="p-3 space-y-2 border-t border-blue-900/40"> <div class="flex justify-end gap-1.5"><button type="button" onclick="exportSavedIdeaMetadataTXT('${escapeHtml(idea.ideaId)}')" title="Unduh metadata TXT." class="px-2 py-1 bg-slate-800 rounded text-slate-200">TXT</button><button type="button" onclick="exportSavedIdeaMetadataCSV('${escapeHtml(idea.ideaId)}')" title="Unduh metadata CSV." class="px-2 py-1 bg-slate-800 rounded text-slate-200">CSV</button></div> <div class="rivis-meta-line rounded border border-slate-800 bg-slate-950/70 p-2 text-[9px] font-mono text-slate-400"> <span class="rivis-meta-file" title="${escapeHtml(metadataFilename)}"><span>Filename:</span> <span class="text-cyan-300">${escapeHtml(metadataFilename)}</span></span> <span class="rivis-meta-category"><span>Category:</span> <span class="text-slate-200">${meta.adobeCategoryCode} (${escapeHtml(meta.adobeCategory)})</span></span> </div> <div><div class="flex justify-between items-center text-[9px] mb-0.5"><span class="font-bold text-slate-400">Title</span><span class="font-mono ${titleValid?'text-emerald-400':'text-amber-400'}">${titleLength}/70 chars</span></div><p class="font-bold text-white bg-slate-900/80 p-1.5 rounded border border-slate-800">${escapeHtml(meta.stockTitle)}</p></div> <div class="space-y-1"><div class="flex justify-between text-[9px]"><span class="text-slate-400 font-bold">Keywords (relevance-ordered)</span><span class="font-mono ${keywordsValid?'text-emerald-400':'text-amber-400'}">${keywordCount}/40 tags</span></div><div class="flex flex-wrap gap-1 max-h-24 overflow-y-auto pr-1">${meta.keywords.map(kw=>`<span class="px-1.5 py-0.5 bg-slate-900 border border-slate-800 text-slate-300 rounded text-[9px]">${escapeHtml(kw)}</span>`).join('')}</div></div> <button type="button" onclick="copyIdeaKeywords('${escapeHtml(idea.ideaId)}',this)" title="Salin semua keyword Adobe Stock." class="w-full py-1.5 bg-blue-900/50 hover:bg-blue-800 text-blue-200 font-bold rounded text-[9px] border border-blue-700/50"> Copy All Keywords</button> </div> </details>`:''}
+        ${meta?`<details class="rivis-meta-accordion rounded-lg bg-blue-950/30 border border-blue-900/60 text-[10px]" data-meta-id="${escapeHtml(idea.ideaId)}" ontoggle="handleMetadataAccordionToggle(this,'${escapeHtml(idea.ideaId)}')" ${openMetadataAccordions.has(idea.ideaId)?'open':''}> <summary class="rivis-meta-summary" title="Buka atau tutup metadata Adobe Stock."> <span class="font-bold text-blue-300 truncate">ADOBE STOCK CSV METADATA</span> <span class="flex items-center gap-1.5 shrink-0"><span class="px-1.5 py-0.5 rounded border ${csvReady?'bg-emerald-950/80 border-emerald-700 text-emerald-300':'bg-amber-950/80 border-amber-700 text-amber-300'} text-[9px] font-mono">${csvReady?'CSV READY':'CHECK'}</span></span> </summary> <div class="p-3 space-y-2 border-t border-blue-900/40"> <div class="flex justify-end gap-1.5"><button type="button" onclick="exportSavedIdeaMetadataTXT('${escapeHtml(idea.ideaId)}')" title="Unduh metadata TXT." class="px-2 py-1 bg-slate-800 rounded text-slate-200">TXT</button><button type="button" ${csvReady?'':`disabled aria-disabled="true"`} onclick="exportSavedIdeaMetadataCSV('${escapeHtml(idea.ideaId)}')" title="${csvReady?'Unduh metadata CSV.':'CSV CHECK: export nonaktif sampai format proof PASS, validator 0 FAIL, dan readiness lulus.'}" class="px-2 py-1 rounded ${csvReady?'bg-slate-800 text-slate-200':'bg-slate-900 text-slate-500 opacity-60 cursor-not-allowed'}">${csvReady?'CSV':'CSV CHECK'}</button></div> <div class="rivis-meta-line rounded border border-slate-800 bg-slate-950/70 p-2 text-[9px] font-mono text-slate-400"> <span class="rivis-meta-file" title="${escapeHtml(metadataFilename)}"><span>Filename:</span> <span class="text-cyan-300">${escapeHtml(metadataFilename)}</span></span> <span class="rivis-meta-category"><span>Category:</span> <span class="text-slate-200">${meta.adobeCategoryCode} (${escapeHtml(meta.adobeCategory)})</span></span> </div> <div><div class="flex justify-between items-center text-[9px] mb-0.5"><span class="font-bold text-slate-400">Title</span><span class="font-mono ${titleValid?'text-emerald-400':'text-amber-400'}">${titleLength}/70 chars</span></div><p class="font-bold text-white bg-slate-900/80 p-1.5 rounded border border-slate-800">${escapeHtml(meta.stockTitle)}</p></div> <div class="space-y-1"><div class="flex justify-between text-[9px]"><span class="text-slate-400 font-bold">Keywords (relevance-ordered)</span><span class="font-mono ${keywordsValid?'text-emerald-400':'text-amber-400'}">${keywordCount}/40 tags</span></div><div class="flex flex-wrap gap-1 max-h-24 overflow-y-auto pr-1">${meta.keywords.map(kw=>`<span class="px-1.5 py-0.5 bg-slate-900 border border-slate-800 text-slate-300 rounded text-[9px]">${escapeHtml(kw)}</span>`).join('')}</div></div> <button type="button" onclick="copyIdeaKeywords('${escapeHtml(idea.ideaId)}',this)" title="Salin semua keyword Adobe Stock." class="w-full py-1.5 bg-blue-900/50 hover:bg-blue-800 text-blue-200 font-bold rounded text-[9px] border border-blue-700/50"> Copy All Keywords</button> </div> </details>`:''}
       </div> <div class="space-y-2 pt-3 border-t border-slate-800"> <div class="rivis-library-action-row ${idea.productionType==='series'?'is-series':''}"> <button type="button" data-card-meta-btn="${escapeHtml(idea.ideaId)}" onclick="handleGenerateMetadataForIdea('${escapeHtml(idea.ideaId)}', this)" class="flex-1 min-w-[75px] py-1.5 bg-slate-800 hover:bg-slate-700 text-blue-300 font-bold rounded text-[10px] flex items-center justify-center gap-1 border border-slate-700 transition-all active:scale-95"> <span>${idea.productionType==='series'?'Re Metadata · Scenes':'Re Metadata'}</span></button> ${idea.productionType!=='series'?`<button type="button" onclick="handleRemixStyleVariations('${escapeHtml(idea.ideaId)}', this)" class="px-2.5 py-1 bg-purple-900/60 hover:bg-purple-800 text-purple-200 font-bold rounded text-[10px] flex items-center gap-1 border border-purple-700 transition-all active:scale-95"> <span>Remix</span></button>`:''} <button type="button" onclick="RIVIS_SAVE_CARD_TO_CLOUD(&quot;${escapeHtml(idea.ideaId)}&quot;,this)" class="px-2.5 py-1 bg-sky-950/70 hover:bg-sky-900 text-sky-200 font-bold rounded text-[10px] flex items-center gap-1 border border-sky-700/70 transition-all active:scale-95"><span>Save to Cloud</span></button> <button type="button" onclick="handleDownloadSingleCardZip('${escapeHtml(idea.ideaId)}', this)" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-purple-300 font-bold rounded text-[10px] flex items-center gap-1 border border-slate-700 transition-all active:scale-95" title="Download full ZIP for this card"> <span>ZIP Card</span></button> </div> <button type="button" data-card-image-btn="${escapeHtml(idea.ideaId)}" onclick="handleGenerateStockImageForIdea('${escapeHtml(idea.ideaId)}', this)" class="w-full py-2 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 shadow transition-all active:scale-95"><svg aria-hidden="true" class="rivis-icon w-3.5 h-3.5"><use href="#rivis-sparkles"></use></svg> <span>${idea.productionType==='series'?(seriesImageCount(idea)===(idea.seriesScenes?.length||0)?'Regenerate Series':seriesImageCount(idea)?'Resume Series · '+((idea.seriesScenes?.length||0)-seriesImageCount(idea))+' left':'Generate Series · '+(idea.seriesScenes?.length||idea.seriesLength||5)+' scenes'):(idea.generatedImageUrl?'Regenerate Image':'Generate High-Res Image')}</span></button> </div> </div>`;
 }
 let libraryPaintDirty=true,libraryRenderedDuplicateIds=new Set();
