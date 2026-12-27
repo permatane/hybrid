@@ -312,6 +312,18 @@ function rivisExplicitFormatText(idea={}){
  return [idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.productionType,idea.suggestedComposition,idea.composition]
   .filter(Boolean).join(' ').toLowerCase();
 }
+function rivisExactGraphicResourceFormat(idea={}){
+ const asset=[idea.suggestedAssetType,idea.selectedAssetType,idea.assetType].filter(Boolean).join(' ').toLowerCase();
+ const explicit=rivisExplicitFormatText(idea);
+ // Strong functional products are Graphic Resources wherever the format is
+ // declared. Descriptive background/texture words in a composition are not:
+ // a floral centre frame or isolated bouquet on a solid background remains
+ // Plants and Flowers. Background/texture/wallpaper/typography count only
+ // when the asset type itself names that exact product.
+ if(/\b(template|tracker|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|label set|tag set|icon set|badge set|infographic|graphic resources|clipart set|sticker pack|element set|elements set|collection set)\b/.test(explicit))return true;
+ if(/\b(background|texture|wallpaper|typography)\b/.test(asset)&&!/\b(frame|wreath|isolated|centre|center|copy space|border)\b/.test(asset))return true;
+ return false;
+}
 function rivisFormatKind(idea={}){
  const explicit=rivisExplicitFormatText(idea);
  const fallback=[idea.conceptName,idea.mainSubject,idea.designNeed,idea.commercialUseCase].filter(Boolean).join(' ').toLowerCase();
@@ -446,7 +458,7 @@ function rivisSubjectCategoryCode(idea={},meta={}){
  const secondary=[idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment].filter(Boolean).join(' ').toLowerCase();
  const rules=[
   [/\b(animal|wildlife|pet|panda|fox|cat|dog|bird|owl|fish|bee|butterfly|horse|hedgehog|rabbit|bunny|bear|hare|foxes|wolves|lion|tiger|elephant|deer|frog|turtle|penguin|whale|shark|insect|mouse|rat|squirrel|koala|sloth|otter|raccoon|wolf|goat|sheep|cow|pig|chicken|duck|goose|swan|robin|starling|mole|badger|beaver|lynx|leopard|cheetah|giraffe|zebra|monkey|ape|snake|lizard|crab|octopus|jellyfish|seahorse)\b/,1],
-  [/\b(plant|flower|floral|botanical|leaf|leaves|wreath|bouquet|rose|tulip|sunflower|orchid|monstera|herb|fern|tree|garden|wildflower|petal|blossom|foliage|evergreen|pine|oak|mushroom|daisy|lavender|eucalyptus|fern|ivy|berry|berries|acorn|seedling|sprout)\b/,14],
+  [/\b(plant|flower|floral|botanical|leaf|leaves|wreath|bouquet|rose|tulip|sunflower|orchid|monstera|herb|fern|tree|garden|wildflower|petal|blossom|bloom|blooms|posy|garland|vine|leafy|flowering|foliage|evergreen|pine|oak|mushroom|daisy|lavender|eucalyptus|fern|ivy|berry|berries|acorn|seedling|sprout)\b/,14],
   [/\b(drink|beverage|coffee|cafe|tea|cocktail|beer|wine|juice|smoothie|milkshake|lemonade)\b/,4],
   [/\b(food|meal|fruit|vegetable|bakery|pastry|cake|bread|pizza|burger|dessert|ingredient|culinary|pancake|dumpling|ramen|mochi|boba|matcha)\b/,7],
   [/\b(building|architecture|interior|house|cottage|castle|temple|church|bridge|factory building|home exterior|barn|windmill|greenhouse|market stall)\b/,2],
@@ -527,8 +539,8 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
   const subjectPhrase=normalizeTerm(idea.mainSubject||'').join(' ');
   return term===subjectPhrase;
  };
- const hardFiller=new Set(['versatile','sleek','curated','innovative','solution','storytelling','harmonious','eye catching','professional asset','creative concept','design resource','visual communication','marketing','branding','commercial','editorial','banner','social','media','workplace','growth','reusable']);
- const conditionalFiller=new Set(['commercial','marketing','branding','editorial','banner','social','media','print','contemporary','professional','contrast','balanced','framing','studio','lifestyle','business','growth','artistic','element','resource','shapes','colors','colour','workplace','concept','layout','digital','reusable','ornamental','festive','seasonal','classroom','teacher','nursery','preschool','kindergarten','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless']);
+ const hardFiller=new Set(['using','use','used','featuring','feature','avoiding','avoid','any','none','strictly','raster','fill','without','including','include','containing','contain','depicting','showing','ensuring','exactly','precisely','various','several','unique','perfect','ideal','suitable','versatile','sleek','curated','innovative','solution','storytelling','harmonious','eye catching','professional asset','creative concept','design resource','visual communication','marketing','branding','commercial','editorial','banner','social','media','workplace','growth','reusable']);
+ const conditionalFiller=new Set(['texture','commercial','marketing','branding','editorial','banner','social','media','print','contemporary','professional','contrast','balanced','framing','studio','lifestyle','business','growth','artistic','element','resource','shapes','colors','colour','workplace','concept','layout','digital','reusable','ornamental','festive','seasonal','classroom','teacher','nursery','preschool','kindergarten','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless']);
  const clipped=new Set(['vect','illust','illustrat','graphi','seamles','patter','backgroun','decorat','composit','keywor','subjec','anim','botan','wreat','isolate']);
  const commonShort=new Set(['art','red','cat','dog','sea','sky','paw','egg','cup','tea','bee','owl','fox','hen','pig','cow','sun','ink','oak','pine','rose','leaf','book','card','gift','tag','badge','frame','wreath','panda','folk','flat','copy','space']);
  const filler=[],truncated=[],nonVisible=[],optionContradictions=[];
@@ -546,11 +558,13 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
    ||(['centre','center','empty','space'].includes(term)&&rivisHasCentreProofPass(idea))
    ||(['greeting','card'].includes(term)&&/\b(greeting card|appointment card|template|card template)\b/.test(formatText))
    ||(term==='object'&&rivisHasIsolatedProofPass(idea))
+   ||(['texture','background'].includes(term)&&typeof rivisExactGraphicResourceFormat==='function'&&rivisExactGraphicResourceFormat(idea)&&new RegExp('\\b'+term+'\\b').test([idea.suggestedAssetType,idea.selectedAssetType,idea.assetType].filter(Boolean).join(' ').toLowerCase()))
    ||(['teacher','classroom','nursery','preschool','kindergarten'].includes(term)&&/\b(template|worksheet|planner|checklist|label|tag|badge|tracker|reward chart|reading log)\b/.test(formatText)&&new RegExp('\\b'+term+'\\b').test(visibleText));
-  const useCaseFiller=new Set(['teacher','classroom','nursery','preschool','kindergarten','template','editable','printable','blank','clipart','isolated','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless','layout','digital','element','resource','concept','business','lifestyle','studio','framing','balanced','contrast','professional','contemporary','print']);
+  const useCaseFiller=new Set(['texture','teacher','classroom','nursery','preschool','kindergarten','template','editable','printable','blank','clipart','isolated','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless','layout','digital','element','resource','concept','business','lifestyle','studio','framing','balanced','contrast','professional','contemporary','print']);
   if(idea.gradientEnabled!==true&&words.some(w=>['gradient','gradation'].includes(w)))optionContradictions.push('"'+keyword+'" contradicts Gradasi OFF');
   if(idea.noTextChecked!==false&&words.some(w=>['text','typography','lettering'].includes(w)))optionContradictions.push('"'+keyword+'" contradicts No Text ON');
-  if(hardFiller.has(term)||(useCaseFiller.has(term)&&!formatProven)||(conditionalFiller.has(term)&&!formatProven&&!words.every(w=>visible.has(w))))filler.push('"'+keyword+'" is filler or an unproven use-case');
+  const weakWord=words.some(w=>hardFiller.has(w)||((w==='texture'||w==='background')&&!formatProven));
+  if(weakWord||hardFiller.has(term)||(useCaseFiller.has(term)&&!formatProven)||(conditionalFiller.has(term)&&!formatProven&&!words.every(w=>visible.has(w))))filler.push('"'+keyword+'" is filler or an unproven use-case');
   const isTruncated=/(?:^-|-$|\.\.\.|…)/.test(raw)||words.some(w=>
    clipped.has(w)||(w.length<3&&!['uk','us','ai','3d'].includes(w))
    ||(w.length>=3&&!commonShort.has(w)&&[...visible].some(v=>v.length>w.length&&v.startsWith(w)&&!visible.has(w))));
@@ -918,7 +932,7 @@ if(typeof document!=='undefined'){
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installKatProductionPreset);
  else setTimeout(installKatProductionPreset,0);
 }
-globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvExportGate,rivisCsvReady,rivisHasVectorProof,rivisProductTypeLabel,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
+globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvExportGate,rivisCsvReady,rivisHasVectorProof,rivisProductTypeLabel,rivisExactGraphicResourceFormat,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
 /* RIVIS_P0_HELPERS_END */
 function metadataContextText(idea={},meta={}){return [idea.productionType,idea.categoryId,idea.categoryName,idea.subcategory,idea.selectedSubcategory,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.commercialUseCase,idea.targetBuyer,idea.requestedTargetBuyer,idea.designNeed,idea.requestedDesignNeed,idea.conceptName,idea.mainSubject,idea.visualDifferentiation,idea.creativeDirection,idea.season,idea.event,idea.seasonalEvent,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
 function metadataKeywordPlan(idea={},meta={}){const text=metadataContextText(idea,meta);const seasonal=/\b(mothering sunday|mother'?s day|easter|christmas|halloween|valentine|ramadan|eid|seasonal|holiday|thanksgiving|st patrick|bonfire night|pancake day)\b/.test(text);const template=/\b(tracker|label|labels|tag|tags|badge|badges|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tag|gift tags|clue cards?|flash ?cards?|template|journaling|organizer|organiser)\b/.test(text);const collection=String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|clipart set|icon set|element set|elements set|sticker pack|pattern|seamless|decorative elements|graphic resources)\b/.test(text);
@@ -929,9 +943,8 @@ function isGraphicResourceMetadata(idea={},meta={}){
  const explicit=[idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.productionType,idea.suggestedComposition,idea.composition].filter(Boolean).join(' ').toLowerCase();
  // Graphic Resources is for an exact functional product format, not for a
  // buyer/job mention, a wreath/frame, or a subject pattern with a visible subject.
- const functional=/\b(template|tracker|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|label set|tag set|icon set|badge set|background|texture|wallpaper|infographic|typography|graphic resources)\b/.test(explicit);
- if(functional)return true;
- const decorative=/\b(clipart set|sticker pack|element set|elements set|collection set)\b/.test(explicit)||(String(idea.productionType||'').toLowerCase()==='collection'&&/\b(clipart|stickers|decorative elements|elements)\b/.test(explicit));
+ if(typeof rivisExactGraphicResourceFormat==='function'&&rivisExactGraphicResourceFormat(idea))return true;
+ const decorative=String(idea.productionType||'').toLowerCase()==='collection'&&/\b(clipart|stickers|decorative elements|elements)\b/.test(explicit);
  if(decorative)return true;
  const subjectCode=typeof rivisSubjectCategoryCode==='function'?rivisSubjectCategoryCode(idea,meta):null;
  if(subjectCode)return false;
@@ -955,7 +968,7 @@ const SEO_BANNED_KEYWORD=/\b(?:etsy|amazon|ebay|shopify|canva|adobe stock|shutte
 function seoKeywordWordCount(term){return String(term||'').trim().split(/\s+/).filter(Boolean).length;}
 function seoExpandKeyword(term){const clean=seoCleanText(term,80).toLowerCase().replace(/[-_/]+/g,' ').replace(/\s+/g,' ').trim();if(!clean||SEO_BANNED_KEYWORD.test(clean))return[];const words=clean.split(/\s+/).filter(Boolean);if(words.length<=2)return[seoSingularTerm(clean)];return words.map(seoSingularWord).filter(w=>w.length>=2&&!/^(?:the|and|for|with|from|into|that|this|your|you)$/.test(w));}
 function metadataVisibleText(idea={},meta={}){return [idea.conceptName,idea.mainSubject,idea.finalGenerationPrompt,idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.creativeDirection,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
-const SEO_BROAD_KEYWORDS=new Set(['animal','nature','design','art','background','image','graphic','illustration','vector','stock','creative','modern','beautiful','stunning','amazing','pretty','nice','thing','object','element','elements','concept','style','color','colour','all','enclose','enclosed','solitary','perched']);
+const SEO_BROAD_KEYWORDS=new Set(['using','use','used','featuring','feature','avoiding','avoid','any','none','strictly','raster','fill','without','including','include','containing','contain','depicting','showing','ensuring','exactly','precisely','various','several','unique','perfect','ideal','suitable','animal','nature','design','art','background','image','graphic','illustration','vector','stock','creative','modern','beautiful','stunning','amazing','pretty','nice','thing','object','element','elements','concept','style','color','colour','all','enclose','enclosed','solitary','perched']);
 const SEO_SEASONAL_TERMS=['christmas','halloween','easter','valentine','ramadan','eid','thanksgiving','mothering sunday',"mother's day",'bonfire night','pancake day','st patrick'];
 
 function seoKeywordAllowed(term,idea={},meta={},research=metadataResearch(idea,meta)){
@@ -1024,6 +1037,7 @@ function normalizeSeoTitle(idea={},meta={},research=metadataResearch(idea,meta))
  if(!rivisHasCentreProofPass(idea))title=title.replace(/\bcopy\s+space\b/gi,'').replace(/\s+/g,' ').trim();
  if(idea.gradientEnabled!==true)title=title.replace(/\b(?:gradient|gradation)\b/gi,'').replace(/\s+/g,' ').trim();
  if(idea.noTextChecked!==false)title=title.replace(/\b(?:text|typography|lettering)\b/gi,'').replace(/\s+/g,' ').trim();
+ title=title.replace(/\b(?:using|featuring|avoiding|strictly|raster|none|any)\b/gi,'').replace(/\s+/g,' ').trim();
  const rawSubjectTokens=rivisSubjectTokens(idea);
  if(title.length>=70&&rawSubjectTokens.length&&!rawSubjectTokens.some(w=>new Set(rivisP0Tokens(title)).has(w)))
   title=normalizeStockAssetTitle(String(idea.conceptName||idea.mainSubject||'Stock asset'),69);
@@ -1079,7 +1093,7 @@ function resolveAdobeCategoryCode(idea={},meta={}){
  const graphic=isGraphicResourceMetadata(idea,meta);
  // Exact functional graphic products stay 8; otherwise visible subject wins
  // over pattern/frame/collection format and over a stale selected category.
- if(graphic&&(!subjectCode||/\b(template|tracker|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|label set|tag set|icon set|badge set|background|texture|wallpaper|infographic|typography|graphic resources|clipart set|sticker pack|element set|elements set|collection set)\b/.test(rivisExplicitFormatText(idea))))return 8;
+ if(typeof rivisExactGraphicResourceFormat==='function'&&rivisExactGraphicResourceFormat(idea))return 8;
  if(subjectCode)return subjectCode;
  if(graphic)return 8;
  // Ambiguous visible subject: do not retain a supplied/default category
