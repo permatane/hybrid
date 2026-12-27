@@ -205,6 +205,16 @@ test('Custom HEX valid persis input, invalid ditolak jelas', () => {
   assert.match(support, /siap masuk prompt\/ringkasan persis input/);
 });
 
+test('Solid/No BG default tercentang, manual OFF tetap dihormati, preset Kat benar', () => {
+  assert.match(support, /<input type=\\"checkbox\\" id=\\"solidBackgroundCheckbox\\" checked class=/);
+  assert.match(support, /if\(id==='solidBackgroundCheckbox'\)continue;/);
+  assert.match(ai, /solidBackground:outputMode==='vector'&&checked\('solidBackgroundCheckbox',true\)/);
+  assert.doesNotMatch(ai, /checked\('solidBackgroundCheckbox',false\)/);
+  assert.match(ai, /solidBackgroundChecked:chosenOutputMode==='vector'&&byId\('solidBackgroundCheckbox'\)\?\.checked!==false/);
+  assert.match(ai, /idea\.solidBackgroundChecked\?\?\(byId\('solidBackgroundCheckbox'\)\?\.checked\?\?state\.solidBackgroundChecked\?\?true\)/);
+  assert.match(support, /setCheck\('solidBackgroundCheckbox',true\)/);
+});
+
 test('preset Kat hanya opsi produksi dan peringatan 1K/gradasi/detail', () => {
   assert.match(support, /Preset Kat · Vector 2K No Text Solid\/Clean/);
   assert.match(support, /Riset buyer\/job\/kategori\/palet\/style\/composition\/asset tidak diubah/);
@@ -223,6 +233,7 @@ test('preset Kat hanya opsi produksi dan peringatan 1K/gradasi/detail', () => {
   assert.equal(warnings.length, 5);
   assert.match(warnings.join(' '), /1K ~1 MP/);
   assert.match(warnings.join(' '), /Gradasi ON/);
+  assert.match(warnings.join(' '), /Solid\/No BG OFF/);
 });
 
 test('Auto metadata sesudah image final dan dedupe validator', () => {
