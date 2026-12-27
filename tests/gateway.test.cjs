@@ -2083,7 +2083,7 @@ test('save/download UX: one-row right-aligned panel, All Files ZIP cloud export 
  assert.match(support,/\.rsd-download-files\{background:#1d4ed8\}/);
  assert.match(support,/\.rsd-download-cards\{background:#6d28d9\}/);
  // Chris rule: bump RIVIS patch version on every change/PR.
- assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.202');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'hybrid/version.json'),'utf8')).version,'3.4.203');
  // CORS preflight must allow every custom header the gateway client sends,
  // or Canvas fetch fails with 'Failed to fetch' before the chunk PUT runs.
  const buildSrc=fs.readFileSync(path.join(root,'cloudflare-gateway/build.mjs'),'utf8');
@@ -2995,7 +2995,7 @@ test('metadata gate: 30-40 singular composition, first-10 singular, Graphic Reso
   assert.ok(meta.keywords.length<=40,kind+' never exceeds 40 after dedupe/filter');
   if(meta.keywords.length<30)assert.ok(meta.seoReport.validator.failCount>0,kind+' under-30 metadata is not Ready');
   assert.ok(meta.keywords.filter(k=>!k.includes(' ')).length>=meta.keywords.length-4,kind+' one-word count');
-  assert.ok(meta.keywords.filter(k=>k.includes(' ')).length>=2&&meta.keywords.filter(k=>k.includes(' ')).length<=4,kind+' phrase count');if(meta.keywords.filter(k=>!k.includes(' ')).length>=10)assert.ok(meta.keywords.slice(0,10).every(k=>!k.includes(' ')),kind+' first 10 one-word');assert.ok(!meta.keywords.some(k=>k.trim().split(/\s+/).length>2),kind+' no 3+ word phrase');
+  assert.ok(meta.keywords.filter(k=>k.includes(' ')).length<=4&&(meta.keywords.length<30||meta.keywords.filter(k=>k.includes(' ')).length>=2),kind+' phrase count or honest under-30 CHECK');if(meta.keywords.filter(k=>!k.includes(' ')).length>=10)assert.ok(meta.keywords.slice(0,10).every(k=>!k.includes(' ')),kind+' first 10 one-word');assert.ok(!meta.keywords.some(k=>k.trim().split(/\s+/).length>2),kind+' no 3+ word phrase');
   assert.ok(single>phrase,'one-word tags are majority');
   assert.equal(meta.adobeCategoryCode,kind==='single'?1:8,kind+' category follows functional graphic product or visible subject');
   assert.ok(!meta.keywords.some(k=>['design element','graphic design','modern illustration','isolated composition','creative concept'].includes(k)),'generic phrases suppressed');
