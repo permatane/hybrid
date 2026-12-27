@@ -267,7 +267,7 @@ function extractProductionApi() {
      globalThis.API = {
        resolveAdobeCategoryCode, isGraphicResourceMetadata, normalizeAdobeKeywords,
        normalizeSeoTitle, metadataValidator, normalizeAdobeStockMetadata,
-       rivisProductTypeLabel, rivisFormatKind, rivisFormatProofFromPixels,
+       rivisProductTypeLabel, rivisDisplayHeading, rivisFormatKind, rivisFormatProofFromPixels,
        rivisFormatProofLines, rivisMetadataSemanticFailures, rivisHasTileProofPass,
        rivisHasIsolatedProofPass, rivisHasCentreProofPass, rivisFormatProofGate,
        rivisCsvExportGate, rivisCsvReady, normalizeAdobeStockMetadata
@@ -880,4 +880,55 @@ test('keyword lemah varian/frasa ditolak; sah spesifik bertahan', () => {
     }).join('\n');
     assert.doesNotMatch(f, new RegExp(`"${term}" is filler`), `sah ${term}: ${f}`);
   }
+});
+
+test('1EKC/JUP4/P491 heading proof, Opportunity, typo, label isolated', () => {
+  const ekc = {
+    mainSubject: 'botanical floral leaf motif', conceptName: 'Floral Leaf Seamless Pattern',
+    suggestedAssetType: 'Seamless Pattern Tile', suggestedComposition: 'repeating pattern tile',
+    visualPreflight: { status: 'REVIEW', manualChecks: ['Format proof: REVIEW — Seamless tile 2×2: seam terputus.'], stockReadiness: { status: 'REVIEW' } },
+  };
+  assert.equal(API.rivisProductTypeLabel(ekc), 'Pattern Tile');
+  assert.doesNotMatch(API.rivisDisplayHeading(ekc), /seamless/i);
+  assert.match(API.rivisDisplayHeading(ekc), /Pattern Tile/);
+  assert.equal(P0.rivisCapOpportunity(ekc, 64).score, 64);
+  assert.match(support, /stored\?\?64/);
+  assert.doesNotMatch(support, /totalScore:null,\nbreakdown:\{\}/);
+
+  const jup = {
+    mainSubject: 'eucalyptus wildflower wreath', conceptName: 'Eucalyptus Wildflower Wreath Frame',
+    suggestedAssetType: 'Wreath Frame', suggestedComposition: 'empty centre copy space',
+    supportingElements: 'eucalyptus leaf wildflower stem',
+    visualPreflight: { status: 'PASS', manualChecks: ['Format proof: PASS — Copy-space/centre: kosong terbukti.'], stockReadiness: { status: 'READY' } },
+  };
+  const typoFailures = API.rivisMetadataSemanticFailures(jup, {
+    stockTitle: 'Eucalytus Wildflower Wreath', keywords: ['wreath', 'eucalytus'], adobeCategoryCode: 14,
+  }).join('\n');
+  assert.match(typoFailures, /eucalytus.*typo.*eucalyptus/i);
+  const normalized = API.normalizeAdobeStockMetadata(jup, {
+    stockTitle: 'Eucalytus Wildflower Wreath', keywords: ['wreath', 'eucalytus', 'wildflower'], adobeCategoryCode: 14,
+  });
+  assert.ok(normalized.keywords.includes('eucalyptus'));
+  assert.ok(!normalized.keywords.includes('eucalytus'));
+  assert.doesNotMatch(normalized.stockTitle, /eucalytus/i);
+
+  const p491 = {
+    mainSubject: 'botanical floral bouquet', conceptName: 'Floral Bouquet Centre Frame',
+    suggestedAssetType: 'Isolated Object', suggestedComposition: 'centred hero frame composition on solid background',
+    supportingElements: 'botanical floral leaf stem petal',
+    finalGenerationPrompt: 'floral bouquet solid background clean paths svg friendly sharp edge',
+    visualPreflight: { status: 'PASS', manualChecks: ['Format proof: PASS — Isolated/background: background solid terbukti.'], stockReadiness: { status: 'READY' } },
+  };
+  assert.equal(API.rivisFormatKind(p491), 'isolated');
+  assert.equal(API.rivisProductTypeLabel(p491), 'Isolated Object');
+  assert.doesNotMatch(API.rivisDisplayHeading(p491), /centre frame/i);
+  const weak = ['centre', 'frame', 'solid', 'clean', 'friendly', 'sharp', 'edge', 'influence', 'intentional'];
+  const failures = API.rivisMetadataSemanticFailures(p491, {
+    stockTitle: 'Floral Botanical Bouquet', keywords: ['floral', 'bouquet', ...weak], adobeCategoryCode: 14,
+  }).join('\n');
+  for (const term of weak) assert.match(failures, new RegExp(`"${term}" is filler`), term);
+  const norm491 = API.normalizeAdobeStockMetadata(p491, {
+    stockTitle: 'Floral Botanical Bouquet', keywords: ['floral', 'bouquet', 'botanical', ...weak], adobeCategoryCode: 14,
+  });
+  for (const term of weak) assert.ok(!norm491.keywords.includes(term), `normalized ${term}`);
 });
