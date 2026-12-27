@@ -319,8 +319,9 @@ function rivisFormatKind(idea={}){
  const seamlessFallback=/\b(seamless|tileable|repeat[-\s]?ready|repeating\s+(?:pattern|tile|motif)|repeat\s+(?:pattern|tile)|pattern\s+tile|tile\s+pattern)\b/;
  if(seamless.test(explicit)||seamlessFallback.test(fallback))return 'seamless';
  if(String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|element set|elements set|icon set|sticker pack|clipart set|set of)\b/.test(explicit))return 'collection';
- if(/\b(copy space|negative space|frame|border|wreath|centre|center|empty cent(?:er|re)|greeting card)\b/.test(explicit))return 'centre';
- if(/\b(isolated|single element|sticker|clipart|cutout|isolated object)\b/.test(explicit))return 'isolated';
+ if(/\b(frame|border|wreath|greeting card frame)\b/.test(explicit))return 'centre';
+ if(/\b(isolated|single element|sticker|clipart|cutout|isolated object)\b/.test(explicit+' '+fallback))return 'isolated';
+ if(/\b(copy space|negative space|centre|center|empty cent(?:er|re)|greeting card)\b/.test(explicit))return 'centre';
  if(/\b(line art|monoline|outline only|line drawing)\b/.test(explicit+' '+String(idea.creativeDirection||'').toLowerCase()))return 'line';
  return 'single';
 }
@@ -334,11 +335,73 @@ function rivisProofEvidenceText(idea={}){
   readiness.summary||''
  ].join(' ').toLowerCase();
 }
-function rivisHasTileProofPass(idea={}){
- const text=rivisProofEvidenceText(idea);
- return /format proof:\s*pass[^\n]*(?:seamless|tile)/.test(text)
-  ||/(?:seamless tile|tile proof)[^\n]*(?:pass|lulus|terbukti)/.test(text)
-  ||/format proof[^\n]*pass[^\n]*tepi berlawanan cocok/.test(text);
+function rivisFormatProofEntries(idea={}){
+ const preflight=idea.visualPreflight||{};
+ const readiness=idea.stockReadiness||preflight.stockReadiness||{};
+ const entries=[];
+ const addLine=line=>{
+  const text=String(line||'').trim();
+  const match=/^format proof:\s*(pass|review|fail)\b\s*(?:—|-|:)?\s*([^:]+)?/i.exec(text);
+  if(match)entries.push({status:match[1].toUpperCase()==='PASS'?'PASS':'REVIEW',name:String(match[2]||'Format proof').trim(),detail:text});
+ };
+ for(const line of (Array.isArray(preflight.manualChecks)?preflight.manualChecks:[]))addLine(line);
+ for(const issue of (Array.isArray(preflight.issues)?preflight.issues:[])){
+  const area=String(issue?.area||'');
+  if(/^format proof:/i.test(area))entries.push({
+   status:String(issue.severity||'').toLowerCase()==='pass'?'PASS':'REVIEW',
+   name:area.replace(/^format proof:\s*/i,'').trim()||'Format proof',
+   detail:String(issue.text||'')
+  });
+ }
+ for(const check of (Array.isArray(readiness.checks)?readiness.checks:[])){
+  const detail=String(check?.detail||'');
+  for(const line of detail.split(/\n|(?=Format proof:)/i))addLine(line.trim());
+  if(/^format proof$/i.test(String(check?.label||''))&&!detail.toLowerCase().includes('format proof:'))
+   entries.push({status:String(check.status||'').toUpperCase()==='PASS'?'PASS':'REVIEW',name:'Format proof',detail});
+ }
+ return entries;
+}
+function rivisProofKindPattern(kind){
+ return {
+  seamless:/seamless|tile/i,
+  centre:/copy-space|copy space|centre|center|frame/i,
+  isolated:/isolated|background/i,
+  collection:/overlap|element/i,
+  line:/line-art|line art/i,
+  single:/margin|background/i
+ }[kind]||/format proof/i;
+}
+function rivisHasFormatProofPass(idea={},kind=rivisFormatKind(idea)){
+ const entries=rivisFormatProofEntries(idea);
+ const pattern=rivisProofKindPattern(kind);
+ const relevant=entries.filter(entry=>pattern.test(entry.name));
+ // A REVIEW line mentioning “belum terbukti” must never count as proof.
+ return relevant.some(entry=>entry.status==='PASS')&&!relevant.some(entry=>entry.status!=='PASS')
+  &&!entries.some(entry=>entry.status!=='PASS');
+}
+function rivisHasTileProofPass(idea={}){return rivisHasFormatProofPass(idea,'seamless');}
+function rivisHasIsolatedProofPass(idea={}){return rivisHasFormatProofPass(idea,'isolated');}
+function rivisHasCentreProofPass(idea={}){return rivisHasFormatProofPass(idea,'centre');}
+function rivisFormatProofGate(idea={}){
+ const kind=rivisFormatKind(idea);
+ const entries=rivisFormatProofEntries(idea);
+ const pattern=rivisProofKindPattern(kind);
+ const relevant=entries.filter(entry=>pattern.test(entry.name));
+ const reasons=[];
+ if(!relevant.some(entry=>entry.status==='PASS'))reasons.push('Format proof '+kind+' PASS eksplisit belum tersedia.');
+ if(entries.some(entry=>entry.status!=='PASS'))reasons.push('Format proof REVIEW/FAIL masih ada.');
+ const readiness=idea.stockReadiness||idea.visualPreflight?.stockReadiness;
+ if(readiness&&String(readiness.status||'').toUpperCase()!=='READY')reasons.push('Stock readiness belum READY.');
+ if(idea.visualPreflight&&String(idea.visualPreflight.status||'').toUpperCase()!=='PASS')reasons.push('Visual Preflight belum PASS.');
+ return{kind,pass:reasons.length===0,status:reasons.length?'REVIEW':'PASS',reasons,entries};
+}
+function rivisCsvReady(idea={},meta=null,validatorFailCount=0){
+ if(!meta)return false;
+ const title=String(meta.stockTitle||'');
+ const keywords=Array.isArray(meta.keywords)?meta.keywords:[];
+ return Boolean(title.length>0&&title.length<70&&keywords.length>=30&&keywords.length<=40
+  &&Number(meta.adobeCategoryCode)>=1&&Number(meta.adobeCategoryCode)<=21
+  &&validatorFailCount===0&&rivisFormatProofGate(idea).pass);
 }
 function rivisHasVectorProof(idea={},meta={}){
  return Boolean(idea.vectorFileReady||idea.vectorAssetUrl||idea.generatedSvg||idea.svgContent||idea.svgData
@@ -348,16 +411,18 @@ function rivisProductTypeLabel(idea={}){
  if(idea.productionType==='series')return 'Series · '+(idea.seriesScenes?.length||idea.seriesLength||5)+' scenes';
  if(idea.productionType==='collection')return 'Collection Set'+(Number(idea.collectionItemCount)>0?' · '+Number(idea.collectionItemCount)+' items':'');
  const kind=rivisFormatKind(idea);
+ const explicit=rivisExplicitFormatText(idea);
+ const subjectText=[idea.mainSubject,idea.conceptName].filter(Boolean).join(' ').toLowerCase();
  if(kind==='seamless')return rivisHasTileProofPass(idea)?'Seamless Pattern':'Pattern Tile';
- const asset=String(idea.suggestedAssetType||idea.selectedAssetType||idea.assetType||'').trim();
- if(asset&&!/^(?:vector illustration|illustration|single asset)$/i.test(asset))return asset;
- if(kind==='centre')return 'Centre Frame';
+ if(kind==='centre')return /\bwreath\b/.test(explicit+' '+subjectText)?'Wreath Frame':'Centre Frame';
  if(kind==='isolated')return 'Isolated Object';
  if(kind==='line')return 'Line Art';
+ const asset=String(idea.suggestedAssetType||idea.selectedAssetType||idea.assetType||'').trim();
+ if(asset&&!/^(?:vector illustration|illustration|single asset)$/i.test(asset))return asset;
  return 'Single Asset';
 }
 function rivisSubjectCategoryCode(idea={},meta={}){
- const named=String(idea.categoryName||idea.subcategory||idea.selectedSubcategory||meta.adobeCategory||'').toLowerCase();
+ const named=String(idea.subcategory||idea.selectedSubcategory||'').toLowerCase();
  const namedMap=[
   [/\banimals?\b|\bwildlife\b/,1],[/\bbuildings?\b|\barchitecture\b/,2],[/\bbusiness\b/,3],
   [/\bdrinks?\b|\bbeverages?\b/,4],[/\benvironment\b/,5],[/\bstates of mind\b/,6],[/\bfood\b/,7],
@@ -366,15 +431,14 @@ function rivisSubjectCategoryCode(idea={},meta={}){
   [/\bculture\b|\breligion\b/,15],[/\bscience\b/,16],[/\bsocial issues\b/,17],[/\bsports?\b/,18],
   [/\btechnology\b/,19],[/\btransport\b/,20],[/\btravel\b/,21]
  ];
- for(const [pattern,code] of namedMap)if(pattern.test(named))return code;
  const primary=[idea.mainSubject,idea.conceptName,idea.subcategory,idea.selectedSubcategory].filter(Boolean).join(' ').toLowerCase();
- const secondary=[idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.finalGenerationPrompt].filter(Boolean).join(' ').toLowerCase();
+ const secondary=[idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.finalGenerationPrompt,meta.stockTitle,meta.title].filter(Boolean).join(' ').toLowerCase();
  const rules=[
-  [/\b(animal|wildlife|pet|panda|fox|cat|dog|bird|owl|fish|bee|butterfly|horse|hedgehog|rabbit|bunny|bear|lion|tiger|elephant|deer|frog|turtle|penguin|whale|shark|insect|mouse|rat|squirrel|koala|sloth|otter|raccoon|wolf|goat|sheep|cow|pig|chicken|duck|goose|swan|robin|starling|mole|badger|beaver|lynx|leopard|cheetah|giraffe|zebra|monkey|ape|snake|lizard|crab|octopus|jellyfish|seahorse)\b/,1],
-  [/\b(plant|flower|floral|botanical|leaf|leaves|wreath|bouquet|rose|tulip|sunflower|orchid|monstera|herb|fern|tree|garden|wildflower|petal|blossom|foliage|evergreen|pine|oak|mushroom)\b/,14],
+  [/\b(animal|wildlife|pet|panda|fox|cat|dog|bird|owl|fish|bee|butterfly|horse|hedgehog|rabbit|bunny|bear|hare|foxes|wolves|lion|tiger|elephant|deer|frog|turtle|penguin|whale|shark|insect|mouse|rat|squirrel|koala|sloth|otter|raccoon|wolf|goat|sheep|cow|pig|chicken|duck|goose|swan|robin|starling|mole|badger|beaver|lynx|leopard|cheetah|giraffe|zebra|monkey|ape|snake|lizard|crab|octopus|jellyfish|seahorse)\b/,1],
+  [/\b(plant|flower|floral|botanical|leaf|leaves|wreath|bouquet|rose|tulip|sunflower|orchid|monstera|herb|fern|tree|garden|wildflower|petal|blossom|foliage|evergreen|pine|oak|mushroom|daisy|lavender|eucalyptus|fern|ivy|berry|berries|acorn|seedling|sprout)\b/,14],
   [/\b(drink|beverage|coffee|cafe|tea|cocktail|beer|wine|juice|smoothie|milkshake|lemonade)\b/,4],
   [/\b(food|meal|fruit|vegetable|bakery|pastry|cake|bread|pizza|burger|dessert|ingredient|culinary|pancake|dumpling|ramen|mochi|boba|matcha)\b/,7],
-  [/\b(building|architecture|interior|house|cottage|castle|temple|church|bridge|factory building|home exterior)\b/,2],
+  [/\b(building|architecture|interior|house|cottage|castle|temple|church|bridge|factory building|home exterior|barn|windmill|greenhouse|market stall)\b/,2],
   [/\b(landscape|cityscape|skyline|scenic|vista|lighthouse|coast|shore|mountain|valley|seascape|coast|shore|beach|forest scene|meadow|waterfall)\b/,11],
   [/\b(portrait|person|people|man|woman|child|children|human|family portrait)\b/,13],
   [/\b(sport|fitness|athlete|exercise|yoga|football|basketball|tennis|cycling|running|swimming)\b/,18],
@@ -394,6 +458,7 @@ function rivisSubjectCategoryCode(idea={},meta={}){
  for(const text of [primary,secondary]){
   for(const [pattern,code] of rules)if(pattern.test(text))return code;
  }
+ for(const [pattern,code] of namedMap)if(pattern.test(named))return code;
  return null;
 }
 function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
@@ -421,13 +486,13 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
  const allowedPhrase=term=>{
   if(term==='folk art')return /\bfolk\b/.test(styleText+' '+visibleText);
   if(term==='flat design')return /\bflat\b/.test(styleText+' '+visibleText);
-  if(term==='copy space')return /\b(copy space|negative space|centre|center|frame|wreath)\b/.test(formatText)||rivisHasTileProofPass(idea);
+  if(term==='copy space')return rivisHasCentreProofPass(idea);
   if(term==='mothering sunday')return visibleText.includes('mothering sunday');
   const subjectPhrase=normalizeTerm(idea.mainSubject||'').join(' ');
   return term===subjectPhrase;
  };
- const hardFiller=new Set(['versatile','sleek','curated','innovative','solution','storytelling','harmonious','eye catching','professional asset','creative concept','design resource','visual communication']);
- const conditionalFiller=new Set(['commercial','marketing','branding','editorial','banner','social','media','print','contemporary','professional','contrast','balanced','framing','studio','lifestyle','business','growth','artistic','element','resource','shapes','colors','colour','workplace','concept','layout','digital','reusable','ornamental','festive','seasonal','classroom','teacher','nursery','preschool','kindergarten','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','background','composition']);
+ const hardFiller=new Set(['versatile','sleek','curated','innovative','solution','storytelling','harmonious','eye catching','professional asset','creative concept','design resource','visual communication','marketing','branding','commercial','editorial','banner','social','media','workplace','growth','reusable']);
+ const conditionalFiller=new Set(['commercial','marketing','branding','editorial','banner','social','media','print','contemporary','professional','contrast','balanced','framing','studio','lifestyle','business','growth','artistic','element','resource','shapes','colors','colour','workplace','concept','layout','digital','reusable','ornamental','festive','seasonal','classroom','teacher','nursery','preschool','kindergarten','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless']);
  const clipped=new Set(['vect','illust','illustrat','graphi','seamles','patter','backgroun','decorat','composit','keywor','subjec','anim','botan','wreat','isolate']);
  const commonShort=new Set(['art','red','cat','dog','sea','sky','paw','egg','cup','tea','bee','owl','fox','hen','pig','cow','sun','ink','oak','pine','rose','leaf','book','card','gift','tag','badge','frame','wreath','panda','folk','flat','copy','space']);
  const filler=[],truncated=[],nonVisible=[];
@@ -438,10 +503,16 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
   if(!term)continue;
   const formatProven=(['editable','printable'].includes(term)&&/\b(template|worksheet|planner|checklist|label|tag|badge|tracker)\b/.test(formatText))
    ||(term==='blank'&&/\b(blank|template|label|tag|frame|card)\b/.test(formatText+' '+visibleText))
-   ||(term==='isolated'&&/\bisolated\b/.test(formatText))
-   ||(term==='clipart'&&/\bclipart\b/.test(formatText))
-   ||(term==='template'&&/\btemplate\b/.test(formatText));
-  if(hardFiller.has(term)||(conditionalFiller.has(term)&&!formatProven&&!words.every(w=>visible.has(w))))filler.push('"'+keyword+'" is filler or an unproven use-case');
+   ||(term==='isolated'&&rivisHasIsolatedProofPass(idea))
+   ||(term==='clipart'&&/\bclipart\b/.test(formatText)&&rivisHasIsolatedProofPass(idea))
+   ||(term==='template'&&/\btemplate\b/.test(formatText))
+   ||(['pattern','tile','repeat','seamless'].includes(term)&&rivisHasTileProofPass(idea))
+   ||(['centre','center','empty','space'].includes(term)&&rivisHasCentreProofPass(idea))
+   ||(['greeting','card'].includes(term)&&/\b(greeting card|appointment card|template|card template)\b/.test(formatText))
+   ||(term==='object'&&rivisHasIsolatedProofPass(idea))
+   ||(['teacher','classroom','nursery','preschool','kindergarten'].includes(term)&&/\b(template|worksheet|planner|checklist|label|tag|badge|tracker|reward chart|reading log)\b/.test(formatText)&&new RegExp('\\b'+term+'\\b').test(visibleText));
+  const useCaseFiller=new Set(['teacher','classroom','nursery','preschool','kindergarten','template','editable','printable','blank','clipart','isolated','background','composition','centered','centred','centre','center','hero','empty','usable','negative','space','single','asset','object','greeting','card','front','cover','poster','wall','artwork','motif','pattern','tile','repeat','seamless','layout','digital','element','resource','concept','business','lifestyle','studio','framing','balanced','contrast','professional','contemporary','print']);
+  if(hardFiller.has(term)||(useCaseFiller.has(term)&&!formatProven)||(conditionalFiller.has(term)&&!formatProven&&!words.every(w=>visible.has(w))))filler.push('"'+keyword+'" is filler or an unproven use-case');
   const isTruncated=/(?:^-|-$|\.\.\.|…)/.test(raw)||words.some(w=>
    clipped.has(w)||(w.length<3&&!['uk','us','ai','3d'].includes(w))
    ||(w.length>=3&&!commonShort.has(w)&&[...visible].some(v=>v.length>w.length&&v.startsWith(w)&&!visible.has(w))));
@@ -470,7 +541,14 @@ function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
  if(/\bvector\b/.test(claimText)&&!rivisHasVectorProof(idea,meta))
   failures.push('FAIL vector claim before converted vector file is proven.');
  if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/.test(claimText)&&!rivisHasTileProofPass(idea))
-  failures.push('FAIL seamless/repeat claim before tile proof passes.');
+  failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
+ if(rivisFormatKind(idea)==='seamless'&&/\b(repeat|tile)\b/.test(claimText)&&!rivisHasTileProofPass(idea)
+  &&!failures.some(f=>f.includes('seamless/repeat/tile claim')))
+  failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
+ if(/\bisolated\b/.test(claimText)&&!rivisHasIsolatedProofPass(idea))
+  failures.push('FAIL isolated claim before isolated/background proof passes.');
+ if(/\bcopy space\b/.test(claimText)&&!rivisHasCentreProofPass(idea))
+  failures.push('FAIL copy space claim before copy-space/centre proof passes.');
  return failures;
 }
 
@@ -484,7 +562,11 @@ function rivisMetadataSemanticFailures(idea={},meta={}){
  if(weird.length)failures.push('FAIL weird/non-visible keyword rejected: '+weird.join(', ')+'.');
  failures.push(...rivisKeywordQualityFailures(idea,meta,keywords,title));
  if(/\bvector\b/i.test(title)&&!rivisHasVectorProof(idea,meta))failures.push('FAIL vector claim before converted vector file is proven.');
- if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/i.test(title)&&!rivisHasTileProofPass(idea))failures.push('FAIL seamless/repeat claim before tile proof passes.');
+ if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/i.test(title)&&!rivisHasTileProofPass(idea))failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
+ if(rivisFormatKind(idea)==='seamless'&&/\b(repeat|tile)\b/i.test(title)&&!rivisHasTileProofPass(idea)
+  &&!failures.some(f=>f.includes('seamless/repeat/tile claim')))failures.push('FAIL seamless/repeat/tile claim before tile proof passes.');
+ if(/\bisolated\b/i.test(title)&&!rivisHasIsolatedProofPass(idea))failures.push('FAIL isolated claim before isolated/background proof passes.');
+ if(/\bcopy space\b/i.test(title)&&!rivisHasCentreProofPass(idea))failures.push('FAIL copy space claim before copy-space/centre proof passes.');
  const code=Number(meta.adobeCategoryCode??meta.categoryCode);
  if(Number.isInteger(code)&&typeof resolveAdobeCategoryCode==='function'){
   const expected=resolveAdobeCategoryCode(idea,meta);
@@ -688,6 +770,8 @@ function rivisStatusReason(idea={}){
   return{label:'Needs review',reason:'Metadata draft atau tidak sesuai versi image final.'};
  const validator=typeof metadataValidator==='function'?metadataValidator(idea,meta):{failCount:0,failures:[]};
  if(validator.failCount)return{label:'Needs review',reason:validator.failures.slice(0,3).join(' ')};
+ const proofGate=rivisFormatProofGate(idea);
+ if(!proofGate.pass)return{label:'Needs review',reason:proofGate.reasons.join(' ')};
  const readiness=idea.stockReadiness||idea.visualPreflight?.stockReadiness;
  if(readiness&&readiness.status!=='READY')return{label:'Needs review',reason:readiness.summary||'Gerbang kesiapan belum lulus.'};
  if(idea.visualPreflight&&idea.visualPreflight.status!=='PASS')return{label:'Needs review',reason:'Visual Preflight '+idea.visualPreflight.status+'; periksa issue format/visual.'};
@@ -748,7 +832,7 @@ if(typeof document!=='undefined'){
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installKatProductionPreset);
  else setTimeout(installKatProductionPreset,0);
 }
-globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisHasTileProofPass,rivisHasVectorProof,rivisProductTypeLabel,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
+globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvReady,rivisHasVectorProof,rivisProductTypeLabel,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
 /* RIVIS_P0_HELPERS_END */
 function metadataContextText(idea={},meta={}){return [idea.productionType,idea.categoryId,idea.categoryName,idea.subcategory,idea.selectedSubcategory,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.commercialUseCase,idea.targetBuyer,idea.requestedTargetBuyer,idea.designNeed,idea.requestedDesignNeed,idea.conceptName,idea.mainSubject,idea.visualDifferentiation,idea.creativeDirection,idea.season,idea.event,idea.seasonalEvent,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
 function metadataKeywordPlan(idea={},meta={}){const text=metadataContextText(idea,meta);const seasonal=/\b(mothering sunday|mother'?s day|easter|christmas|halloween|valentine|ramadan|eid|seasonal|holiday|thanksgiving|st patrick|bonfire night|pancake day)\b/.test(text);const template=/\b(tracker|label|labels|tag|tags|badge|badges|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tag|gift tags|clue cards?|flash ?cards?|template|journaling|organizer|organiser)\b/.test(text);const collection=String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|clipart set|icon set|element set|elements set|sticker pack|pattern|seamless|decorative elements|graphic resources)\b/.test(text);
@@ -757,13 +841,16 @@ function metadataKeywordPlan(idea={},meta={}){const text=metadataContextText(ide
 
 function isGraphicResourceMetadata(idea={},meta={}){
  const explicit=[idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.productionType,idea.suggestedComposition,idea.composition].filter(Boolean).join(' ').toLowerCase();
- const text=metadataContextText(idea,meta);
- const functional=/\b(template|tracker|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|clue cards?|flash ?cards?|label set|tag set|icon set|badge set|background|texture|wallpaper|infographic|typography|graphic resources)\b/.test(explicit+' '+text);
+ // Graphic Resources is for an exact functional product format, not for a
+ // buyer/job mention, a wreath/frame, or a subject pattern with a visible subject.
+ const functional=/\b(template|tracker|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|label set|tag set|icon set|badge set|background|texture|wallpaper|infographic|typography|graphic resources)\b/.test(explicit);
  if(functional)return true;
- const patternProduct=typeof rivisFormatKind==='function'&&rivisFormatKind(idea)==='seamless';
- if(patternProduct)return true;
  const decorative=/\b(clipart set|sticker pack|element set|elements set|collection set)\b/.test(explicit)||(String(idea.productionType||'').toLowerCase()==='collection'&&/\b(clipart|stickers|decorative elements|elements)\b/.test(explicit));
  if(decorative)return true;
+ const subjectCode=typeof rivisSubjectCategoryCode==='function'?rivisSubjectCategoryCode(idea,meta):null;
+ if(subjectCode)return false;
+ const patternProduct=typeof rivisFormatKind==='function'&&rivisFormatKind(idea)==='seamless';
+ if(patternProduct)return true;
  return false;
 }
 function metadataSimilarityWarningsBase(ideas){const list=(Array.isArray(ideas)?ideas:[ideas]).filter(Boolean).flatMap(idea=>idea.productionType==='series'&&Array.isArray(idea.seriesScenes)?idea.seriesScenes.filter(scene=>scene.metadata).map((scene,i)=>({id:String(idea.ideaId)+':'+i,title:scene.metadata.stockTitle||'',keywords:scene.metadata.keywords||[]})):[{id:String(idea.ideaId||idea.conceptName||''),title:idea.metadata?.stockTitle||'',keywords:idea.metadata?.keywords||[]}]);const norm=v=>String(v||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').trim();const warnings=[];for(let i=0;i<list.length;i++)for(let j=i+1;j<list.length;j++){const a=list[i],b=list[j],at=new Set(norm(a.title).split(/\s+/).filter(w=>w.length>2)),bt=new Set(norm(b.title).split(/\s+/).filter(w=>w.length>2));const titleUnion=new Set([...at,...bt]).size,titleOverlap=titleUnion?[...at].filter(w=>bt.has(w)).length/titleUnion:0;const ak=new Set((a.keywords||[]).slice(0,10).map(norm)),bk=new Set((b.keywords||[]).slice(0,10).map(norm));const keywordOverlap=[...ak].filter(w=>bk.has(w)).length;if(titleOverlap>=0.8||keywordOverlap>=7)warnings.push({a:a.id,b:b.id,titleSimilarity:Number(titleOverlap.toFixed(2)),topKeywordOverlap:keywordOverlap,message:'Metadata title/top keywords are very similar; differentiate buyer, job, format, or subject before upload.'});}return warnings;}
@@ -806,7 +893,7 @@ function seoKeywordAllowed(term,idea={},meta={},research=metadataResearch(idea,m
  if(selectiveSynonym)return true;
  if(key==='folk art'&&/\bfolk\b/.test(context))return true;
  if(key==='flat design'&&/\bflat\b/.test(context))return true;
- if(key==='copy space'&&/\b(copy space|negative space|centre|center|frame|wreath)\b/.test(context))return true;
+ if(key==='copy space'&&typeof rivisHasCentreProofPass==='function'&&rivisHasCentreProofPass(idea))return true;
  if(key===String(idea.mainSubject||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').trim())return true;
  if(typeof rivisKeywordQualityFailures==='function'&&rivisKeywordQualityFailures(idea,meta,[key],String(meta.stockTitle||'')).length)return false;
  const visible=seoTokens(metadataVisibleText(idea,meta));
@@ -828,17 +915,10 @@ function normalizeAdobeKeywords(value,idea={},meta={}){const research=metadataRe
  [research.format,idea.mainSubject,idea.conceptName,idea.supportingElements,idea.detailFocus].forEach((term,i)=>add(term,110+i,90));
  const subjectPhrase=String(idea.mainSubject||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').trim();
  if(subjectPhrase.split(/\s+/).filter(Boolean).length===2&&!subjectPhrase.split(/\s+/).some(w=>['folk','flat','minimalist','minimal','vintage','retro','modern','cute','naive','botanical'].includes(w)))add(subjectPhrase,105,900);
- [idea.mainSubject,idea.conceptName,titleText].filter(Boolean).forEach((text,sourceIndex)=>{
-  const words=String(text).toLowerCase().replace(/[^a-z0-9']+/g,' ').trim().split(/\s+/).filter(Boolean).map(seoSingularWord);
-  for(let i=0;i<words.length-1;i++){
-   if(['the','and','for','with','from','into','that','this'].includes(words[i])||['the','and','for','with','from','into','that','this'].includes(words[i+1]))continue;
-   add(words[i]+' '+words[i+1],120+sourceIndex*10+i,250);
-  }
- });
  if(/\bfolk\b/.test(styleText+' '+contextText))add('folk art',106,820);
  if(/\bflat\b/.test(styleText+' '+contextText))add('flat design',107,810);
- if(/\b(copy space|negative space|centre|center|frame|wreath)\b/.test(contextText))add('copy space',108,800);
- [...contextTokens].forEach((term,i)=>add(term,160+i,40));
+ if(rivisHasCentreProofPass(idea))add('copy space',108,800);
+ [idea.mainSubject,idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.suggestedColorPalette,idea.colorPalette,idea.creativeDirection,idea.style].filter(Boolean).join(' ').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord).forEach((term,i)=>add(term,160+i,40));
  const context=contextText+' '+source.join(' ').toLowerCase();const synonyms=[];if(/\bmothering sunday\b/.test(context))synonyms.push('mothering sunday','mother','mum');if(/\bautumn\b/.test(context))synonyms.push('fall');if(/\bfall\b/.test(context)&&/\b(leaf|leaves|harvest|pumpkin|season|autumnal)\b/.test(context))synonyms.push('autumn');if(/\borganisation\b/.test(context))synonyms.push('organization');if(/\borganization\b/.test(context))synonyms.push('organisation');if(/\bnursery\b/.test(context)&&/\b(teacher|classroom|school|education|children|kids|preschool|kindergarten)\b/.test(context))synonyms.push('preschool','kindergarten');if(/\bpreschool\b/.test(context))synonyms.push('nursery');synonyms.forEach((term,i)=>add(term,140+i,term==='mothering sunday'?900:80));
  const byScore=(a,b)=>b.score-a.score||a.index-b.index;const singles=entries.filter(x=>x.words===1).sort(byScore);const phrases=entries.filter(x=>x.words===2).sort(byScore);
  const phraseTarget=Math.min(4,Math.max(2,phrases.length));let selected=[...singles.slice(0,Math.max(0,30-phraseTarget)),...phrases.slice(0,phraseTarget)];
@@ -853,7 +933,9 @@ function seoTitleCase(text){return String(text||'').replace(/\b\w/g,c=>c.toUpper
 function normalizeSeoTitle(idea={},meta={},research=metadataResearch(idea,meta)){let title=normalizeStockAssetTitle(String(meta.stockTitle||idea.conceptName||idea.mainSubject||'Stock asset').replace(/[,;<>]/g,' '),69).replace(/\b(?:beautiful|stunning|amazing|gorgeous|pretty|eye catching|must have|best seller|etsy|commercial use|seller resources?|print[ -]on[ -]demand)\b/gi,'').replace(/\s+/g,' ').trim();
  const query=research.primarySearchQuery;if(query){const qTokens=[...seoTokens(query)],tTokens=seoTokens(title);const covered=qTokens.filter(w=>tTokens.has(w)).length;if(qTokens.length&&covered/qTokens.length<0.7){const formatTokens=seoCleanText(research.format,80).toLowerCase().split(/\s+/).filter(w=>w&&!seoTokens(query).has(seoSingularWord(w))&&!/^(?:vector|illustration|graphic|resources?)$/.test(w));const format=formatTokens.length?' '+formatTokens.join(' '):'';const subject=seoCleanText(idea.mainSubject,60);const extra=(query+format).length<35&&subject&&![...seoTokens(subject)].every(w=>seoTokens(query+' '+format).has(w))?' with '+subject:'';title=seoTitleCase((query+format+extra).trim());}}
  if(!rivisHasVectorProof(idea,meta))title=title.replace(/\bvector(?:\s+illustration)?\b/gi,'').replace(/\s+/g,' ').trim();
- if(!rivisHasTileProofPass(idea))title=title.replace(/\bseamless\s+pattern\b/gi,'Pattern').replace(/\b(?:seamless|tileable|repeating|repeat)\b/gi,'').replace(/\s+/g,' ').trim();
+ if(!rivisHasTileProofPass(idea))title=title.replace(/\bseamless\s+pattern\b/gi,'Pattern').replace(/\b(?:seamless|tileable|repeating|repeat)\b/gi,'').replace(rivisFormatKind(idea)==='seamless'?/\btile\b/gi:/$^/,'').replace(/\s+/g,' ').trim();
+ if(!rivisHasIsolatedProofPass(idea))title=title.replace(/\bisolated\b/gi,'').replace(/\s+/g,' ').trim();
+ if(!rivisHasCentreProofPass(idea))title=title.replace(/\bcopy\s+space\b/gi,'').replace(/\s+/g,' ').trim();
  const rawSubjectTokens=rivisSubjectTokens(idea);
  if(title.length>=70&&rawSubjectTokens.length&&!rawSubjectTokens.some(w=>new Set(rivisP0Tokens(title)).has(w)))
   title=normalizeStockAssetTitle(String(idea.conceptName||idea.mainSubject||'Stock asset'),69);
@@ -905,23 +987,26 @@ function normalizeAdobeReleases(value){const source=Array.isArray(value)?value:S
 return source.map(item=>adobeCsvText(item,255)).filter(Boolean).join(', ');}
 
 function resolveAdobeCategoryCode(idea={},meta={}){
- if(isGraphicResourceMetadata(idea,meta))return 8;
  const subjectCode=typeof rivisSubjectCategoryCode==='function'?rivisSubjectCategoryCode(idea,meta):null;
+ const graphic=isGraphicResourceMetadata(idea,meta);
+ // Exact functional graphic products stay 8; otherwise visible subject wins
+ // over pattern/frame/collection format and over a stale selected category.
+ if(graphic&&(!subjectCode||/\b(template|tracker|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|label set|tag set|icon set|badge set|background|texture|wallpaper|infographic|typography|graphic resources|clipart set|sticker pack|element set|elements set|collection set)\b/.test(rivisExplicitFormatText(idea))))return 8;
  if(subjectCode)return subjectCode;
+ if(graphic)return 8;
  const direct=Number.parseInt(meta.adobeCategoryCode??meta.categoryCode,10);
  const named=adobeCsvText(meta.adobeCategory).toLowerCase();
  const exactEntry=Object.entries(ADOBE_STOCK_CATEGORIES).find(([,name])=>name.toLowerCase()===named);
  if(exactEntry)return Number(exactEntry[0]);
- const categoryId=String(idea?.categoryId||(typeof state!=='undefined'?state.selectedCategory?.id:'')||'').toLowerCase();
+ const categoryId=String(idea?.categoryId||'').toLowerCase();
  if(categoryId==='bg')return 8;
- if(categoryId==='business')return 3;
  if(categoryId==='travel')return 21;
  if(categoryId==='health'||categoryId==='edu')return 16;
  if(categoryId==='tech')return 19;
- if(categoryId==='people')return 12;
- if(categoryId==='nature')return 5;
  if(categoryId==='food')return 7;
- return Number.isInteger(direct)&&direct>=1&&direct<=21?direct:8;
+ // Ambiguous subjects keep any supplied code only for display; semantic
+ // validator fails them as Needs review instead of forcing 8/3.
+ return Number.isInteger(direct)&&direct>=1&&direct<=21?direct:0;
 }
 function normalizeStockAssetTitle(value,maxLength=69){return adobeCsvText(value,maxLength).replace(/\s+(?:flat\s+)?vector(?:\s+illustration)?$/i,'').replace(/\s+(?:vector\s+)?illustration$/i,'').replace(/\s+(?:graphic|design)$/i,'').trim();}
 function normalizeAdobeStockMetadataBase(idea,meta={}){const adobeCategoryCode=resolveAdobeCategoryCode(idea,
@@ -2048,10 +2133,10 @@ const nativeHeight=Number(idea.generatedImageHeight||idea.visualPreflight?.techn
 const thumbReady=previewSrc!==RIVIS_THUMB_PLACEHOLDER;
 const baseName=getCardBaseFilename(idea);const metadataFilename=getMetadataAssetFilename(idea);const audit=auditIdeaQuality(idea);const isDuplicate=libraryDuplicates.has(idea.ideaId);
 const meta=idea.metadata?normalizeAdobeStockMetadata(idea,idea.metadata):null;const titleLength=meta?.stockTitle.length||0;const keywordCount=meta?.keywords.length||0;
-const titleValid=titleLength>0&&titleLength<70;const keywordsValid=keywordCount>=30&&keywordCount<=40;const csvReady=Boolean(meta&&titleValid&&keywordsValid&&meta.adobeCategoryCode>=1&&meta.adobeCategoryCode<=21&&metadataValidator(idea,meta).failCount===0);
+const titleValid=titleLength>0&&titleLength<70;const keywordsValid=keywordCount>=30&&keywordCount<=40;const csvReady=rivisCsvReady(idea,meta,meta?metadataValidator(idea,meta).failCount:1);
 return`<div data-rivis-card-id="${escapeHtml(String(idea.ideaId))}" class="p-4 rounded-xl bg-slate-950 border ${isDuplicate?'border-amber-700/80 shadow-lg shadow-amber-950/20':'border-slate-800 hover:border-purple-600/60'} transition-all flex flex-col justify-between space-y-4">
       ${isDuplicate?`<div class="${uiClasses[1]}"><span class="flex items-center gap-1.5"> Duplicate Warning</span><span class="${uiClasses[2]}">Duplicate in Library</span></div>`:''}
-      <div class="space-y-3"> <div class="flex justify-between items-start gap-2"> <div> <div class="flex items-center gap-1.5 mb-0.5"> <span class="text-[9px] font-mono text-purple-400 font-bold tracking-wider">${code.toUpperCase()}</span> <span class="text-[9px] font-bold uppercase bg-slate-900 px-1.5 py-0.2 rounded border border-slate-700 text-slate-300">${idea.productionType==='collection'?'Collection Set'+(Number(idea.collectionItemCount)>0?' · '+Number(idea.collectionItemCount)+' items':''):idea.productionType==='series'?'Series · '+(idea.seriesScenes?.length||idea.seriesLength||5)+' scenes':'Single Asset'}</span> </div> <h4 class="text-sm font-bold text-white leading-snug">${escapeHtml(idea.conceptName)}</h4> <div class="text-[10px] text-cyan-300 font-semibold">${isRasterIdea(idea)?'RASTER · '+escapeHtml(RASTER_MODES[ideaOutputMode(idea)])+' · '+rasterSnapshot(idea).format.toUpperCase()+(isTransparentPngIdea(idea)&&!autoCutoutEnabledForIdea(idea)?' · CUTOUT OFF':''):'VECTOR · SVG-Friendly'}</div> </div> <div class="flex items-center gap-1 shrink-0"> <button type="button" onclick="removeSavedIdea('${escapeHtml(idea.ideaId)}')" class="p-1 text-slate-500 hover:text-red-400 transition-colors" title="Remove" aria-label="Hapus kartu">×</button> </div> </div>
+      <div class="space-y-3"> <div class="flex justify-between items-start gap-2"> <div> <div class="flex items-center gap-1.5 mb-0.5"> <span class="text-[9px] font-mono text-purple-400 font-bold tracking-wider">${code.toUpperCase()}</span> <span class="text-[9px] font-bold uppercase bg-slate-900 px-1.5 py-0.2 rounded border border-slate-700 text-slate-300">${escapeHtml(rivisProductTypeLabel(idea))}</span> </div> <h4 class="text-sm font-bold text-white leading-snug">${escapeHtml(idea.conceptName)}</h4> <div class="text-[10px] text-cyan-300 font-semibold">${isRasterIdea(idea)?'RASTER · '+escapeHtml(RASTER_MODES[ideaOutputMode(idea)])+' · '+rasterSnapshot(idea).format.toUpperCase()+(isTransparentPngIdea(idea)&&!autoCutoutEnabledForIdea(idea)?' · CUTOUT OFF':''):'VECTOR · SVG-Friendly'}</div> </div> <div class="flex items-center gap-1 shrink-0"> <button type="button" onclick="removeSavedIdea('${escapeHtml(idea.ideaId)}')" class="p-1 text-slate-500 hover:text-red-400 transition-colors" title="Remove" aria-label="Hapus kartu">×</button> </div> </div>
         ${libraryStatusToolbar(idea,audit,'library')}
         ${idea.generatedImageUrl&&idea.productionType!=='series'?`<div class="flex gap-1.5 flex-wrap"><button type="button" onclick="downloadGeneratedImage('${escapeHtml(idea.ideaId)}')" class="flex-1 px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-cyan-200 font-bold text-[10px]">${isTransparentPngIdea(idea)?(autoCutoutEnabledForIdea(idea)?'Unduh Hasil':'Unduh PNG (BG Solid)'):'Unduh PNG/JPG Asli'}</button>${renderCardVectorButton(idea)}</div><div class="relative rounded-xl overflow-hidden border border-slate-700 bg-slate-900 group shadow-inner"> <img loading="lazy" decoding="async" src="${previewSrc}" onload="if(this.dataset.thumbReady==='1')showNativeSize(this)" onerror="rivisRecoverLibraryImage(this)" data-thumb-ready="${thumbReady?'1':'0'}" data-native-width="${nativeWidth}" data-native-height="${nativeHeight}" data-rivis-thumb-id="${escapeHtml(idea.ideaId)}" data-lightbox-id="${escapeHtml(idea.ideaId)}" class="w-full h-48 object-contain bg-slate-950 cursor-zoom-in transition-transform duration-300 group-hover:scale-105" alt="Generated stock preview" /> <div class="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 pointer-events-none"> <span class="px-3 py-1.5 bg-purple-600/90 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-lg"> Zoom Preview</span> </div> ${idea.imageGeneratedOn?`<span class="absolute left-2 bottom-2 z-20 pointer-events-none bg-slate-950/80 border border-slate-600/50 text-slate-100 text-[9px] font-semibold px-2 py-1 rounded-md shadow" aria-label="Tanggal generate">Generated: ${escapeHtml(rivisDisplayDate(idea.imageGeneratedOn))}</span>`:''} </div> <p class="mt-1 text-xs text-slate-400">Memeriksa dimensi gambar…</p>`:''}
         ${renderCutoutProcessingStatus(idea)}${renderCutoutQc(idea)}${renderSeriesSceneGallery(idea)}
