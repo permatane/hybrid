@@ -18,16 +18,14 @@ function extractHelpers() {
     console,
     setTimeout,
     document: undefined,
-    resolveAdobeCategoryCode(idea) {
-      const text = `${idea.mainSubject || ''} ${idea.conceptName || ''}`.toLowerCase();
-      if (/lighthouse|landscape|coast/.test(text)) return 11;
-      if (/monstera|plant|leaf/.test(text)) return 14;
-      return 8;
+    resolveAdobeCategoryCode(idea, meta = {}) {
+      if (context.isGraphicResourceMetadata(idea, meta)) return 8;
+      return context.RIVIS_P0.rivisSubjectCategoryCode(idea, meta) || 8;
     },
     isGraphicResourceMetadata(idea) {
-      return /clipart|frame|pattern|template|sticker/.test(
-        `${idea.suggestedAssetType || ''} ${idea.productionType || ''}`.toLowerCase()
-      );
+      const explicit = `${idea.suggestedAssetType || ''} ${idea.productionType || ''} ${idea.composition || ''}`.toLowerCase();
+      if (/template|tracker|worksheet|planner|checklist|label set|tag set|icon set|background|texture/.test(explicit)) return true;
+      return context.RIVIS_P0.rivisFormatKind(idea) === 'seamless';
     },
     metadataValidator(idea, meta) {
       const failures = context.RIVIS_P0.rivisMetadataSemanticFailures(idea, meta);
@@ -117,7 +115,12 @@ test('T13E line-art tidak lolos purity', () => {
 });
 
 test('AVCW/JV3O metadata subjek title/top10, keyword aneh dan kategori gagal, diff tampil', () => {
-  const idea = { mainSubject: 'folk lighthouse', conceptName: 'Coastal greeting card' };
+  const idea = {
+    mainSubject: 'folk lighthouse', conceptName: 'Coastal greeting card',
+    suggestedAssetType: 'greeting card frame', suggestedComposition: 'empty centre copy space',
+    supportingElements: 'wave ocean sea rock shore sky beach coast',
+    finalGenerationPrompt: 'folk lighthouse coast wave ocean greeting card sea rock shore sky beach',
+  };
   const bad = {
     stockTitle: 'Coastal scene for greeting card',
     keywords: ['coast', 'sea', 'card', 'folk', 'wave', 'ocean', 'sky', 'rock', 'shore', 'beach',
@@ -228,4 +231,186 @@ test('Auto metadata sesudah image final dan dedupe validator', () => {
   assert.match(support, /metadataValidator\(owner,meta\)\.failCount>0/);
   assert.match(ai, /seriesNeedsMetadata\(i\)&&!seriesNeedsImages\(i\)/);
   assert.match(ai, /rivisMetadataDiff\(previousMetadata,metadata\)/);
+});
+
+
+function extractProductionApi() {
+  const start = support.indexOf('function getCardUniqueCode');
+  const end = support.indexOf('function checkForDuplicateConcept');
+  assert.ok(start >= 0 && end > start, 'production metadata segment exists');
+  const context = {
+    console,
+    setTimeout,
+    document: undefined,
+    state: { selectedCategory: null, selectedSubcategory: '', savedIdeas: [] },
+    scanIpRisk: () => [],
+    isRasterIdea: () => false,
+    rasterSnapshot: () => ({ format: 'jpg' }),
+    isOfflineDemo: () => false,
+    seriesSceneAssetIdea: (idea, scene) => ({ ...idea, ...scene }),
+  };
+  context.globalThis = context;
+  vm.createContext(context);
+  vm.runInContext(
+    `${support.slice(start, end)}
+     globalThis.API = {
+       resolveAdobeCategoryCode, isGraphicResourceMetadata, normalizeAdobeKeywords,
+       normalizeSeoTitle, metadataValidator, normalizeAdobeStockMetadata,
+       rivisProductTypeLabel, rivisFormatKind, rivisFormatProofFromPixels,
+       rivisFormatProofLines, rivisMetadataSemanticFailures
+     };`,
+    context
+  );
+  return context.API;
+}
+
+const API = extractProductionApi();
+
+test('9J77-equivalent memakai tile proof dua arah, bukan copy-space/centre', () => {
+  const motif = (x, y) => {
+    const dx = Math.min(x % 32, 32 - (x % 32));
+    const dy = Math.min(y % 32, 32 - (y % 32));
+    return dx * dx + dy * dy < 90 ? ink : [238, 226, 198];
+  };
+  const good = pixels(64, 64, motif);
+  const idea = {
+    mainSubject: 'botanical leaf motif',
+    suggestedAssetType: 'Repeating Tile',
+    suggestedComposition: 'empty centre copy space',
+  };
+  const pass = API.rivisFormatProofFromPixels(good, 64, 64, idea);
+  assert.equal(API.rivisFormatKind(idea), 'seamless');
+  assert.equal(pass.status, 'PASS');
+  assert.equal(pass.checks.map(c => c.name).join('|'), 'Seamless tile 2×2');
+  assert.match(API.rivisFormatProofLines(pass)[0], /^Format proof: PASS — Seamless tile 2×2:/);
+  assert.equal(API.rivisProductTypeLabel(idea), 'Pattern Tile');
+
+  // Same colours, but the right half is shifted: motif is cut at the seam.
+  const shifted = pixels(64, 64, (x, y) => motif(x, x >= 32 ? y + 16 : y));
+  const fail = API.rivisFormatProofFromPixels(shifted, 64, 64, idea);
+  assert.equal(fail.status, 'REVIEW');
+  assert.equal(fail.checks.map(c => c.name).join('|'), 'Seamless tile 2×2');
+  assert.match(fail.checks[0].detail, /FAIL di tepi kiri-kanan/);
+  assert.match(fail.checks[0].detail, /motif terpotong\/bergeser/);
+  assert.match(API.rivisFormatProofLines(fail)[0], /^Format proof: REVIEW — Seamless tile 2×2:/);
+  assert.doesNotMatch(fail.checks.map(c => c.name).join(' '), /Copy-space|centre/);
+});
+
+test('Z2FK centre dan IIXO isolated tetap PASS, label dan Category benar', () => {
+  const wreath = pixels(80, 80, (x, y) => (x < 10 || x > 69 || y < 10 || y > 69 ? ink : white));
+  const z2fk = {
+    mainSubject: 'botanical wildflower wreath',
+    suggestedAssetType: 'Wreath Frame',
+    suggestedComposition: 'empty centre copy space',
+  };
+  const centre = API.rivisFormatProofFromPixels(wreath, 80, 80, z2fk);
+  assert.equal(centre.status, 'PASS');
+  assert.match(API.rivisFormatProofLines(centre)[0], /^Format proof: PASS — Copy-space\/centre:/);
+  assert.equal(API.rivisProductTypeLabel(z2fk), 'Wreath Frame');
+  assert.equal(API.resolveAdobeCategoryCode(z2fk, { adobeCategoryCode: 8 }), 14);
+
+  const panda = pixels(80, 80, (x, y) => (x > 24 && x < 56 && y > 20 && y < 62 ? [166, 82, 48] : white));
+  const iixo = {
+    mainSubject: 'red panda',
+    suggestedAssetType: 'Isolated Object',
+    suggestedComposition: 'isolated object',
+  };
+  const isolated = API.rivisFormatProofFromPixels(panda, 80, 80, iixo);
+  assert.equal(isolated.status, 'PASS');
+  assert.match(API.rivisFormatProofLines(isolated)[0], /^Format proof: PASS — Isolated\/background:/);
+  assert.equal(API.rivisProductTypeLabel(iixo), 'Isolated Object');
+  assert.equal(API.resolveAdobeCategoryCode(iixo, { adobeCategoryCode: 8 }), 1);
+});
+
+test('Category graphic hanya bila produk grafis tepat; ambigu Needs review', () => {
+  assert.equal(API.resolveAdobeCategoryCode({
+    mainSubject: 'dog appointment card', suggestedAssetType: 'Printable Template',
+  }, {}), 8);
+  assert.equal(API.resolveAdobeCategoryCode({
+    mainSubject: 'botanical leaf motif', suggestedAssetType: 'Repeating Tile',
+  }, {}), 8);
+  const ambiguous = { mainSubject: 'abstract shape', suggestedAssetType: 'Single Asset' };
+  const failures = API.rivisMetadataSemanticFailures(ambiguous, {
+    stockTitle: 'Abstract Shape', keywords: ['abstract', 'shape'], adobeCategoryCode: 8,
+  });
+  assert.ok(failures.some(f => /category is ambiguous.*Needs review/.test(f)));
+});
+
+test('validator keyword dua arah: sah lolos, sampah dan klaim prematur gagal spesifik', () => {
+  const idea = {
+    mainSubject: 'red panda',
+    suggestedAssetType: 'Isolated Object',
+    suggestedComposition: 'isolated object',
+    creativeDirection: 'folk flat illustration',
+    finalGenerationPrompt: 'red panda bamboo forest leaf branch tail ear paw nose eye fur wildlife animal nature woodland tree plant green brown cream cute folk flat illustration isolated object sitting climbing eating resting',
+  };
+  const goodKeywords = [
+    'panda', 'red', 'bamboo', 'forest', 'leaf', 'branch', 'tail', 'ear', 'paw', 'nose',
+    'eye', 'fur', 'wildlife', 'animal', 'nature', 'woodland', 'tree', 'plant', 'green',
+    'brown', 'cream', 'cute', 'folk', 'flat', 'illustration', 'isolated', 'object',
+    'red panda', 'folk art', 'flat design',
+  ];
+  assert.equal(goodKeywords.length, 30);
+  assert.equal(API.rivisMetadataSemanticFailures(idea, {
+    stockTitle: 'Red Panda Bamboo Forest Folk Illustration',
+    keywords: goodKeywords,
+    adobeCategoryCode: 1,
+  }).length, 0);
+
+  const badKeywords = [
+    ...goodKeywords.slice(0, 24),
+    'leaves', 'versatile', 'marketing', 'classroom', 'pand', 'vector', 'seamless',
+  ];
+  const failures = API.rivisMetadataSemanticFailures(idea, {
+    stockTitle: 'Red Panda Vector Seamless Pattern',
+    keywords: badKeywords,
+    adobeCategoryCode: 8,
+  });
+  const text = failures.join('\n');
+  assert.match(text, /duplicate keyword after normalization: leaves/);
+  assert.match(text, /"versatile" is filler/);
+  assert.match(text, /"marketing" is filler/);
+  assert.match(text, /"classroom" is filler/);
+  assert.match(text, /"pand" is truncated/);
+  assert.match(text, /split subject phrase.*"red panda"/);
+  assert.match(text, /vector claim before converted vector file/);
+  assert.match(text, /seamless\/repeat claim before tile proof/);
+  assert.match(text, /category 8 does not match.*expected 1/);
+});
+
+test('generator metadata membuang junk, title <70, keyword tepat 30, CSV gate semantik', () => {
+  const idea = {
+    mainSubject: 'red panda',
+    conceptName: 'Red panda bamboo forest',
+    suggestedAssetType: 'Isolated Object',
+    suggestedComposition: 'isolated object',
+    creativeDirection: 'folk flat illustration',
+    finalGenerationPrompt: 'red panda bamboo forest leaf branch tail ear paw nose eye fur wildlife animal nature woodland tree plant green brown cream cute folk flat illustration isolated object sitting climbing eating resting',
+  };
+  const source = [
+    'panda', 'red', 'bamboo', 'forest', 'leaf', 'branch', 'tail', 'ear', 'paw', 'nose',
+    'eye', 'fur', 'wildlife', 'animal', 'nature', 'woodland', 'tree', 'plant', 'green',
+    'brown', 'cream', 'cute', 'folk', 'flat', 'illustration', 'isolated', 'object',
+    'sitting', 'climbing', 'eating', 'resting',
+    'versatile', 'marketing', 'classroom', 'vector', 'seamless', 'pand', 'leaves',
+  ];
+  const title = API.normalizeSeoTitle(idea, {
+    stockTitle: 'Red Panda Vector Seamless Pattern Bamboo Forest',
+  });
+  assert.ok(title.length < 70);
+  assert.doesNotMatch(title, /vector|seamless/i);
+  const keywords = API.normalizeAdobeKeywords(source, idea, { stockTitle: title });
+  assert.equal(keywords.length, 30);
+  assert.ok(keywords.slice(0, 10).includes('panda'));
+  assert.ok(keywords.slice(10).includes('red panda'));
+  assert.ok(keywords.includes('folk art'));
+  assert.ok(keywords.includes('flat design'));
+  for (const junk of ['versatile', 'marketing', 'classroom', 'vector', 'seamless', 'pand']) {
+    assert.ok(!keywords.includes(junk), junk);
+  }
+  const meta = { stockTitle: title, keywords, adobeCategoryCode: 1 };
+  assert.equal(API.metadataValidator(idea, meta).failCount, 0);
+  assert.match(support, /csvReady=Boolean\(meta&&titleValid&&keywordsValid&&meta\.adobeCategoryCode>=1&&meta\.adobeCategoryCode<=21&&metadataValidator\(idea,meta\)\.failCount===0\)/);
+  assert.match(ai, /severity:'pass',area:'Format Proof: '\+check\.name/);
+  assert.match(ai, /Format proof: REVIEW — baris bukti format eksplisit belum tersedia/);
 });

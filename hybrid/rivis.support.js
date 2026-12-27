@@ -307,6 +307,173 @@ function adobeCsvCell(value){if(/^[\s\uFEFF]*[=+@-]/.test(String(value??'')))val
 const RIVIS_P0_STOPWORDS=new Set(['the','and','for','with','from','into','that','this','your','you','a','an','of','on','in','to','by','at','as','is','are','be','or','illustration','vector','design','graphic','image','stock','art','flat','modern','beautiful','stunning','amazing','pretty','nice','thing','object','element','elements','concept','style','color','colour','all','enclose','enclosed','solitary','perched','isolated','composition','background','creative','professional','versatile','sleek','curated','eye','catching']);
 function rivisP0Tokens(value){return [...new Set(String(value||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(w=>w.length>2&&!RIVIS_P0_STOPWORDS.has(w)).map(w=>typeof seoSingularWord==='function'?seoSingularWord(w):w))];}
 function rivisSubjectTokens(idea={}){const styleWords=new Set(['folk','flat','botanical','minimal','minimalist','vintage','retro','modern','cute','clean','pastel','handmade','decorative','seasonal','naive','whimsical']);const primary=rivisP0Tokens(idea.mainSubject||'').filter(w=>!styleWords.has(w));if(primary.length)return primary.slice(0,6);return rivisP0Tokens(idea.conceptName||'').filter(w=>!styleWords.has(w)).slice(0,6);}
+
+function rivisExplicitFormatText(idea={}){
+ return [idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.productionType,idea.suggestedComposition,idea.composition]
+  .filter(Boolean).join(' ').toLowerCase();
+}
+function rivisFormatKind(idea={}){
+ const explicit=rivisExplicitFormatText(idea);
+ const fallback=[idea.conceptName,idea.mainSubject,idea.designNeed,idea.commercialUseCase].filter(Boolean).join(' ').toLowerCase();
+ const seamless=/\b(seamless|tileable|repeat[-\s]?ready|repeating(?:\s+(?:pattern|tile|motif))?|repeat(?:ing)?\s+(?:pattern|tile)|pattern\s+tile|tile\s+pattern|pattern)\b/;
+ const seamlessFallback=/\b(seamless|tileable|repeat[-\s]?ready|repeating\s+(?:pattern|tile|motif)|repeat\s+(?:pattern|tile)|pattern\s+tile|tile\s+pattern)\b/;
+ if(seamless.test(explicit)||seamlessFallback.test(fallback))return 'seamless';
+ if(String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|element set|elements set|icon set|sticker pack|clipart set|set of)\b/.test(explicit))return 'collection';
+ if(/\b(copy space|negative space|frame|border|wreath|centre|center|empty cent(?:er|re)|greeting card)\b/.test(explicit))return 'centre';
+ if(/\b(isolated|single element|sticker|clipart|cutout|isolated object)\b/.test(explicit))return 'isolated';
+ if(/\b(line art|monoline|outline only|line drawing)\b/.test(explicit+' '+String(idea.creativeDirection||'').toLowerCase()))return 'line';
+ return 'single';
+}
+function rivisProofEvidenceText(idea={}){
+ const preflight=idea.visualPreflight||{};
+ const readiness=idea.stockReadiness||preflight.stockReadiness||{};
+ return [
+  ...(Array.isArray(preflight.manualChecks)?preflight.manualChecks:[]),
+  ...(Array.isArray(preflight.issues)?preflight.issues.map(x=>((x.area||'')+' '+(x.severity||'')+' '+(x.text||''))):[]),
+  ...(Array.isArray(readiness.checks)?readiness.checks.map(x=>((x.label||'')+' '+(x.status||'')+' '+(x.detail||''))):[]),
+  readiness.summary||''
+ ].join(' ').toLowerCase();
+}
+function rivisHasTileProofPass(idea={}){
+ const text=rivisProofEvidenceText(idea);
+ return /format proof:\s*pass[^\n]*(?:seamless|tile)/.test(text)
+  ||/(?:seamless tile|tile proof)[^\n]*(?:pass|lulus|terbukti)/.test(text)
+  ||/format proof[^\n]*pass[^\n]*tepi berlawanan cocok/.test(text);
+}
+function rivisHasVectorProof(idea={},meta={}){
+ return Boolean(idea.vectorFileReady||idea.vectorAssetUrl||idea.generatedSvg||idea.svgContent||idea.svgData
+  ||meta.vectorFileReady||meta.vectorAssetUrl||meta.generatedSvg||meta.svgContent||meta.svgData);
+}
+function rivisProductTypeLabel(idea={}){
+ if(idea.productionType==='series')return 'Series · '+(idea.seriesScenes?.length||idea.seriesLength||5)+' scenes';
+ if(idea.productionType==='collection')return 'Collection Set'+(Number(idea.collectionItemCount)>0?' · '+Number(idea.collectionItemCount)+' items':'');
+ const kind=rivisFormatKind(idea);
+ if(kind==='seamless')return rivisHasTileProofPass(idea)?'Seamless Pattern':'Pattern Tile';
+ const asset=String(idea.suggestedAssetType||idea.selectedAssetType||idea.assetType||'').trim();
+ if(asset&&!/^(?:vector illustration|illustration|single asset)$/i.test(asset))return asset;
+ if(kind==='centre')return 'Centre Frame';
+ if(kind==='isolated')return 'Isolated Object';
+ if(kind==='line')return 'Line Art';
+ return 'Single Asset';
+}
+function rivisSubjectCategoryCode(idea={},meta={}){
+ const named=String(idea.categoryName||idea.subcategory||idea.selectedSubcategory||meta.adobeCategory||'').toLowerCase();
+ const namedMap=[
+  [/\banimals?\b|\bwildlife\b/,1],[/\bbuildings?\b|\barchitecture\b/,2],[/\bbusiness\b/,3],
+  [/\bdrinks?\b|\bbeverages?\b/,4],[/\benvironment\b/,5],[/\bstates of mind\b/,6],[/\bfood\b/,7],
+  [/\bhobbies\b|\bleisure\b/,9],[/\bindustry\b/,10],[/\blandscapes?\b/,11],[/\blifestyle\b/,12],
+  [/\bpeople\b|\bportraits?\b/,13],[/\bplants?\b|\bflowers?\b|\bbotanical\b/,14],
+  [/\bculture\b|\breligion\b/,15],[/\bscience\b/,16],[/\bsocial issues\b/,17],[/\bsports?\b/,18],
+  [/\btechnology\b/,19],[/\btransport\b/,20],[/\btravel\b/,21]
+ ];
+ for(const [pattern,code] of namedMap)if(pattern.test(named))return code;
+ const primary=[idea.mainSubject,idea.conceptName,idea.subcategory,idea.selectedSubcategory].filter(Boolean).join(' ').toLowerCase();
+ const secondary=[idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.finalGenerationPrompt].filter(Boolean).join(' ').toLowerCase();
+ const rules=[
+  [/\b(animal|wildlife|pet|panda|fox|cat|dog|bird|owl|fish|bee|butterfly|horse|hedgehog|rabbit|bunny|bear|lion|tiger|elephant|deer|frog|turtle|penguin|whale|shark|insect|mouse|rat|squirrel|koala|sloth|otter|raccoon|wolf|goat|sheep|cow|pig|chicken|duck|goose|swan|robin|starling|mole|badger|beaver|lynx|leopard|cheetah|giraffe|zebra|monkey|ape|snake|lizard|crab|octopus|jellyfish|seahorse)\b/,1],
+  [/\b(plant|flower|floral|botanical|leaf|leaves|wreath|bouquet|rose|tulip|sunflower|orchid|monstera|herb|fern|tree|garden|wildflower|petal|blossom|foliage|evergreen|pine|oak|mushroom)\b/,14],
+  [/\b(drink|beverage|coffee|cafe|tea|cocktail|beer|wine|juice|smoothie|milkshake|lemonade)\b/,4],
+  [/\b(food|meal|fruit|vegetable|bakery|pastry|cake|bread|pizza|burger|dessert|ingredient|culinary|pancake|dumpling|ramen|mochi|boba|matcha)\b/,7],
+  [/\b(building|architecture|interior|house|cottage|castle|temple|church|bridge|factory building|home exterior)\b/,2],
+  [/\b(landscape|cityscape|skyline|scenic|vista|lighthouse|coast|shore|mountain|valley|seascape|coast|shore|beach|forest scene|meadow|waterfall)\b/,11],
+  [/\b(portrait|person|people|man|woman|child|children|human|family portrait)\b/,13],
+  [/\b(sport|fitness|athlete|exercise|yoga|football|basketball|tennis|cycling|running|swimming)\b/,18],
+  [/\b(medical|healthcare|clinical|science|research|laboratory|stem|astronomy|medicine|dental)\b/,16],
+  [/\b(transport|vehicle|car|bus|train|plane|bicycle|boat|ship|logistics|shipping|traffic)\b/,20],
+  [/\b(travel|tourism|hotel|hospitality|landmark|vacation|adventure|camping)\b/,21],
+  [/\b(environment|ecology|climate|sustainability|sustainable|ocean|marine|weather|recycling|renewable)\b/,5],
+  [/\b(technology|software|computer|smartphone|digital|cybersecurity|cloud computing|robot|artificial intelligence|data science)\b/,19],
+  [/\b(industry|industrial|manufacturing|construction|energy production|engineering)\b/,10],
+  [/\b(culture|religion|religious|tradition|heritage|ceremony)\b/,15],
+  [/\b(social issue|poverty|inequality|politics|activism|awareness)\b/,17],
+  [/\b(emotion|mental health|meditation|state of mind|mindfulness)\b/,6],
+  [/\b(hobby|leisure|craft|knitting|recreation|gardening|fishing)\b/,9],
+  [/\b(business|finance|corporate|banking|marketing|startup)\b/,3],
+  [/\b(lifestyle|daily life|wellness|self care|spa|relaxation)\b/,12]
+ ];
+ for(const text of [primary,secondary]){
+  for(const [pattern,code] of rules)if(pattern.test(text))return code;
+ }
+ return null;
+}
+function rivisKeywordQualityFailures(idea={},meta={},keywords=[],title=''){
+ const failures=[];
+ const normalizeTerm=value=>String(value||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').trim()
+  .split(/\s+/).filter(Boolean).map(w=>typeof seoSingularWord==='function'?seoSingularWord(w):w);
+ const keyOf=value=>normalizeTerm(value).slice().sort().join(' ');
+ const seen=new Map(),duplicates=[];
+ for(const keyword of keywords){
+  const key=keyOf(keyword);
+  if(key&&seen.has(key))duplicates.push(keyword);
+  else if(key)seen.set(key,keyword);
+ }
+ if(duplicates.length)failures.push('FAIL duplicate keyword after normalization: '+[...new Set(duplicates)].join(', ')+'.');
+ const visibleText=[idea.mainSubject,idea.conceptName,idea.supportingElements,idea.detailFocus,idea.sceneType,
+  idea.mainAction,idea.environment,idea.creativeDirection,idea.categoryName,idea.subcategory,
+  idea.selectedSubcategory,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,
+  idea.suggestedComposition,idea.composition,idea.finalGenerationPrompt,idea.suggestedColorPalette,idea.colorPalette,title].filter(Boolean).join(' ').toLowerCase();
+ const visible=new Set(normalizeTerm(visibleText));
+ const research=(idea.seoResearch&&typeof idea.seoResearch==='object')?idea.seoResearch:{};
+ const researchTerms=new Set(normalizeTerm([research.primarySearchQuery,
+  ...(Array.isArray(research.mustIncludeKeywords)?research.mustIncludeKeywords:[])].filter(Boolean).join(' ')));
+ const formatText=rivisExplicitFormatText(idea);
+ const styleText=String(idea.creativeDirection||idea.style||'').toLowerCase();
+ const allowedPhrase=term=>{
+  if(term==='folk art')return /\bfolk\b/.test(styleText+' '+visibleText);
+  if(term==='flat design')return /\bflat\b/.test(styleText+' '+visibleText);
+  if(term==='copy space')return /\b(copy space|negative space|centre|center|frame|wreath)\b/.test(formatText)||rivisHasTileProofPass(idea);
+  if(term==='mothering sunday')return visibleText.includes('mothering sunday');
+  const subjectPhrase=normalizeTerm(idea.mainSubject||'').join(' ');
+  return term===subjectPhrase;
+ };
+ const hardFiller=new Set(['versatile','sleek','curated','innovative','solution','storytelling','harmonious','eye catching','professional asset','creative concept','design resource','visual communication']);
+ const conditionalFiller=new Set(['commercial','marketing','branding','editorial','banner','social','media','print','contemporary','professional','contrast','balanced','framing','studio','lifestyle','business','growth','artistic','element','resource','shapes','colors','colour','workplace','concept','layout','digital','reusable','ornamental','festive','seasonal','classroom','teacher','nursery','preschool','kindergarten','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','background','composition']);
+ const clipped=new Set(['vect','illust','illustrat','graphi','seamles','patter','backgroun','decorat','composit','keywor','subjec','anim','botan','wreat','isolate']);
+ const commonShort=new Set(['art','red','cat','dog','sea','sky','paw','egg','cup','tea','bee','owl','fox','hen','pig','cow','sun','ink','oak','pine','rose','leaf','book','card','gift','tag','badge','frame','wreath','panda','folk','flat','copy','space']);
+ const filler=[],truncated=[],nonVisible=[];
+ for(const keyword of keywords){
+  const raw=String(keyword||'').trim().toLowerCase();
+  const words=normalizeTerm(raw);
+  const term=words.join(' ');
+  if(!term)continue;
+  const formatProven=(['editable','printable'].includes(term)&&/\b(template|worksheet|planner|checklist|label|tag|badge|tracker)\b/.test(formatText))
+   ||(term==='blank'&&/\b(blank|template|label|tag|frame|card)\b/.test(formatText+' '+visibleText))
+   ||(term==='isolated'&&/\bisolated\b/.test(formatText))
+   ||(term==='clipart'&&/\bclipart\b/.test(formatText))
+   ||(term==='template'&&/\btemplate\b/.test(formatText));
+  if(hardFiller.has(term)||(conditionalFiller.has(term)&&!formatProven&&!words.every(w=>visible.has(w))))filler.push('"'+keyword+'" is filler or an unproven use-case');
+  const isTruncated=/(?:^-|-$|\.\.\.|…)/.test(raw)||words.some(w=>
+   clipped.has(w)||(w.length<3&&!['uk','us','ai','3d'].includes(w))
+   ||(w.length>=3&&!commonShort.has(w)&&[...visible].some(v=>v.length>w.length&&v.startsWith(w)&&!visible.has(w))));
+  if(isTruncated)truncated.push('"'+keyword+'" is truncated');
+  if(allowedPhrase(term))continue;
+  const synonym=(term==='fall'&&visible.has('autumn'))||(term==='autumn'&&visible.has('fall'))
+   ||(term==='organization'&&visible.has('organisation'))||(term==='organisation'&&visible.has('organization'))
+   ||(['preschool','kindergarten'].includes(term)&&visible.has('nursery'))
+   ||(term==='nursery'&&(visible.has('preschool')||visible.has('kindergarten')))
+   ||(['mother','mum'].includes(term)&&visibleText.includes('mothering sunday'));
+  if(synonym)continue;
+  if(!formatProven&&!words.every(w=>visible.has(w)||researchTerms.has(w)))nonVisible.push('"'+keyword+'" is not visible in the asset');
+ }
+ if(filler.length)failures.push('FAIL filler/use-case keyword rejected: '+[...new Set(filler)].join('; ')+'.');
+ if(truncated.length)failures.push('FAIL truncated keyword rejected: '+[...new Set(truncated)].join('; ')+'.');
+ if(nonVisible.length)failures.push('FAIL non-visible keyword rejected: '+[...new Set(nonVisible)].join('; ')+'.');
+ const subjectWords=normalizeTerm(idea.mainSubject||'');
+ if(subjectWords.length===2&&!subjectWords.some(w=>['folk','flat','minimalist','minimal','vintage','retro','modern','cute','naive','botanical'].includes(w))){
+  const phrase=subjectWords.join(' ');
+  const terms=keywords.map(k=>normalizeTerm(k).join(' '));
+  const singles=new Set(terms.filter(t=>!t.includes(' ')));
+  if(subjectWords.every(w=>singles.has(w))&&!terms.includes(phrase))
+   failures.push('FAIL split subject phrase rejected: keep "'+phrase+'" as one two-word keyword after the first 10.');
+ }
+ const claimText=keywords.join(' ').toLowerCase();
+ if(/\bvector\b/.test(claimText)&&!rivisHasVectorProof(idea,meta))
+  failures.push('FAIL vector claim before converted vector file is proven.');
+ if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/.test(claimText)&&!rivisHasTileProofPass(idea))
+  failures.push('FAIL seamless/repeat claim before tile proof passes.');
+ return failures;
+}
+
 function rivisMetadataSemanticFailures(idea={},meta={}){
  const failures=[];const title=String(meta.stockTitle||meta.title||'');const keywords=Array.isArray(meta.keywords)?meta.keywords:[];
  const subject=rivisSubjectTokens(idea);const titleTokens=new Set(rivisP0Tokens(title));
@@ -315,12 +482,16 @@ function rivisMetadataSemanticFailures(idea={},meta={}){
  if(subject.length&&!subject.some(w=>firstTokens.has(w)))failures.push('FAIL main subject must appear in first 10 keywords: '+subject.join(', ')+'.');
  const weird=keywords.filter(k=>{const words=String(k).toLowerCase().split(/\s+/);return words.some(w=>['all','enclose','enclosed','solitary','perched'].includes(w));});
  if(weird.length)failures.push('FAIL weird/non-visible keyword rejected: '+weird.join(', ')+'.');
+ failures.push(...rivisKeywordQualityFailures(idea,meta,keywords,title));
+ if(/\bvector\b/i.test(title)&&!rivisHasVectorProof(idea,meta))failures.push('FAIL vector claim before converted vector file is proven.');
+ if(/\b(seamless|tileable|repeating pattern|repeat pattern|pattern tile|tile pattern)\b/i.test(title)&&!rivisHasTileProofPass(idea))failures.push('FAIL seamless/repeat claim before tile proof passes.');
  const code=Number(meta.adobeCategoryCode??meta.categoryCode);
  if(Number.isInteger(code)&&typeof resolveAdobeCategoryCode==='function'){
   const expected=resolveAdobeCategoryCode(idea,meta);
+  const subjectCode=rivisSubjectCategoryCode(idea,meta);
   const graphic=typeof isGraphicResourceMetadata==='function'&&isGraphicResourceMetadata(idea,meta);
-  if(!graphic&&code!==expected)failures.push('FAIL Adobe category '+code+' does not match visible subject; expected '+expected+'.');
-  if(graphic&&code!==8)failures.push('FAIL graphic product category must be 8 Graphic Resources.');
+  if(!subjectCode&&!graphic)failures.push('FAIL Adobe category is ambiguous for the visible subject/format; Needs review instead of default '+code+'.');
+  else if(code!==expected)failures.push('FAIL Adobe category '+code+' does not match visible subject/format; expected '+expected+'.');
  }
  return failures;
 }
@@ -387,8 +558,15 @@ function rivisValidateCustomHex(value){
 function rivisResolutionLabel(value){
  return{'1K':'1K · ~1 MP (1024×1024, di bawah 4 MP)','2K':'2K · ~4 MP (preset Kat)','4K':'Permintaan 4K · hasil model dapat tetap ~4 MP, cek dimensi nyata'}[value]||String(value||'');
 }
+
 function rivisFormatClaimText(idea={}){
- return [idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.productionType,idea.suggestedComposition,idea.composition,idea.creativeDirection,idea.conceptName,idea.mainSubject,idea.designNeed,idea.commercialUseCase,idea.finalGenerationPrompt].filter(Boolean).join(' ').toLowerCase();
+ return [rivisExplicitFormatText(idea),idea.creativeDirection,idea.conceptName,idea.mainSubject,idea.designNeed,idea.commercialUseCase]
+  .filter(Boolean).join(' ').toLowerCase();
+}
+function rivisFormatProofLines(proof={}){
+ const checks=Array.isArray(proof.checks)?proof.checks:[];
+ if(!checks.length)return ['Format proof: REVIEW — bukti format belum tersedia.'];
+ return checks.map(check=>'Format proof: '+check.status+' — '+check.name+': '+check.detail);
 }
 function rivisFormatProofFromPixels(pixels,width,height,idea={}){
  const checks=[];const fail=(name,detail)=>checks.push({name,status:'REVIEW',detail});
@@ -425,23 +603,41 @@ function rivisFormatProofFromPixels(pixels,width,height,idea={}){
   marginLeft:maxX<0?100:Number((minX/width*100).toFixed(1)),marginRight:maxX<0?100:Number(((width-1-maxX)/width*100).toFixed(1)),
   marginTop:maxY<0?100:Number((minY/height*100).toFixed(1)),marginBottom:maxY<0?100:Number(((height-1-maxY)/height*100).toFixed(1))
  };
- const claim=rivisFormatClaimText(idea);
+ const kind=rivisFormatKind(idea);
+ const explicit=rivisExplicitFormatText(idea);
  const cornerSpread=Math.max(...corners.map(c=>Math.max(Math.abs(c[0]-bg[0]),Math.abs(c[1]-bg[1]),Math.abs(c[2]-bg[2]))));
- if(/\b(seamless|repeat(?:ing)? pattern|pattern tile|tileable)\b/.test(claim)){
-  let diff=0,n=0;
-  for(let y=0;y<height;y++){const a=px(0,y),b=px(width-1,y);diff+=Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);n+=3;}
-  for(let x=0;x<width;x++){const a=px(x,0),b=px(x,height-1);diff+=Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);n+=3;}
-  const mean=n?diff/n:999;
-  if(mean>18)fail('Seamless tile 2×2','Tepi berlawanan tidak cocok (selisih rata-rata '+mean.toFixed(1)+'); klaim seamless belum terbukti, jangan Ready.');
-  else pass('Seamless tile 2×2','Tepi berlawanan cocok (selisih rata-rata '+mean.toFixed(1)+').');
- }
- if(/\b(isolated|single element|sticker|clipart|cutout)\b/.test(claim)){
+ const checkTile=()=>{
+  const pixelDiff=(a,b)=>(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]))/3;
+  const stats=values=>{const sorted=[...values].sort((a,b)=>a-b);return{
+   mean:sorted.length?sorted.reduce((a,b)=>a+b,0)/sorted.length:999,
+   p95:sorted.length?sorted[Math.min(sorted.length-1,Math.floor(sorted.length*.95))]:999};};
+  const vertical=[],horizontal=[],seamVertical=[],innerVertical=[],seamHorizontal=[],innerHorizontal=[];
+  for(let y=0;y<height;y++){
+   vertical.push(pixelDiff(px(0,y),px(width-1,y)));
+   seamVertical.push(pixelDiff(px(width-1,y),px(0,y)));
+   innerVertical.push((pixelDiff(px(0,y),px(1,y))+pixelDiff(px(width-2,y),px(width-1,y)))/2);
+  }
+  for(let x=0;x<width;x++){
+   horizontal.push(pixelDiff(px(x,0),px(x,height-1)));
+   seamHorizontal.push(pixelDiff(px(x,height-1),px(x,0)));
+   innerHorizontal.push((pixelDiff(px(x,0),px(x,1))+pixelDiff(px(x,height-2),px(x,height-1)))/2);
+  }
+  const v=stats(vertical),h=stats(horizontal),sv=stats(seamVertical),iv=stats(innerVertical),sh=stats(seamHorizontal),ih=stats(innerHorizontal);
+  const seamFail=(seam,inner)=>seam.mean>Math.max(28,inner.mean*2.4+8)||seam.p95>Math.max(100,inner.p95*2.6+20);
+  const verticalFail=seamFail(sv,iv);
+  const horizontalFail=seamFail(sh,ih);
+  const area=verticalFail&&horizontalFail?'tepi kiri-kanan dan atas-bawah':verticalFail?'tepi kiri-kanan':horizontalFail?'tepi atas-bawah':'';
+  if(verticalFail||horizontalFail)
+   fail('Seamless tile 2×2','Tile proof 2×2/tepi berlawanan FAIL di '+area+': motif terpotong/bergeser atau kontinuitas seam putus (kiri-kanan rata-rata '+v.mean.toFixed(1)+'/p95 '+v.p95.toFixed(1)+', seam '+sv.mean.toFixed(1)+' vs interior '+iv.mean.toFixed(1)+'; atas-bawah rata-rata '+h.mean.toFixed(1)+'/p95 '+h.p95.toFixed(1)+', seam '+sh.mean.toFixed(1)+' vs interior '+ih.mean.toFixed(1)+'); klaim seamless belum terbukti, jangan Ready.');
+  else pass('Seamless tile 2×2','Tile proof 2×2/tepi berlawanan PASS: kiri-kanan rata-rata '+v.mean.toFixed(1)+'/p95 '+v.p95.toFixed(1)+', atas-bawah rata-rata '+h.mean.toFixed(1)+'/p95 '+h.p95.toFixed(1)+', seam kontinu.');
+ };
+ const checkIsolated=()=>{
   if(cornerSpread>28||edge>Math.max(4,total*0.002)||overlay.marginLeft<1.5||overlay.marginRight<1.5||overlay.marginTop<1.5||overlay.marginBottom<1.5)
    fail('Isolated/background','Background sudut tidak konsisten, subjek menyentuh tepi, atau margin <1,5% (margin '+overlay.marginLeft+'/'+overlay.marginRight+'/'+overlay.marginTop+'/'+overlay.marginBottom+'%).');
   else pass('Isolated/background','Background konsisten dan margin subjek aman.');
- }
- if(/\b(copy space|negative space|frame|border|wreath|centre|center|empty cent(?:er|re)|greeting card)\b/.test(claim)){
-  const frameLike=/\b(frame|border|wreath|centre|center|empty cent(?:er|re))\b/.test(claim);
+ };
+ const checkCentre=()=>{
+  const frameLike=/\b(frame|border|wreath|centre|center|empty cent(?:er|re))\b/.test(explicit);
   const usable=Math.min(overlay.center,overlay.left,overlay.right,overlay.top,overlay.bottom);
   let centreSum=0,centreSq=0,centreCount=0;
   for(let y=Math.floor(height*.35);y<Math.ceil(height*.65);y++)for(let x=Math.floor(width*.35);x<Math.ceil(width*.65);x++){
@@ -451,8 +647,8 @@ function rivisFormatProofFromPixels(pixels,width,height,idea={}){
   if(frameLike&&(overlay.center>8||centreStd>28))fail('Copy-space/centre','Area tengah terisi subjek '+overlay.center+'% / variasi warna '+centreStd.toFixed(1)+'; centre kosong belum terbukti (overlay tengah '+overlay.center+'%, kiri '+overlay.left+'%, kanan '+overlay.right+'%).');
   else if(!frameLike&&usable>18)fail('Copy-space/centre','Tidak ada area copy-space usable; okupansi terkecil '+usable+'% (tengah '+overlay.center+'%, kiri '+overlay.left+'%, kanan '+overlay.right+'%, atas '+overlay.top+'%, bawah '+overlay.bottom+'%).');
   else pass('Copy-space/centre','Area kosong terbukti: tengah '+overlay.center+'%, kiri '+overlay.left+'%, kanan '+overlay.right+'%, atas '+overlay.top+'%, bawah '+overlay.bottom+'%.');
- }
- if(/\b(collection|element set|elements set|icon set|sticker pack|set of)\b/.test(claim)||idea.productionType==='collection'){
+ };
+ const checkCollection=()=>{
   const seen=new Uint8Array(width*height);let components=0;const stack=[];
   for(let start=0;start<mask.length;start++){
    if(!mask[start]||seen[start])continue;components++;stack.length=0;stack.push(start);seen[start]=1;let size=0;
@@ -466,17 +662,21 @@ function rivisFormatProofFromPixels(pixels,width,height,idea={}){
   const expected=Number(idea.collectionItemCount)||0;
   if(expected>1&&components<expected)fail('Overlap element','Komponen terpisah terdeteksi '+components+' dari target '+expected+'; elemen mungkin overlap/menyatu.');
   else pass('Overlap element','Komponen terpisah terdeteksi '+components+(expected?' dari target '+expected:'')+'.');
- }
- if(/\b(line art|monoline|outline only|line drawing)\b/.test(claim)){
-  const saturatedPct=subject?saturated/subject*100:0,filledPct=subject?filled/subject*100:0;
+ };
+ const checkLine=()=>{
+  const saturatedPct=subject?saturated/subject*100:0;
   if(saturatedPct>18||subjectPct>38)fail('Line-art purity','Bukan line art murni: area subjek '+subjectPct.toFixed(1)+'%, piksel jenuh '+saturatedPct.toFixed(1)+'% dari subjek.');
   else pass('Line-art purity','Area subjek '+subjectPct.toFixed(1)+'%, piksel jenuh '+saturatedPct.toFixed(1)+'% dari subjek.');
- }
- if(!checks.length){
-  if(overlay.marginLeft<1||overlay.marginRight<1||overlay.marginTop<1||overlay.marginBottom<1)
-   fail('Margin/background','Subjek terlalu mepet tepi (margin '+overlay.marginLeft+'/'+overlay.marginRight+'/'+overlay.marginTop+'/'+overlay.marginBottom+'%).');
-  else pass('Margin/background','Margin subjek '+overlay.marginLeft+'/'+overlay.marginRight+'/'+overlay.marginTop+'/'+overlay.marginBottom+'%.');
- }
+ };
+ if(kind==='seamless')checkTile();
+ else if(kind==='collection')checkCollection();
+ else if(kind==='centre')checkCentre();
+ else if(kind==='isolated')checkIsolated();
+ else if(kind==='line')checkLine();
+ else if(overlay.marginLeft<1||overlay.marginRight<1||overlay.marginTop<1||overlay.marginBottom<1)
+  fail('Margin/background','Subjek terlalu mepet tepi (margin '+overlay.marginLeft+'/'+overlay.marginRight+'/'+overlay.marginTop+'/'+overlay.marginBottom+'%).');
+ else pass('Margin/background','Margin subjek '+overlay.marginLeft+'/'+overlay.marginRight+'/'+overlay.marginTop+'/'+overlay.marginBottom+'%.');
+ if(kind!=='line'&&/\b(line art|monoline|outline only|line drawing)\b/.test(explicit+' '+String(idea.creativeDirection||'').toLowerCase()))checkLine();
  return{status:checks.some(c=>c.status!=='PASS')?'REVIEW':'PASS',checks,overlay};
 }
 function rivisStatusReason(idea={}){
@@ -548,13 +748,24 @@ if(typeof document!=='undefined'){
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installKatProductionPreset);
  else setTimeout(installKatProductionPreset,0);
 }
-globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
+globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisHasTileProofPass,rivisHasVectorProof,rivisProductTypeLabel,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
 /* RIVIS_P0_HELPERS_END */
 function metadataContextText(idea={},meta={}){return [idea.productionType,idea.categoryId,idea.categoryName,idea.subcategory,idea.selectedSubcategory,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.commercialUseCase,idea.targetBuyer,idea.requestedTargetBuyer,idea.designNeed,idea.requestedDesignNeed,idea.conceptName,idea.mainSubject,idea.visualDifferentiation,idea.creativeDirection,idea.season,idea.event,idea.seasonalEvent,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
 function metadataKeywordPlan(idea={},meta={}){const text=metadataContextText(idea,meta);const seasonal=/\b(mothering sunday|mother'?s day|easter|christmas|halloween|valentine|ramadan|eid|seasonal|holiday|thanksgiving|st patrick|bonfire night|pancake day)\b/.test(text);const template=/\b(tracker|label|labels|tag|tags|badge|badges|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tag|gift tags|clue cards?|flash ?cards?|template|journaling|organizer|organiser)\b/.test(text);const collection=String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|clipart set|icon set|element set|elements set|sticker pack|pattern|seamless|decorative elements|graphic resources)\b/.test(text);
  const kind=seasonal?'seasonal':template?'template':collection?'collection':'single';
  return{kind,single:27,phrase:3,total:30,target:30,min:30,max:40,phraseMin:2,phraseMax:4};}
-function isGraphicResourceMetadata(idea={},meta={}){const text=metadataContextText(idea,meta);const product=/\b(clipart|icon set|icons|label|labels|tag set|tags|tracker|badge|badges|frame|border|wreath|pattern|seamless|template|decorative elements|graphic resources|sticker pack|stickers|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|clue cards?|flash ?cards?|element set|elements set|collection set)\b/.test(text);if(!product)return false;const pureRaster=typeof isRasterIdea==='function'&&isRasterIdea(idea)&&/\b(photo|photography|photograph|portrait|scene|landscape|editorial|3d render)\b/.test(text)&&!/\b(clipart|template|tracker|label|badge|pattern|sticker|worksheet|planner|checklist|choice board|gift tags?|clue cards?)\b/.test(text);return!pureRaster;}
+
+function isGraphicResourceMetadata(idea={},meta={}){
+ const explicit=[idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.productionType,idea.suggestedComposition,idea.composition].filter(Boolean).join(' ').toLowerCase();
+ const text=metadataContextText(idea,meta);
+ const functional=/\b(template|tracker|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tags?|clue cards?|flash ?cards?|label set|tag set|icon set|badge set|background|texture|wallpaper|infographic|typography|graphic resources)\b/.test(explicit+' '+text);
+ if(functional)return true;
+ const patternProduct=typeof rivisFormatKind==='function'&&rivisFormatKind(idea)==='seamless';
+ if(patternProduct)return true;
+ const decorative=/\b(clipart set|sticker pack|element set|elements set|collection set)\b/.test(explicit)||(String(idea.productionType||'').toLowerCase()==='collection'&&/\b(clipart|stickers|decorative elements|elements)\b/.test(explicit));
+ if(decorative)return true;
+ return false;
+}
 function metadataSimilarityWarningsBase(ideas){const list=(Array.isArray(ideas)?ideas:[ideas]).filter(Boolean).flatMap(idea=>idea.productionType==='series'&&Array.isArray(idea.seriesScenes)?idea.seriesScenes.filter(scene=>scene.metadata).map((scene,i)=>({id:String(idea.ideaId)+':'+i,title:scene.metadata.stockTitle||'',keywords:scene.metadata.keywords||[]})):[{id:String(idea.ideaId||idea.conceptName||''),title:idea.metadata?.stockTitle||'',keywords:idea.metadata?.keywords||[]}]);const norm=v=>String(v||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').trim();const warnings=[];for(let i=0;i<list.length;i++)for(let j=i+1;j<list.length;j++){const a=list[i],b=list[j],at=new Set(norm(a.title).split(/\s+/).filter(w=>w.length>2)),bt=new Set(norm(b.title).split(/\s+/).filter(w=>w.length>2));const titleUnion=new Set([...at,...bt]).size,titleOverlap=titleUnion?[...at].filter(w=>bt.has(w)).length/titleUnion:0;const ak=new Set((a.keywords||[]).slice(0,10).map(norm)),bk=new Set((b.keywords||[]).slice(0,10).map(norm));const keywordOverlap=[...ak].filter(w=>bk.has(w)).length;if(titleOverlap>=0.8||keywordOverlap>=7)warnings.push({a:a.id,b:b.id,titleSimilarity:Number(titleOverlap.toFixed(2)),topKeywordOverlap:keywordOverlap,message:'Metadata title/top keywords are very similar; differentiate buyer, job, format, or subject before upload.'});}return warnings;}
 
 /* SEO metadata 9/10: research-led query targeting. RIVIS+Gemini generate;
@@ -563,7 +774,7 @@ function seoCleanText(value,max=160){return adobeCsvText(value,max).replace(/[,;
 function seoCleanList(value,maxItems=20){const source=Array.isArray(value)?value:String(value||'').split(/[,;\n]+/);const seen=new Set(),out=[];for(const item of source){const term=seoCleanText(item,80);const key=term.toLowerCase();if(!term||seen.has(key))continue;seen.add(key);out.push(term);if(out.length>=maxItems)break;}return out;}
 function metadataResearch(idea={},meta={}){const r=(idea.seoResearch&&typeof idea.seoResearch==='object')?idea.seoResearch:((meta.seoResearch&&typeof meta.seoResearch==='object')?meta.seoResearch:{});const pick=(...keys)=>{for(const k of keys){const v=r[k]??idea[k]??meta[k];if(v!==undefined&&v!==null&&String(v).trim())return v;}return '';};
  return{primarySearchQuery:seoCleanText(pick('primarySearchQuery'),120).toLowerCase(),buyer:seoCleanText(pick('buyer','targetBuyer','requestedTargetBuyer'),160),job:seoCleanText(pick('job','designNeed','requestedDesignNeed','commercialUseCase'),200),format:seoCleanText(pick('format','suggestedAssetType','selectedAssetType','assetType'),120),mustIncludeKeywords:seoCleanList(r.mustIncludeKeywords??idea.mustIncludeKeywords??meta.mustIncludeKeywords),avoidKeywords:seoCleanList(r.avoidKeywords??idea.avoidKeywords??meta.avoidKeywords),market:seoCleanText(pick('market'),40),seasonDeadline:seoCleanText(pick('seasonDeadline'),40)};}
-function seoTokens(value){return new Set(String(value||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(w=>w.length>2&&!/^(?:with|from|into|that|this|the|and|for|your|you)$/.test(w)));}
+function seoTokens(value){return new Set(String(value||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(w=>w.length>2&&!/^(?:with|from|into|that|this|the|and|for|your|you)$/.test(w)).map(seoSingularWord));}
 function seoEquivalentKey(term){return String(term||'').toLowerCase().split(/\s+/).map(w=>w.length>4&&/s$/.test(w)&&!/ss$|us$|is$/.test(w)?w.slice(0,-1):w).sort().join(' ');}
 function seoSingularWord(word){let w=String(word||'').toLowerCase().replace(/’/g,"'").replace(/'s$/,'');const irregular={children:'child',men:'man',women:'woman',people:'person',feet:'foot',teeth:'tooth',geese:'goose',mice:'mouse',leaves:'leaf',knives:'knife',wolves:'wolf',lives:'life',wives:'wife',tomatoes:'tomato',potatoes:'potato',heroes:'hero',babies:'baby',berries:'berry',families:'family',activities:'activity',stories:'story',classes:'class',boxes:'box',churches:'church',dishes:'dish',buses:'bus',statuses:'status',analyses:'analysis',crises:'crisis',indices:'index',matrices:'matrix',vertices:'vertex',octopuses:'octopus',cacti:'cactus',fungi:'fungus',phenomena:'phenomenon',criteria:'criterion',data:'data',media:'media'};if(irregular[w])return irregular[w];if(/^(?:christmas|business|glass|class|canvas|series|species|news|physics|mathematics|economics|scissors|trousers|glasses|mothering|grooming|reading|learning|teaching|booking|rebooking|wedding|morning|evening|spring|king|ring|thing|string|wing|swing|being|during)$/.test(w))return w;if(/ies$/.test(w)&&w.length>4)return w.slice(0,-3)+'y';if(/(?:ches|shes|sses|xes|zes)$/.test(w))return w.slice(0,-2);if(/oes$/.test(w)&&w.length>4)return w.slice(0,-2);if(/ves$/.test(w)&&w.length>4)return w.slice(0,-3)+'f';if(/s$/.test(w)&&!/ss$|us$|is$|ous$/.test(w)&&w.length>3)return w.slice(0,-1);return w;}
 function seoSingularTerm(term){return String(term||'').toLowerCase().trim().split(/\s+/).filter(Boolean).map(seoSingularWord).join(' ');}
@@ -573,29 +784,62 @@ function seoExpandKeyword(term){const clean=seoCleanText(term,80).toLowerCase().
 function metadataVisibleText(idea={},meta={}){return [idea.conceptName,idea.mainSubject,idea.finalGenerationPrompt,idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.creativeDirection,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
 const SEO_BROAD_KEYWORDS=new Set(['animal','nature','design','art','background','image','graphic','illustration','vector','stock','creative','modern','beautiful','stunning','amazing','pretty','nice','thing','object','element','elements','concept','style','color','colour','all','enclose','enclosed','solitary','perched']);
 const SEO_SEASONAL_TERMS=['christmas','halloween','easter','valentine','ramadan','eid','thanksgiving','mothering sunday',"mother's day",'bonfire night','pancake day','st patrick'];
-function seoKeywordAllowed(term,idea={},meta={},research=metadataResearch(idea,meta)){const key=String(term||'').toLowerCase().trim();if(!key||seoKeywordWordCount(key)>2||SEO_BANNED_KEYWORD.test(key)||key!==seoSingularTerm(key)||SEO_BROAD_KEYWORDS.has(key)||/^(?:design element|design elements|graphic design|modern illustration|isolated composition|creative concept|flat design|vector illustration|stock illustration|digital art|creative background|modern design|graphic element|design resource|visual communication|commercial use|professional asset|eye catching|versatile layout|sleek design|curated palette)$/.test(key))return false;if(scanIpRisk(key).length)return false;const avoid=new Set(research.avoidKeywords.map(seoEquivalentKey));if(avoid.has(seoEquivalentKey(key)))return false;
- const context=metadataContextText(idea,meta)+' '+research.primarySearchQuery+' '+research.job.toLowerCase()+' '+(Array.isArray(meta.keywords)?meta.keywords.join(' '):'').toLowerCase();for(const season of SEO_SEASONAL_TERMS){if(key.includes(season)&&!context.includes(season)&&!(season==="mother's day"&&context.includes('mothering sunday'))&&!(season==='mothering sunday'&&context.includes("mother's day")))return false;}
- const visible=seoTokens(metadataVisibleText(idea,meta));const allowedContext=seoTokens([research.primarySearchQuery,research.buyer,research.job,research.format,research.mustIncludeKeywords.join(' '),idea.commercialUseCase,idea.targetBuyer,idea.designNeed,idea.suggestedAssetType].filter(Boolean).join(' '));
- const words=[...seoTokens(key)];if(!words.length)return false;if(key.split(/\s+/).some(w=>['all','enclose','enclosed','solitary','perched'].includes(w)))return false;const vocab=new Set(['editable','printable','blank','clipart','template']);
+
+function seoKeywordAllowed(term,idea={},meta={},research=metadataResearch(idea,meta)){
+ const key=String(term||'').toLowerCase().trim();
+ if(!key||seoKeywordWordCount(key)>2||SEO_BANNED_KEYWORD.test(key)||key!==seoSingularTerm(key)||SEO_BROAD_KEYWORDS.has(key)
+  ||/^(?:design element|design elements|graphic design|modern illustration|isolated composition|creative concept|vector illustration|stock illustration|digital art|creative background|modern design|graphic element|design resource|visual communication|commercial use|professional asset|eye catching|versatile layout|sleek design|curated palette)$/.test(key))return false;
+ if(scanIpRisk(key).length)return false;
+ const avoid=new Set(research.avoidKeywords.map(seoEquivalentKey));
+ if(avoid.has(seoEquivalentKey(key)))return false;
+ const context=[metadataVisibleText(idea,meta),research.primarySearchQuery,research.format,research.mustIncludeKeywords.join(' '),meta.stockTitle].filter(Boolean).join(' ').toLowerCase();
+ for(const season of SEO_SEASONAL_TERMS){
+  if(key.includes(season)&&!context.includes(season)
+   &&!(season==="mother's day"&&context.includes('mothering sunday'))
+   &&!(season==='mothering sunday'&&context.includes("mother's day")))return false;
+ }
+ if(key.split(/\s+/).some(w=>['all','enclose','enclosed','solitary','perched'].includes(w)))return false;
  const selectiveSynonym=(['preschool','kindergarten'].includes(key)&&/\bnursery\b/.test(context)&&/\b(teacher|classroom|school|education|children|kids)\b/.test(context))
   ||(key==='fall'&&/\bautumn\b/.test(context))||(key==='autumn'&&/\bfall\b/.test(context))
   ||(key==='organization'&&/\borganisation\b/.test(context))||(key==='organisation'&&/\borganization\b/.test(context))
   ||(['mother','mum'].includes(key)&&/\bmothering sunday\b/.test(context));
- if(selectiveSynonym)return true;const hits=words.filter(w=>visible.has(w)||allowedContext.has(w)||vocab.has(w)||[...visible,...allowedContext].some(v=>v.startsWith(w)||w.startsWith(v)));return hits.length>=Math.ceil(words.length/2);}
+ if(selectiveSynonym)return true;
+ if(key==='folk art'&&/\bfolk\b/.test(context))return true;
+ if(key==='flat design'&&/\bflat\b/.test(context))return true;
+ if(key==='copy space'&&/\b(copy space|negative space|centre|center|frame|wreath)\b/.test(context))return true;
+ if(key===String(idea.mainSubject||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').trim())return true;
+ if(typeof rivisKeywordQualityFailures==='function'&&rivisKeywordQualityFailures(idea,meta,[key],String(meta.stockTitle||'')).length)return false;
+ const visible=seoTokens(metadataVisibleText(idea,meta));
+ const allowedContext=seoTokens([research.primarySearchQuery,research.format,research.mustIncludeKeywords.join(' '),idea.suggestedAssetType,idea.selectedAssetType,idea.assetType].filter(Boolean).join(' '));
+ const words=[...seoTokens(key)];
+ return words.length>0&&words.every(w=>visible.has(w)||allowedContext.has(w));
+}
 function normalizeAdobeKeywords(value,idea={},meta={}){const research=metadataResearch(idea,meta);const source=Array.isArray(value)?value:String(value||'').split(/[,;\n]+/);
  const titleText=String(meta.stockTitle||idea.conceptName||'').toLowerCase();const subjectText=String(idea.mainSubject||'').toLowerCase();const styleText=String(idea.creativeDirection||idea.style||'').toLowerCase();
- const contextText=[titleText,subjectText,styleText,idea.conceptName,idea.targetBuyer,idea.requestedTargetBuyer,idea.designNeed,idea.requestedDesignNeed,idea.commercialUseCase,idea.visualDifferentiation,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,research.primarySearchQuery,research.buyer,research.job,research.format,research.mustIncludeKeywords.join(' ')].filter(Boolean).join(' ').toLowerCase();
+ const contextText=[titleText,subjectText,styleText,idea.conceptName,idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,idea.suggestedColorPalette,idea.colorPalette,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.suggestedComposition,idea.composition,idea.finalGenerationPrompt,research.primarySearchQuery,research.format,research.mustIncludeKeywords.join(' ')].filter(Boolean).join(' ').toLowerCase();
  const contextTokens=new Set(contextText.replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));
- const visibleTokens=seoTokens(metadataVisibleText(idea,meta));const styleVocab=new Set(['flat','folk','botanical','minimal','minimalist','vintage','retro','modern','cute','clean','pastel','sage','terracotta','cream','forest','aqua','teal','pink','green','blue','red','yellow','orange','purple','brown','black','white','grey','gray','gold','silver','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','seasonal']);
- const entries=[];const seen=new Set();
- const add=(raw,index,bonus=0)=>{for(const term of seoExpandKeyword(raw)){if(!term||seen.has(seoEquivalentKey(term))||!seoKeywordAllowed(term,idea,meta,research))continue;seen.add(seoEquivalentKey(term));const words=term.split(/\s+/);const anchored=words.filter(w=>contextTokens.has(w)||visibleTokens.has(w)||styleVocab.has(w)).length;const titleHit=words.some(w=>titleText.split(/[^a-z0-9']+/).map(seoSingularWord).includes(w));const subjectHit=words.some(w=>subjectText.split(/[^a-z0-9']+/).map(seoSingularWord).includes(w));const styleHit=words.some(w=>styleText.split(/[^a-z0-9']+/).map(seoSingularWord).includes(w)||styleVocab.has(w));const queryHit=words.some(w=>seoTokens(research.primarySearchQuery).has(w));const score=bonus+Math.max(0,70-Math.min(index,69))+(queryHit?700:0)+(titleHit?130:0)+(subjectHit?300:0)+(styleHit?70:0)+anchored*35+(words.length===2?18:0);entries.push({term,score,index,words:words.length,anchored,titleHit,subjectHit,styleHit});}};
+ const visibleTokens=seoTokens(metadataVisibleText(idea,meta));const styleVocab=new Set(['flat','folk','botanical','minimal','minimalist','vintage','retro','modern','cute','clean','pastel','sage','terracotta','cream','forest','aqua','teal','pink','green','blue','red','yellow','orange','purple','brown','black','white','grey','gray','gold','silver','isolated','decorative','handmade','artisan']);
+ const entries=[];const seen=new Map();
+ const add=(raw,index,bonus=0)=>{for(const term of seoExpandKeyword(raw)){if(!term||!seoKeywordAllowed(term,idea,meta,research))continue;const words=term.split(/\s+/);const anchored=words.filter(w=>contextTokens.has(w)||visibleTokens.has(w)||styleVocab.has(w)).length;const titleHit=words.some(w=>titleText.split(/[^a-z0-9']+/).map(seoSingularWord).includes(w));const subjectHit=words.some(w=>subjectText.split(/[^a-z0-9']+/).map(seoSingularWord).includes(w));const styleHit=words.some(w=>styleText.split(/[^a-z0-9']+/).map(seoSingularWord).includes(w)||styleVocab.has(w));const queryHit=words.some(w=>seoTokens(research.primarySearchQuery).has(w));const score=bonus+Math.max(0,70-Math.min(index,69))+(queryHit?700:0)+(titleHit?130:0)+(subjectHit?300:0)+(styleHit?70:0)+anchored*35+(words.length===2?18:0);const key=seoEquivalentKey(term);const existing=seen.get(key);if(existing){if(score>existing.score){existing.score=score;existing.index=index;}continue;}const entry={term,score,index,words:words.length,anchored,titleHit,subjectHit,styleHit};seen.set(key,entry);entries.push(entry);}};
  source.forEach((term,i)=>add(term,i));
  // Research query stays in seoResearch; only its singular component words may enter keywords.
  seoExpandKeyword(research.primarySearchQuery).forEach((term,i)=>add(term,80+i,180));
  research.mustIncludeKeywords.forEach((term,i)=>add(term,90+i,170));
- [research.job,research.format,idea.mainSubject,idea.conceptName,idea.designNeed,idea.commercialUseCase].forEach((term,i)=>add(term,110+i,90));
+ [research.format,idea.mainSubject,idea.conceptName,idea.supportingElements,idea.detailFocus].forEach((term,i)=>add(term,110+i,90));
+ const subjectPhrase=String(idea.mainSubject||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').trim();
+ if(subjectPhrase.split(/\s+/).filter(Boolean).length===2&&!subjectPhrase.split(/\s+/).some(w=>['folk','flat','minimalist','minimal','vintage','retro','modern','cute','naive','botanical'].includes(w)))add(subjectPhrase,105,900);
+ [idea.mainSubject,idea.conceptName,titleText].filter(Boolean).forEach((text,sourceIndex)=>{
+  const words=String(text).toLowerCase().replace(/[^a-z0-9']+/g,' ').trim().split(/\s+/).filter(Boolean).map(seoSingularWord);
+  for(let i=0;i<words.length-1;i++){
+   if(['the','and','for','with','from','into','that','this'].includes(words[i])||['the','and','for','with','from','into','that','this'].includes(words[i+1]))continue;
+   add(words[i]+' '+words[i+1],120+sourceIndex*10+i,250);
+  }
+ });
+ if(/\bfolk\b/.test(styleText+' '+contextText))add('folk art',106,820);
+ if(/\bflat\b/.test(styleText+' '+contextText))add('flat design',107,810);
+ if(/\b(copy space|negative space|centre|center|frame|wreath)\b/.test(contextText))add('copy space',108,800);
  [...contextTokens].forEach((term,i)=>add(term,160+i,40));
- const context=metadataContextText(idea,meta)+' '+source.join(' ').toLowerCase();const synonyms=[];if(/\bmothering sunday\b/.test(context))synonyms.push('mothering sunday','mother','mum');if(/\bautumn\b/.test(context))synonyms.push('fall');if(/\bfall\b/.test(context)&&/\b(leaf|leaves|harvest|pumpkin|season|autumnal)\b/.test(context))synonyms.push('autumn');if(/\borganisation\b/.test(context))synonyms.push('organization');if(/\borganization\b/.test(context))synonyms.push('organisation');if(/\bnursery\b/.test(context)&&/\b(teacher|classroom|school|education|children|kids|preschool|kindergarten)\b/.test(context))synonyms.push('preschool','kindergarten');if(/\bpreschool\b/.test(context))synonyms.push('nursery');synonyms.forEach((term,i)=>add(term,140+i,80));
+ const context=contextText+' '+source.join(' ').toLowerCase();const synonyms=[];if(/\bmothering sunday\b/.test(context))synonyms.push('mothering sunday','mother','mum');if(/\bautumn\b/.test(context))synonyms.push('fall');if(/\bfall\b/.test(context)&&/\b(leaf|leaves|harvest|pumpkin|season|autumnal)\b/.test(context))synonyms.push('autumn');if(/\borganisation\b/.test(context))synonyms.push('organization');if(/\borganization\b/.test(context))synonyms.push('organisation');if(/\bnursery\b/.test(context)&&/\b(teacher|classroom|school|education|children|kids|preschool|kindergarten)\b/.test(context))synonyms.push('preschool','kindergarten');if(/\bpreschool\b/.test(context))synonyms.push('nursery');synonyms.forEach((term,i)=>add(term,140+i,term==='mothering sunday'?900:80));
  const byScore=(a,b)=>b.score-a.score||a.index-b.index;const singles=entries.filter(x=>x.words===1).sort(byScore);const phrases=entries.filter(x=>x.words===2).sort(byScore);
  const phraseTarget=Math.min(4,Math.max(2,phrases.length));let selected=[...singles.slice(0,Math.max(0,30-phraseTarget)),...phrases.slice(0,phraseTarget)];
  if(selected.length<30){const chosen=new Set(selected);for(const item of entries.filter(x=>!chosen.has(x)).sort(byScore)){if(selected.length>=30)break;if(item.words===2&&selected.filter(x=>x.words===2).length>=4)continue;selected.push(item);chosen.add(item);}}
@@ -608,6 +852,11 @@ function normalizeAdobeKeywords(value,idea={},meta={}){const research=metadataRe
 function seoTitleCase(text){return String(text||'').replace(/\b\w/g,c=>c.toUpperCase()).replace(/\bUk\b/g,'UK').replace(/\bUs\b/g,'US');}
 function normalizeSeoTitle(idea={},meta={},research=metadataResearch(idea,meta)){let title=normalizeStockAssetTitle(String(meta.stockTitle||idea.conceptName||idea.mainSubject||'Stock asset').replace(/[,;<>]/g,' '),69).replace(/\b(?:beautiful|stunning|amazing|gorgeous|pretty|eye catching|must have|best seller|etsy|commercial use|seller resources?|print[ -]on[ -]demand)\b/gi,'').replace(/\s+/g,' ').trim();
  const query=research.primarySearchQuery;if(query){const qTokens=[...seoTokens(query)],tTokens=seoTokens(title);const covered=qTokens.filter(w=>tTokens.has(w)).length;if(qTokens.length&&covered/qTokens.length<0.7){const formatTokens=seoCleanText(research.format,80).toLowerCase().split(/\s+/).filter(w=>w&&!seoTokens(query).has(seoSingularWord(w))&&!/^(?:vector|illustration|graphic|resources?)$/.test(w));const format=formatTokens.length?' '+formatTokens.join(' '):'';const subject=seoCleanText(idea.mainSubject,60);const extra=(query+format).length<35&&subject&&![...seoTokens(subject)].every(w=>seoTokens(query+' '+format).has(w))?' with '+subject:'';title=seoTitleCase((query+format+extra).trim());}}
+ if(!rivisHasVectorProof(idea,meta))title=title.replace(/\bvector(?:\s+illustration)?\b/gi,'').replace(/\s+/g,' ').trim();
+ if(!rivisHasTileProofPass(idea))title=title.replace(/\bseamless\s+pattern\b/gi,'Pattern').replace(/\b(?:seamless|tileable|repeating|repeat)\b/gi,'').replace(/\s+/g,' ').trim();
+ const rawSubjectTokens=rivisSubjectTokens(idea);
+ if(title.length>=70&&rawSubjectTokens.length&&!rawSubjectTokens.some(w=>new Set(rivisP0Tokens(title)).has(w)))
+  title=normalizeStockAssetTitle(String(idea.conceptName||idea.mainSubject||'Stock asset'),69);
  const subjectTokens=rivisSubjectTokens(idea);const titleTokenSet=new Set(rivisP0Tokens(title));if(subjectTokens.length&&!subjectTokens.some(w=>titleTokenSet.has(w))){const head=subjectTokens.slice(0,3).map(w=>w[0].toUpperCase()+w.slice(1)).join(' ');title=(head+' '+title).trim();}
  if(title.length>=70){title=title.slice(0,69).replace(/\s+\S*$/,'').trim();}
  return title.slice(0,69).trim();}
@@ -624,7 +873,7 @@ function metadataValidator(idea={},meta={},research=metadataResearch(idea,meta))
  if(keywords.length===40&&(singles.length<36||singles.length>38))failures.push('FAIL total 40 requires 36-38 one-word keywords.');
  const seen=new Set();for(const term of keywords){const key=seoEquivalentKey(term);if(seen.has(key))failures.push('FAIL duplicate keyword: '+term+'.');seen.add(key);if(SEO_BANNED_KEYWORD.test(term)||scanIpRisk(term).length)failures.push('FAIL banned brand/IP or marketplace keyword: '+term+'.');if(String(term).toLowerCase()!==seoSingularTerm(term))failures.push('FAIL keyword must be singular: '+term+'.');if(!seoKeywordAllowed(term,idea,meta,research))failures.push('FAIL keyword is broad, banned, irrelevant, or avoid-listed: '+term+'.');}
  const first=keywords.slice(0,10);if(first.length!==10||first.some(t=>seoKeywordWordCount(t)!==1||String(t).toLowerCase()!==seoSingularTerm(t)))failures.push('FAIL first 10 keywords must be singular one-word subject/style/title terms.');
- const titleTokens=new Set(title.toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));const subjectTokens=new Set(String(idea.mainSubject||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));const styleTokens=new Set(String(idea.creativeDirection||idea.style||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));const researchTokens=new Set([research.primarySearchQuery,research.buyer,research.job,research.format,research.mustIncludeKeywords.join(' ')].join(' ').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));const styleVocab=new Set(['flat','folk','botanical','minimal','minimalist','vintage','retro','modern','cute','clean','pastel','editable','printable','blank','clipart','template','isolated','decorative','handmade','artisan','seasonal','sage','terracotta','cream','forest','aqua','teal','pink','green','blue','red','yellow','orange','purple','brown','black','white','grey','gray','gold','silver','pastel','botanical','folk']);
+ const titleTokens=new Set(title.toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));const subjectTokens=new Set(String(idea.mainSubject||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));const styleTokens=new Set(String(idea.creativeDirection||idea.style||'').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));const researchTokens=new Set([research.primarySearchQuery,research.buyer,research.job,research.format,research.mustIncludeKeywords.join(' ')].join(' ').toLowerCase().replace(/[^a-z0-9']+/g,' ').split(/\s+/).filter(Boolean).map(seoSingularWord));const styleVocab=new Set(['flat','folk','botanical','minimal','minimalist','vintage','retro','modern','cute','clean','pastel','isolated','decorative','handmade','artisan','sage','terracotta','cream','forest','aqua','teal','pink','green','blue','red','yellow','orange','purple','brown','black','white','grey','gray','gold','silver','pastel','botanical','folk']);
  const weakFirst=first.filter(t=>{const w=seoSingularWord(t);return!titleTokens.has(w)&&!subjectTokens.has(w)&&!styleTokens.has(w)&&!researchTokens.has(w)&&!styleVocab.has(w);});if(weakFirst.length)failures.push('FAIL first 10 keywords must come from subject/style/title/research: '+weakFirst.join(', ')+'.');
  if(research.primarySearchQuery&&seoKeywordWordCount(research.primarySearchQuery)>2&&keywords.some(t=>String(t).toLowerCase()===research.primarySearchQuery))failures.push('FAIL long primary search query must stay in research field, not keywords.');
  const graphic=isGraphicResourceMetadata(idea,meta);if(graphic&&meta.adobeCategoryCode!==8)failures.push('FAIL graphic product category must be 8 Graphic Resources.');if(!graphic&&!(meta.adobeCategoryCode>=1&&meta.adobeCategoryCode<=21))failures.push('FAIL Adobe category is invalid.');
@@ -649,29 +898,31 @@ function metadataSimilarityWarnings(ideas){const warnings=metadataSimilarityWarn
 function metadataSimilarityGate(ideas){const warnings=metadataSimilarityWarnings(ideas);return{status:warnings.length?'review':'pass',warningCount:warnings.length,warnings,fix:warnings.length?'Differentiate flagged cards and regenerate metadata; export is not permanently blocked.':''};}
 
 function normalizeAdobeKeywordsBase(value,idea={},meta={}){const source=Array.isArray(value)?value:String(value||'').split(/[,;\n]+/);const seen=new Set();const title=String(meta.stockTitle||idea.conceptName||'').toLowerCase();const subject=String(idea.mainSubject||'').toLowerCase();const concept=String(idea.conceptName||'').toLowerCase();const buyer=String(idea.targetBuyer||idea.requestedTargetBuyer||'').toLowerCase();const job=[idea.designNeed,idea.requestedDesignNeed,idea.commercialUseCase,idea.visualDifferentiation].filter(Boolean).join(' ').toLowerCase();const format=[idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.productionType,idea.creativeDirection].filter(Boolean).join(' ').toLowerCase();const anchored=(text,term)=>term.length>=3&&(' '+text.replace(/[^\p{L}\p{N}']+/gu,' ')+' ').includes(' '+term+' ');const genericPhrase=/^(?:design element|design elements|graphic design|modern illustration|isolated composition|creative concept|flat design|vector illustration|stock illustration|digital art|creative background|modern design|graphic element|design resource|visual communication|commercial use|professional asset|eye catching|versatile layout|sleek design|curated palette)$/i;const entries=[];const add=(item,index,bonus=0)=>{const rawTerm=adobeCsvText(item,80);if(seoKeywordWordCount(rawTerm)>2||SEO_BANNED_KEYWORD.test(rawTerm))return;const term=seoSingularTerm(rawTerm).replace(/^[#\s"']+|[#\s"']+$/g,'').replace(/[\[\]{}<>]/g,'').replace(/\s{2,}/g,' ').trim();if(!term||term.length<2||genericPhrase.test(term)||/\b(?:adobe stock|shutterstock|freepik|seo|best seller|bestseller|high ranking|high resolution|ultra hd|8k|4k|watermark free|ai generated|generative ai|prompt engineering)\b/i.test(term)||scanIpRisk(term).length)return;const key=term.toLocaleLowerCase('en-US');const equivalent=key.split(/\s+/).map(w=>w.length>4&&/s$/.test(w)&&!/ss$|us$|is$/.test(w)?w.slice(0,-1):w).sort().join(' ');if(seen.has(equivalent))return;seen.add(equivalent);const normalized=key.replace(/[^\p{L}\p{N}']+/gu,' ').trim();const words=normalized.split(' ').filter(w=>w.length>=3&&!/^(?:with|from|into|that|this|illustration|design|vector|graphic|image|stock)$/.test(w));const score=bonus+(60-Math.min(index,59))+(anchored(title,normalized)?130:0)+(anchored(subject,normalized)?115:0)+(anchored(concept,normalized)?95:0)+(anchored(buyer,normalized)?105:0)+(anchored(job,normalized)?110:0)+(anchored(format,normalized)?90:0)+(words.some(w=>anchored(title,w)||anchored(buyer,w)||anchored(job,w)||anchored(format,w))?28:0)+(/^(?:vector|illustration|design|graphic|image|stock|clipart|artwork|template)$/.test(key)?-35:0);entries.push({term,score,index,words:term.trim().split(/\s+/).length});};source.forEach((item,index)=>add(item,index));
- const context=metadataContextText(idea,meta)+' '+source.join(' ').toLowerCase();const synonyms=[];if(/\bmothering sunday\b/.test(context))synonyms.push('mothering sunday','mother','mum');if(/\bautumn\b/.test(context))synonyms.push('fall');if(/\bfall\b/.test(context)&&/\b(leaf|leaves|harvest|pumpkin|season|autumnal)\b/.test(context))synonyms.push('autumn');if(/\borganisation\b/.test(context))synonyms.push('organization');if(/\borganization\b/.test(context))synonyms.push('organisation');if(/\bnursery\b/.test(context)&&/\b(teacher|classroom|school|education|children|kids|preschool|kindergarten)\b/.test(context))synonyms.push('preschool','kindergarten');if(/\bpreschool\b/.test(context))synonyms.push('nursery');synonyms.forEach((term,i)=>add(term,80+i,55));
+ const context=contextText+' '+source.join(' ').toLowerCase();const synonyms=[];if(/\bmothering sunday\b/.test(context))synonyms.push('mothering sunday','mother','mum');if(/\bautumn\b/.test(context))synonyms.push('fall');if(/\bfall\b/.test(context)&&/\b(leaf|leaves|harvest|pumpkin|season|autumnal)\b/.test(context))synonyms.push('autumn');if(/\borganisation\b/.test(context))synonyms.push('organization');if(/\borganization\b/.test(context))synonyms.push('organisation');if(/\bnursery\b/.test(context)&&/\b(teacher|classroom|school|education|children|kids|preschool|kindergarten)\b/.test(context))synonyms.push('preschool','kindergarten');if(/\bpreschool\b/.test(context))synonyms.push('nursery');synonyms.forEach((term,i)=>add(term,80+i,55));
  const plan=metadataKeywordPlan(idea,meta);const byScore=(a,b)=>b.score-a.score||a.index-b.index;const singles=entries.filter(x=>x.words===1).sort(byScore),phrases=entries.filter(x=>x.words>1).sort(byScore);let selected=[...singles.slice(0,plan.single),...phrases.slice(0,plan.phrase)];if(selected.length<plan.total){const chosen=new Set(selected);const rest=entries.filter(x=>!chosen.has(x)).sort(byScore);for(const item of rest){if(selected.length>=plan.total)break;const singleCount=selected.filter(x=>x.words===1).length;if(item.words>1&&singleCount<=selected.length/2&&singles.some(x=>!chosen.has(x)))continue;selected.push(item);chosen.add(item);}}
  const priority=[...selected].sort(byScore);const first=priority.slice(0,10);const firstSet=new Set(first);const restSingles=selected.filter(x=>!firstSet.has(x)&&x.words===1).sort(byScore);const restPhrases=selected.filter(x=>!firstSet.has(x)&&x.words>1).sort(byScore);return[...first,...restSingles,...restPhrases].slice(0,30).map(x=>x.term);}
 function normalizeAdobeReleases(value){const source=Array.isArray(value)?value:String(value||'').split(',');
 return source.map(item=>adobeCsvText(item,255)).filter(Boolean).join(', ');}
-function resolveAdobeCategoryCode(idea,meta={}){if(isGraphicResourceMetadata(idea,meta))return 8;const direct=Number.parseInt(meta.adobeCategoryCode??meta.categoryCode,
-10);if(Number.isInteger(direct)&&direct>=1&&direct<=21)return direct;const named=adobeCsvText(meta.adobeCategory).toLowerCase();
-const exactEntry=Object.entries(ADOBE_STOCK_CATEGORIES).find(([,name])=>name.toLowerCase()===named);if(exactEntry)return Number(exactEntry[0]);
-const categoryId=String(idea?.categoryId||state.selectedCategory?.id||'').toLowerCase();const subcategory=String(idea?.subcategory||idea?.selectedSubcategory||state.selectedSubcategory||'').toLowerCase();
-if(categoryId==='bg')return 8;const text=[categoryId,subcategory,named,idea?.conceptName,
-idea?.mainSubject,idea?.suggestedAssetType,idea?.commercialUseCase,idea?.finalGenerationPrompt].filter(Boolean).join(' ').toLowerCase();
-const has=(pattern)=>pattern.test(text);if(has(/\b(animal|wildlife|pet|insect|bird|fish|bee|cat|dog)\b/))return 1;if(has(/\b(building|architecture|interior|house|home exterior|office interior|temple|factory building)\b/))return 2;
-if(has(/\b(drink|beverage|coffee|cafe|cocktail|beer|wine|juice|tea)\b/))return 4;if(has(/\b(food|meal|fruit|vegetable|bakery|pastry|restaurant|ingredient|culinary)\b/))return 7;
-if(has(/\b(plant|flower|floral|botanical|leaf|leaves|garden)\b/))return 14;if(has(/\b(sport|fitness|athlete|exercise|yoga|football|basketball)\b/))return 18;
-if(has(/\b(medical|healthcare|clinical|science|research|laboratory|stem|astronomy|medicine|dental)\b/))return 16;if(has(/\b(transport|vehicle|car|bus|train|plane|logistics|shipping|traffic|road)\b/))return 20;
-if(has(/\b(travel|tourism|hotel|hospitality|landmark|vacation|adventure|camping)\b/))return 21;if(has(/\b(portrait|person|people|man|woman|child|children|human)\b/))return 13;
-if(has(/\b(lifestyle|family|community|daily life|wellness|self care|spa|relaxation)\b/))return 12;if(has(/\b(environment|ecology|climate|sustainability|sustainable|forest|ocean|marine|weather)\b/))return 5;
-if(has(/\b(landscape|cityscape|skyline|scenic|vista)\b/))return 11;if(has(/\b(technology|software|computer|smartphone|digital|cybersecurity|cloud|robot|artificial intelligence|data science)\b/))return 19;
-if(has(/\b(industry|industrial|manufacturing|construction|energy production|engineering)\b/))return 10;if(has(/\b(culture|religion|religious|tradition|heritage|ceremony|holiday|christmas|halloween|easter)\b/))return 15;
-if(has(/\b(social issue|poverty|inequality|politics|activism|awareness)\b/))return 17;if(has(/\b(emotion|mental health|meditation|state of mind|mindfulness)\b/))return 6;
-if(has(/\b(hobby|leisure|craft|knitting|recreation)\b/))return 9;if(categoryId==='business'||has(/\b(business|finance|corporate|banking|marketing|startup)\b/))return 3;
-if(categoryId==='travel')return 21;if(categoryId==='health'||categoryId==='edu')return 16;if(categoryId==='tech')return 19;if(categoryId==='people')return 12;
-if(categoryId==='nature')return 5;if(categoryId==='food')return 7;return Number.isInteger(direct)&&direct>=1&&direct<=21?direct:8;}
+
+function resolveAdobeCategoryCode(idea={},meta={}){
+ if(isGraphicResourceMetadata(idea,meta))return 8;
+ const subjectCode=typeof rivisSubjectCategoryCode==='function'?rivisSubjectCategoryCode(idea,meta):null;
+ if(subjectCode)return subjectCode;
+ const direct=Number.parseInt(meta.adobeCategoryCode??meta.categoryCode,10);
+ const named=adobeCsvText(meta.adobeCategory).toLowerCase();
+ const exactEntry=Object.entries(ADOBE_STOCK_CATEGORIES).find(([,name])=>name.toLowerCase()===named);
+ if(exactEntry)return Number(exactEntry[0]);
+ const categoryId=String(idea?.categoryId||(typeof state!=='undefined'?state.selectedCategory?.id:'')||'').toLowerCase();
+ if(categoryId==='bg')return 8;
+ if(categoryId==='business')return 3;
+ if(categoryId==='travel')return 21;
+ if(categoryId==='health'||categoryId==='edu')return 16;
+ if(categoryId==='tech')return 19;
+ if(categoryId==='people')return 12;
+ if(categoryId==='nature')return 5;
+ if(categoryId==='food')return 7;
+ return Number.isInteger(direct)&&direct>=1&&direct<=21?direct:8;
+}
 function normalizeStockAssetTitle(value,maxLength=69){return adobeCsvText(value,maxLength).replace(/\s+(?:flat\s+)?vector(?:\s+illustration)?$/i,'').replace(/\s+(?:vector\s+)?illustration$/i,'').replace(/\s+(?:graphic|design)$/i,'').trim();}
 function normalizeAdobeStockMetadataBase(idea,meta={}){const adobeCategoryCode=resolveAdobeCategoryCode(idea,
 meta);return{...meta,stockTitle:normalizeStockAssetTitle(String(meta.stockTitle||idea?.conceptName||idea?.mainSubject||'Stock asset').replace(/[,;<>]/g,' '),69),keywords:normalizeAdobeKeywords(meta.keywords,idea,meta),keywordPlan:metadataKeywordPlan(idea,meta),adobeCategory:ADOBE_STOCK_CATEGORIES[adobeCategoryCode]||'',
@@ -1797,7 +2048,7 @@ const nativeHeight=Number(idea.generatedImageHeight||idea.visualPreflight?.techn
 const thumbReady=previewSrc!==RIVIS_THUMB_PLACEHOLDER;
 const baseName=getCardBaseFilename(idea);const metadataFilename=getMetadataAssetFilename(idea);const audit=auditIdeaQuality(idea);const isDuplicate=libraryDuplicates.has(idea.ideaId);
 const meta=idea.metadata?normalizeAdobeStockMetadata(idea,idea.metadata):null;const titleLength=meta?.stockTitle.length||0;const keywordCount=meta?.keywords.length||0;
-const titleValid=titleLength>0&&titleLength<=70;const keywordsValid=keywordCount>=30&&keywordCount<=40;const csvReady=Boolean(meta&&titleValid&&keywordsValid&&meta.adobeCategoryCode>=1&&meta.adobeCategoryCode<=21);
+const titleValid=titleLength>0&&titleLength<70;const keywordsValid=keywordCount>=30&&keywordCount<=40;const csvReady=Boolean(meta&&titleValid&&keywordsValid&&meta.adobeCategoryCode>=1&&meta.adobeCategoryCode<=21&&metadataValidator(idea,meta).failCount===0);
 return`<div data-rivis-card-id="${escapeHtml(String(idea.ideaId))}" class="p-4 rounded-xl bg-slate-950 border ${isDuplicate?'border-amber-700/80 shadow-lg shadow-amber-950/20':'border-slate-800 hover:border-purple-600/60'} transition-all flex flex-col justify-between space-y-4">
       ${isDuplicate?`<div class="${uiClasses[1]}"><span class="flex items-center gap-1.5"> Duplicate Warning</span><span class="${uiClasses[2]}">Duplicate in Library</span></div>`:''}
       <div class="space-y-3"> <div class="flex justify-between items-start gap-2"> <div> <div class="flex items-center gap-1.5 mb-0.5"> <span class="text-[9px] font-mono text-purple-400 font-bold tracking-wider">${code.toUpperCase()}</span> <span class="text-[9px] font-bold uppercase bg-slate-900 px-1.5 py-0.2 rounded border border-slate-700 text-slate-300">${idea.productionType==='collection'?'Collection Set'+(Number(idea.collectionItemCount)>0?' · '+Number(idea.collectionItemCount)+' items':''):idea.productionType==='series'?'Series · '+(idea.seriesScenes?.length||idea.seriesLength||5)+' scenes':'Single Asset'}</span> </div> <h4 class="text-sm font-bold text-white leading-snug">${escapeHtml(idea.conceptName)}</h4> <div class="text-[10px] text-cyan-300 font-semibold">${isRasterIdea(idea)?'RASTER · '+escapeHtml(RASTER_MODES[ideaOutputMode(idea)])+' · '+rasterSnapshot(idea).format.toUpperCase()+(isTransparentPngIdea(idea)&&!autoCutoutEnabledForIdea(idea)?' · CUTOUT OFF':''):'VECTOR · SVG-Friendly'}</div> </div> <div class="flex items-center gap-1 shrink-0"> <button type="button" onclick="removeSavedIdea('${escapeHtml(idea.ideaId)}')" class="p-1 text-slate-500 hover:text-red-400 transition-colors" title="Remove" aria-label="Hapus kartu">×</button> </div> </div>
@@ -2047,14 +2298,18 @@ ctx.fill();ctx.strokeStyle=raster?'rgba(248,250,252,.65)':'#0f172a';ctx.lineWidt
 ctx.strokeRect(w*0.12,h*0.14,w*0.76,h*0.72);ctx.restore();const mime=raster&&rasterSnapshot(idea).format==='jpg'?'image/jpeg':'image/png';
 const dataUrl=canvas.toDataURL(mime,0.95);const base64=dataUrl.slice(dataUrl.indexOf(',')+1);canvas.width=0;canvas.height=0;return{candidates:[{content:{parts:[{inlineData:{mimeType:mime,
 data:base64}}]}}]};}
-function offlineMetaObject(idea){const subject=(idea.mainSubject||idea.conceptName||'Commercial design asset').replace(/[^\w\s-]/g,
-' ').replace(/\s+/g,' ').trim();const title=adobeCsvText(`${subject} for modern commercial design`,69);const basePool=[...subject.toLowerCase().split(/\s+/).filter(w=>w.length>=3),
-isRasterIdea(idea)?'commercial photography':'vector illustration',idea.creativeDirection||'modern style',idea.commercialUseCase||'commercial design',
-idea.targetBuyer||'creative business','isolated','clean','minimalist','vibrant','palette','marketing','branding','editorial','banner','social','media','print','template','contemporary','professional','contrast','balanced','framing','copy','space','studio','lifestyle','business','growth','innovative','solution','artistic','element','resource','commercial','storytelling','shapes','harmonious','colors','workplace','concept','versatile','layout','digital','sleek','curated','blank','editable','printable','reusable','decorative','ornamental','seasonal','festive','handmade','artisan','classroom','teacher','nursery','preschool','kindergarten','autumn','fall','organisation','organization'];const normalized=normalizeAdobeKeywords(basePool,idea,{stockTitle:title});return normalizeAdobeStockMetadata(idea,{stockTitle:title,keywords:normalized,adobeCategoryCode:resolveAdobeCategoryCode(idea,
-{}),releases:'',aiDisclosure:true});}
-async function offlineMetadataResponse(idea,signal){await new Promise((resolve,reject)=>{if(signal?.aborted)return reject(Object.assign(new Error('Aborted'),
-{name:'AbortError'}));const t=setTimeout(resolve,280);if(signal)signal.addEventListener('abort',()=>{clearTimeout(t);reject(Object.assign(new Error('Aborted'),
-{name:'AbortError'}));},{once:true});});return offlineMetaObject(idea);}
+
+function offlineMetaObject(idea){
+ const subject=(idea.mainSubject||idea.conceptName||'Stock asset').replace(/[^\w\s-]/g,' ').replace(/\s+/g,' ').trim();
+ const title=adobeCsvText(subject,69);
+ const basePool=[...subject.toLowerCase().split(/\s+/).filter(w=>w.length>=3),
+  idea.conceptName,idea.supportingElements,idea.detailFocus,idea.sceneType,idea.mainAction,idea.environment,
+  idea.creativeDirection,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,
+  idea.suggestedComposition,idea.composition,idea.finalGenerationPrompt].filter(Boolean);
+ const normalized=normalizeAdobeKeywords(basePool,idea,{stockTitle:title});
+ return normalizeAdobeStockMetadata(idea,{stockTitle:title,keywords:normalized,
+  adobeCategoryCode:resolveAdobeCategoryCode(idea,{}),releases:'',aiDisclosure:true});
+}
 function offlinePreflightResult(idea,tech){const score=Math.max(84,
 Math.min(96,tech.score));return{score,status:'PASS',technical:tech,components:{c1:{label:isRasterIdea(idea)?'Anatomy & Detail':'Contour & Shape Cleanliness',
 weight:35,score:92,reason:'Simulasi offline: struktur bentuk dan proporsi terbaca jelas.'},c2:{label:isRasterIdea(idea)?'Sharpness & Lighting':'Color & Gradient Control',
@@ -3352,7 +3607,7 @@ function renderCloudGallery(ideas,page=1,totalCount=null){
   const activePrompt=promptRows.find(p=>String(p.promptId||'')===String(idea.activePromptId||''))||promptRows.find(p=>['true','1','yes'].includes(String(p.activeVersion).toLowerCase()))||promptRows.at(-1)||{};
   const prompt=String(idea.simplePrompt||idea.finalGenerationPrompt||idea.visualPrompt||activePrompt.simplePrompt||activePrompt.finalPrompt||activePrompt.visualPrompt||'').trim();
   const isPromptIdea=String(idea.dataType||'').toLowerCase()==='prompt'||(!asset&&Boolean(prompt));
-  const type=isPromptIdea?(reference?'Prompt + Reference':'Prompt Idea'):idea.productionType==='series'?'Series':idea.productionType==='collection'?'Collection Set':'Single Asset';
+  const type=isPromptIdea?(reference?'Prompt + Reference':'Prompt Idea'):rivisProductTypeLabel(idea);
   const score=idea.commercialValueScore??idea.opportunityScore??idea.score;
   const title=cloudEscape(idea.conceptName||idea.title||'Untitled Idea'),id=cloudEscape(idea.ideaId);
   // Match the preview to the source artwork's actual proportions, never crop it.
