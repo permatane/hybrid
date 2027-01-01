@@ -1015,3 +1015,74 @@ test('CSV gabungan blokir total: kartu FAIL disebut, gagal simpan tanpa CSV pars
   assert.match(support, /const postSave=rivisCombinedCsvPlan\(libraryIdeas,assess,cards\);[\s\S]{0,900}metadata\.csv gabungan dan manifest TIDAK dibuat/);
   assert.match(support, /Metadata individual tersimpan ke Cloud:[\s\S]{0,160}CSV gabungan hanya dibuat dari Cloud All Files/);
 });
+
+test('Cloud Selected gerbang ketat: target, FAIL terpilih, gagal simpan, kartu lama tidak ikut', () => {
+  const meta = {
+    stockTitle: 'Botanical Wildflower Wreath Frame',
+    keywords: Array.from({ length: 30 }, (_, i) => 'keyword' + i),
+    adobeCategoryCode: 14,
+  };
+  const readyCard = code => ({
+    ideaId: 'idea-' + code, shortCode: code,
+    mainSubject: 'botanical wildflower wreath',
+    suggestedAssetType: 'Wreath Frame',
+    suggestedComposition: 'empty centre copy space',
+    visualPreflight: {
+      status: 'PASS',
+      manualChecks: ['Format proof: PASS — Copy-space/centre: Area kosong terbukti.'],
+      stockReadiness: { status: 'READY' },
+    },
+    metadata: meta,
+  });
+  const assess = (idea, m) => ({ meta: m, failCount: idea.shortCode === 'bad1' ? 2 : 0 });
+  const library = [readyCard('ok01'), readyCard('ok02'), readyCard('bad1'), readyCard('old1')];
+
+  // Jumlah terpilih tidak sama target pool: terblokir sebelum simpan.
+  const mismatch = P0.rivisCloudSelectedPlan(library, ['idea-ok01'], 12, assess);
+  assert.equal(mismatch.allowed, false);
+  assert.equal(mismatch.stage, 'count');
+  assert.equal(mismatch.rowCount, 0);
+  assert.match(mismatch.blockers[0].reasons.join(' '), /tidak sama target pool 12/);
+  const noTarget = P0.rivisCloudSelectedPlan(library, ['idea-ok01'], '', assess);
+  assert.equal(noTarget.allowed, false);
+  assert.equal(noTarget.stage, 'count');
+
+  // Kartu terpilih validator FAIL: terblokir dan disebut kodenya.
+  const blocked = P0.rivisCloudSelectedPlan(library, ['idea-ok01', 'idea-bad1'], 2, assess);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.stage, 'gate');
+  assert.equal(blocked.blockers.map(b => b.code).join(','), 'BAD1');
+
+  // Gagal simpan satu kartu terpilih: tidak ada CSV parsial.
+  const partial = P0.rivisCloudSelectedPlan(
+    library, ['idea-ok01', 'idea-ok02'], 2, assess,
+    { saved: 1, total: 2, failures: [{ name: 'OK02', error: 'Drive 500' }] },
+  );
+  assert.equal(partial.allowed, false);
+  assert.equal(partial.stage, 'save');
+  assert.equal(partial.rowCount, 0);
+  assert.equal(partial.blockers.map(b => b.code).join(','), 'OK02');
+
+  // Terpilih lulus: CSV N baris hanya dari terpilih, kartu lama tidak ikut
+  // dan kartu FAIL yang tidak terpilih tidak menghalangi.
+  const ok = P0.rivisCloudSelectedPlan(
+    library, ['idea-ok01', 'idea-ok02'], 2, assess,
+    { saved: 2, total: 2, failures: [] },
+  );
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.rowCount, 2);
+  assert.deepEqual([...ok.selectedCodes], ['OK01', 'OK02']);
+  assert.ok(!ok.selectedCodes.includes('OLD1'));
+  assert.ok(!ok.selectedCodes.includes('BAD1'));
+
+  // Wiring UI: checkbox kode+judul, target pool, tombol Cloud Selected,
+  // simpan hanya id terpilih, CSV dari selectedIdeas.
+  assert.match(support, /data-cloud-selected=/);
+  assert.match(support, /Cloud Selected · \$\{code\.toUpperCase\(\)\}/);
+  assert.match(support, /id="rivisCloudSelectedTarget"/);
+  assert.match(support, /data-rsd-action="save-selected"/);
+  assert.match(support, /'save-selected':saveSelectedFilesToCloud/);
+  assert.match(support, /const preflight=rivisCloudSelectedPlan\(libraryIdeas,\[\.\.\.cloudSelectedIds\],targetCount,assess\)/);
+  assert.match(support, /saveAllToCloud\(null,selectedIdeas\.map\(i=>String\(i\.ideaId\)\)\)/);
+  assert.match(support, /const withMetadata=selectedIdeas;/);
+});

@@ -462,6 +462,25 @@ function rivisCombinedCsvPlan(ideas,validatorFailCountFor,saveResult=null){
  }
  return{allowed:true,stage:'ready',blockers:[],rowCount};
 }
+function rivisCloudSelectedPlan(ideas,selectedIds,targetCount,validatorFailCountFor,saveResult=null){
+ // Cloud Selected strict gate: only checked cards take part. The declared
+ // target must equal the checked count, every checked card must pass the
+ // validator 0 FAIL / CSV READY gate, and every checked card must save,
+ // before a combined CSV/manifest may be created. Unchecked (old) cards
+ // stay untouched: they neither block nor enter the CSV.
+ const list=(Array.isArray(ideas)?ideas:[]).filter(Boolean);
+ const wanted=new Set((Array.isArray(selectedIds)?selectedIds:[]).map(String));
+ const selected=list.filter(idea=>wanted.has(String(idea.ideaId)));
+ const codeOf=idea=>String(idea.shortCode||String(idea.ideaId||'').slice(-4)||idea.conceptName||'????').toUpperCase();
+ const selectedCodes=selected.map(codeOf);
+ const target=Number(targetCount);
+ if(!Number.isInteger(target)||target<1||target!==selected.length){
+  return{allowed:false,stage:'count',selected,selectedCodes,rowCount:0,
+   blockers:[{code:'TARGET',reasons:['Jumlah terpilih '+selected.length+' tidak sama target pool '+(Number.isInteger(target)?target:'belum dinyatakan')+'.']}]};
+ }
+ const plan=rivisCombinedCsvPlan(selected,validatorFailCountFor,saveResult);
+ return{...plan,selected,selectedCodes,targetCount:target};
+}
 function rivisHasVectorProof(idea={},meta={}){
  return Boolean(idea.vectorFileReady||idea.vectorAssetUrl||idea.generatedSvg||idea.svgContent||idea.svgData
   ||meta.vectorFileReady||meta.vectorAssetUrl||meta.generatedSvg||meta.svgContent||meta.svgData);
@@ -1010,7 +1029,7 @@ if(typeof document!=='undefined'){
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installKatProductionPreset);
  else setTimeout(installKatProductionPreset,0);
 }
-globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvExportGate,rivisCsvReady,rivisCombinedCsvPlan,rivisHasVectorProof,rivisDisplayHeading,rivisProductTypeLabel,rivisExactGraphicResourceFormat,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
+globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvExportGate,rivisCsvReady,rivisCombinedCsvPlan,rivisCloudSelectedPlan,rivisHasVectorProof,rivisDisplayHeading,rivisProductTypeLabel,rivisExactGraphicResourceFormat,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
 /* RIVIS_P0_HELPERS_END */
 function metadataContextText(idea={},meta={}){return [idea.productionType,idea.categoryId,idea.categoryName,idea.subcategory,idea.selectedSubcategory,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.commercialUseCase,idea.targetBuyer,idea.requestedTargetBuyer,idea.designNeed,idea.requestedDesignNeed,idea.conceptName,idea.mainSubject,idea.visualDifferentiation,idea.creativeDirection,idea.season,idea.event,idea.seasonalEvent,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
 function metadataKeywordPlan(idea={},meta={}){const text=metadataContextText(idea,meta);const seasonal=/\b(mothering sunday|mother'?s day|easter|christmas|halloween|valentine|ramadan|eid|seasonal|holiday|thanksgiving|st patrick|bonfire night|pancake day)\b/.test(text);const template=/\b(tracker|label|labels|tag|tags|badge|badges|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tag|gift tags|clue cards?|flash ?cards?|template|journaling|organizer|organiser)\b/.test(text);const collection=String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|clipart set|icon set|element set|elements set|sticker pack|pattern|seamless|decorative elements|graphic resources)\b/.test(text);
@@ -2301,6 +2320,12 @@ for(const [prefix,value] of [['title',idea.conceptName],['prompt',idea.finalGene
 if(!normalized)continue;const key=prefix+':'+normalized;if(!firstSeen.has(key))firstSeen.set(key,id);else if(firstSeen.get(key)!==id){duplicates.add(firstSeen.get(key));
 duplicates.add(id);}}}return duplicates;}
 const RIVIS_THUMB_PLACEHOLDER='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+const cloudSelectedIds=new Set();
+function toggleCloudSelectedCard(ideaId,checked){
+ if(checked)cloudSelectedIds.add(String(ideaId));else cloudSelectedIds.delete(String(ideaId));
+ const count=byId('rivisCloudSelectedCount');
+ if(count)count.textContent=cloudSelectedIds.size+' terpilih';
+}
 function renderSavedCardHtml(idea,libraryDuplicates){const code=getCardUniqueCode(idea);
 const previewSrc=(typeof idea.generatedImagePreviewUrl==='string'&&/^(data:image\/|blob:|https?:\/\/)/i.test(idea.generatedImagePreviewUrl))?idea.generatedImagePreviewUrl:RIVIS_THUMB_PLACEHOLDER;
 const nativeWidth=Number(idea.generatedImageWidth||idea.visualPreflight?.technical?.width)||0;
@@ -2311,6 +2336,7 @@ const meta=idea.metadata?normalizeAdobeStockMetadata(idea,idea.metadata):null;co
 const titleValid=titleLength>0&&titleLength<70;const keywordsValid=keywordCount>=30&&keywordCount<=40;const csvReady=rivisCsvReady(idea,meta,meta?metadataValidator(idea,meta).failCount:1);
 return`<div data-rivis-card-id="${escapeHtml(String(idea.ideaId))}" class="p-4 rounded-xl bg-slate-950 border ${isDuplicate?'border-amber-700/80 shadow-lg shadow-amber-950/20':'border-slate-800 hover:border-purple-600/60'} transition-all flex flex-col justify-between space-y-4">
       ${isDuplicate?`<div class="${uiClasses[1]}"><span class="flex items-center gap-1.5"> Duplicate Warning</span><span class="${uiClasses[2]}">Duplicate in Library</span></div>`:''}
+      <label class="flex items-center gap-2 rounded-lg border border-sky-800/70 bg-sky-950/30 px-2.5 py-2 cursor-pointer text-[11px] font-bold text-sky-200"><input type="checkbox" data-cloud-selected="${escapeHtml(String(idea.ideaId))}" ${cloudSelectedIds.has(String(idea.ideaId))?'checked':''} onchange="toggleCloudSelectedCard('${escapeHtml(idea.ideaId)}',this.checked)" class="w-4 h-4 shrink-0" style="accent-color:#0284c7"> <span class="truncate">Cloud Selected · ${code.toUpperCase()} · ${escapeHtml(rivisDisplayHeading(idea))}</span></label>
       <div class="space-y-3"> <div class="flex justify-between items-start gap-2"> <div> <div class="flex items-center gap-1.5 mb-0.5"> <span class="text-[9px] font-mono text-purple-400 font-bold tracking-wider">${code.toUpperCase()}</span> <span class="text-[9px] font-bold uppercase bg-slate-900 px-1.5 py-0.2 rounded border border-slate-700 text-slate-300">${escapeHtml(rivisProductTypeLabel(idea))}</span> </div> <h4 class="text-sm font-bold text-white leading-snug">${escapeHtml(rivisDisplayHeading(idea))}</h4> <div class="text-[10px] text-cyan-300 font-semibold">${isRasterIdea(idea)?'RASTER · '+escapeHtml(RASTER_MODES[ideaOutputMode(idea)])+' · '+rasterSnapshot(idea).format.toUpperCase()+(isTransparentPngIdea(idea)&&!autoCutoutEnabledForIdea(idea)?' · CUTOUT OFF':''):'VECTOR · SVG-Friendly'}</div> </div> <div class="flex items-center gap-1 shrink-0"> <button type="button" onclick="removeSavedIdea('${escapeHtml(idea.ideaId)}')" class="p-1 text-slate-500 hover:text-red-400 transition-colors" title="Remove" aria-label="Hapus kartu">×</button> </div> </div>
         ${libraryStatusToolbar(idea,audit,'library')}
         ${idea.generatedImageUrl&&idea.productionType!=='series'?`<div class="flex gap-1.5 flex-wrap"><button type="button" onclick="downloadGeneratedImage('${escapeHtml(idea.ideaId)}')" class="flex-1 px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-cyan-200 font-bold text-[10px]">${isTransparentPngIdea(idea)?(autoCutoutEnabledForIdea(idea)?'Unduh Hasil':'Unduh PNG (BG Solid)'):'Unduh PNG/JPG Asli'}</button>${renderCardVectorButton(idea)}</div><div class="relative rounded-xl overflow-hidden border border-slate-700 bg-slate-900 group shadow-inner"> <img loading="lazy" decoding="async" src="${previewSrc}" onload="if(this.dataset.thumbReady==='1')showNativeSize(this)" onerror="rivisRecoverLibraryImage(this)" data-thumb-ready="${thumbReady?'1':'0'}" data-native-width="${nativeWidth}" data-native-height="${nativeHeight}" data-rivis-thumb-id="${escapeHtml(idea.ideaId)}" data-lightbox-id="${escapeHtml(idea.ideaId)}" class="w-full h-48 object-contain bg-slate-950 cursor-zoom-in transition-transform duration-300 group-hover:scale-105" alt="Generated stock preview" /> <div class="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 pointer-events-none"> <span class="px-3 py-1.5 bg-purple-600/90 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-lg"> Zoom Preview</span> </div> ${idea.imageGeneratedOn?`<span class="absolute left-2 bottom-2 z-20 pointer-events-none bg-slate-950/80 border border-slate-600/50 text-slate-100 text-[9px] font-semibold px-2 py-1 rounded-md shadow" aria-label="Tanggal generate">Generated: ${escapeHtml(rivisDisplayDate(idea.imageGeneratedOn))}</span>`:''} </div> <p class="mt-1 text-xs text-slate-400">Memeriksa dimensi gambar…</p>`:''}
@@ -4376,13 +4402,13 @@ async function saveCardToCloud(ideaId,button){
  if(!gatewayVerified){cloudSyncStatus('Klik Connect Google terlebih dahulu.');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan ke cloud.','error');return;}
  const idea=window.RIVIS_LIBRARY_BRIDGE?.getCloudSource?.(ideaId);if(!idea){cloudSyncStatus('Card lokal tidak ditemukan.');showToast('Card lokal tidak ditemukan.','error');return;}
  const old=button?.textContent||'Save to Cloud';if(button){button.disabled=true;button.textContent='Saving...';}
- try{await saveIdeaToCloud(idea);cloudSyncStatus('Berhasil disimpan ke Cloud Gallery: '+(idea.conceptName||idea.ideaId));showToast('Metadata individual tersimpan ke Cloud: '+(idea.conceptName||idea.ideaId)+'. CSV gabungan hanya dibuat dari Cloud All Files.','success');}
+ try{await saveIdeaToCloud(idea);cloudSyncStatus('Berhasil disimpan ke Cloud Gallery: '+(idea.conceptName||idea.ideaId));showToast('Metadata individual tersimpan ke Cloud: '+(idea.conceptName||idea.ideaId)+'. CSV gabungan hanya dibuat dari Cloud All Files atau Cloud Selected.','success');}
  catch(error){cloudSyncStatus('Gagal menyimpan '+(idea.conceptName||idea.ideaId)+': '+error.message);showToast('Gagal menyimpan ke Cloud: '+error.message,'error');}
  finally{if(button){button.disabled=false;button.textContent=old;}}
 }
-async function saveAllToCloud(button){
+async function saveAllToCloud(button,ideaIdsOverride=null){
  if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');setSaveDownloadStatus('Belum terhubung ke Google. Klik Reconnect Google di Cloud Gallery, lalu coba lagi.','error');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan semua card.','error');return{saved:0,total:0,failures:[],savedIds:[],error:'Belum terhubung ke Google.'};}
- const ideaIds=window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[];
+ const ideaIds=Array.isArray(ideaIdsOverride)?ideaIdsOverride.map(String):(window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[]);
  if(!ideaIds.length){cloudSyncStatus('Library lokal masih kosong.');setSaveDownloadStatus('Library lokal masih kosong.','info');showToast('Library lokal masih kosong.','info');return{saved:0,total:0,failures:[],savedIds:[],error:'Library lokal masih kosong.'};}
  if(cloudBulkProgress){setSaveDownloadStatus('Proses simpan ke Cloud sedang berlangsung. Tunggu sampai selesai.','info');showToast('Save All Cards to Cloud sedang berlangsung.','info');return{saved:0,total:ideaIds.length,failures:[],savedIds:[],error:'Proses simpan ke Cloud sedang berlangsung.'};}
  const total=ideaIds.length,old=button?.innerHTML||'All Cards';
@@ -4511,6 +4537,64 @@ async function saveAllFilesToCloud(button){
   cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');
  }finally{if(button){button.disabled=false;button.removeAttribute('aria-busy');button.innerHTML=old;}}
 }
+async function saveSelectedFilesToCloud(button){
+ // Cloud Selected: checked cards only, strict gates. Declared target must
+ // equal checked count, every checked card validator 0 FAIL / CSV READY,
+ // and every checked card must save, or no combined CSV/manifest is made.
+ // Unchecked old cards stay in Library untouched and never enter the CSV.
+ if(!gatewayVerified){cloudSyncStatus('Klik Reconnect Google terlebih dahulu.');setSaveDownloadStatus('Belum terhubung ke Google. Klik Reconnect Google di Cloud Gallery, lalu coba lagi.','error');showToast('Hubungkan Google melalui Cloud Gallery sebelum Cloud Selected.','error');return;}
+ if(cloudBulkProgress){setSaveDownloadStatus('Proses simpan ke Cloud sedang berlangsung. Tunggu sampai selesai.','info');showToast('Proses simpan ke Cloud sedang berlangsung.','info');return;}
+ const old=button?.innerHTML||'Cloud Selected<small>terpilih + metadata.csv</small>';
+ if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Memeriksa terpilih...';}
+ try{
+  const libraryIdeas=(window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[]).map(id=>window.RIVIS_LIBRARY_BRIDGE.getCloudSource(id)).filter(Boolean);
+  const targetCount=Number(byId('rivisCloudSelectedTarget')?.value);
+  const assess=(idea,meta)=>{const normalized=normalizeAdobeStockMetadata(idea,meta);return{meta:normalized,failCount:metadataValidator(idea,normalized).failCount};};
+  const preflight=rivisCloudSelectedPlan(libraryIdeas,[...cloudSelectedIds],targetCount,assess);
+  if(!preflight.allowed){
+   const detail=preflight.blockers.map(b=>b.code+': '+b.reasons.join(' ')).join(' · ');
+   const message='Cloud Selected diblokir, tidak ada kartu disimpan dan metadata.csv gabungan tidak dibuat. '+detail;
+   cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');return;
+  }
+  const selectedIdeas=preflight.selected;
+  setSaveDownloadStatus('Fase 1/2: menyimpan '+selectedIdeas.length+' kartu terpilih ('+preflight.selectedCodes.join(', ')+') ke Cloud Gallery...');
+  const cards=await saveAllToCloud(null,selectedIdeas.map(i=>String(i.ideaId)));
+  if(cards.error){setSaveDownloadStatus('Gagal menyimpan kartu terpilih: '+cards.error,'error');return;}
+  const postSave=rivisCloudSelectedPlan(libraryIdeas,[...cloudSelectedIds],targetCount,assess,cards);
+  if(!postSave.allowed){
+   const detail=postSave.blockers.length?postSave.blockers.map(b=>b.code+': '+b.reasons.join(' ')).join(' · '):cards.saved+'/'+cards.total+' kartu terpilih tersimpan.';
+   const message='metadata.csv gabungan dan manifest TIDAK dibuat karena tidak semua kartu terpilih tersimpan ('+cards.saved+'/'+cards.total+'). Kartu gagal: '+detail+' Klik Cloud Selected lagi untuk retry.';
+   cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');return;
+  }
+  if(button)button.textContent='Menyimpan metadata...';
+  setSaveDownloadStatus('Fase 2/2: menyimpan metadata.csv + manifest ('+cards.saved+'/'+cards.total+' kartu terpilih tersimpan)...');
+  const withMetadata=selectedIdeas;
+  const csv=buildAdobeStockCsv(withMetadata);
+  const now=new Date(),dateFolder=localDateFolder(now),hhmmss=String(now.getHours()).padStart(2,'0')+String(now.getMinutes()).padStart(2,'0')+String(now.getSeconds()).padStart(2,'0');
+  const csvName='metadata_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.csv';
+  const manifestName='manifest_'+dateFolder+'_'+hhmmss+'_'+withMetadata.length+'cards.json';
+  const manifest=JSON.stringify(stripForbiddenOutputFields({batch:dateFolder+'_'+hhmmss,dateFolder,cardFolder:dateFolder+'/Card',filesFolder:dateFolder+'/Files',assetFolder:dateFolder+'/Files/asset',createdAt:now.toISOString(),metadataCsv:csvName,metadataSimilarityWarnings:metadataSimilarityWarnings(withMetadata),metadataSimilarityGate:metadataSimilarityGate(withMetadata),cards:withMetadata.map(i=>{const marker=assetEditMarker(i),base=getCardBaseFilename(i);return{ideaId:String(i.ideaId),code:getCardUniqueCode(i).toUpperCase(),conceptName:i.conceptName||'',cardFolder:dateFolder+'/Card',filename:marker.metadataFilename,svgFilename:marker.assetFilename,...marker,primarySearchQuery:i.metadata?.seoReport?.primarySearchQuery||'',seoScore:i.metadata?.seoScore??null,seoStatus:i.metadata?.seoStatus||'',rasterFilename:base+'.'+((String(i.cloudAssetRefs?.cover?.fileName||'').match(/\.([a-z0-9]+)$/i)||[])[1]?.toLowerCase()||'png')};})}),null,2);
+  const batchId='export_'+Date.now().toString(36);
+  const uploads=[
+   {fileName:csvName,mimeType:'text/csv',blob:new Blob([csv],{type:'text/csv'})},
+   {fileName:manifestName,mimeType:'application/json',blob:new Blob([manifest],{type:'application/json'})}
+  ];
+  let fallback=false;
+  for(const up of uploads){
+   const result=await sendCloudCommand('upload',{ideaId:batchId,assetId:'exp_'+up.fileName.replace(/[^a-zA-Z0-9]/g,'_').slice(0,48),sceneId:'',assetType:'export',fileName:up.fileName,mimeType:up.mimeType,size:up.blob.size,blob:up.blob,version:1,dateFolder,folderPath:['Files']});
+   const asset=result.asset||result;
+   if(asset.dateFolderFallback===true||result.dateFolderFallback===true||asset.exportFolderFallback===true||result.exportFolderFallback===true)fallback=true;
+  }
+  const location='RIVIS CLOUD LIBRARY/'+(fallback?'':dateFolder+'/Files/')+csvName;
+  const summary='Selesai Cloud Selected: '+cards.saved+' kartu terpilih tersimpan + metadata.csv & manifest di '+location+(fallback?' (folder tanggal tidak dapat dibuat, file masuk root)':'')+'. Kartu tidak terpilih tetap utuh di Library.';
+  cloudSyncStatus(summary);
+  setSaveDownloadStatus(summary,'success');
+  showToast(summary,'success');
+ }catch(error){
+  const message='Kartu terpilih sudah diproses, tetapi metadata.csv/manifest gagal: '+error.message+' Klik Cloud Selected lagi untuk retry.';
+  cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');
+ }finally{if(button){button.disabled=false;button.removeAttribute('aria-busy');button.innerHTML=old;}}
+}
 /* RIVIS save/download UX: one compact right-aligned row, sticky on mobile. */
 function ensureSaveDownloadPanel(){
  const section=byId('tabSectionSavedIdeas');if(!section||byId('rivisSaveDownloadPanel'))return;
@@ -4541,6 +4625,11 @@ function ensureSaveDownloadPanel(){
  #rivisSaveDownloadPanel .rsd-status[data-state=error]{border-color:#dc2626;color:#fecaca}
  @media(max-width:767px){#rivisSaveDownloadPanel{position:sticky;bottom:calc(.5rem + env(safe-area-inset-bottom,0px));z-index:40;box-shadow:0 12px 32px rgba(2,6,23,.55);background:rgba(15,23,42,.97);padding:8px}#rivisSaveDownloadPanel .rsd-row{gap:6px}#rivisSaveDownloadPanel button{flex:1 1 0;min-width:0;padding:8px 6px;font-size:11px;overflow:hidden;text-overflow:ellipsis}#rivisSaveDownloadPanel button small{display:none}}
  </style>
+ <div class="rsd-row" style="justify-content:flex-start;margin-bottom:8px;flex-wrap:wrap">
+  <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#bae6fd">Target pool <input id="rivisCloudSelectedTarget" type="number" min="1" step="1" value="12" style="width:64px;min-height:36px;border-radius:8px;border:1px solid #0369a1;background:#0b1220;color:#e0f2fe;padding:6px 8px;font-size:12px;font-weight:700"></label>
+  <span id="rivisCloudSelectedCount" style="font-size:12px;font-weight:700;color:#e0f2fe">0 terpilih</span>
+  <button type="button" class="rsd-save" style="background:#0369a1" title="Cloud Selected · hanya kartu tercentang + metadata.csv gabungan terpilih; target harus sama jumlah terpilih" data-rsd-action="save-selected">Cloud Selected<small>terpilih + metadata.csv</small></button>
+ </div>
  <div class="rsd-row">
   <button type="button" class="rsd-save" title="Save All Files to Cloud · semua kartu + metadata.csv gabungan, tanpa ZIP gambar ganda" data-rsd-action="save-files">Cloud All Files<small>kartu + metadata.csv</small></button>
   <button type="button" class="rsd-download-files" title="Download All Files · 1 ZIP gabungan gambar + metadata.csv" data-rsd-action="download-files">Download All Files<small>1 ZIP gabungan</small></button>
@@ -4550,7 +4639,7 @@ function ensureSaveDownloadPanel(){
  header.insertAdjacentElement('afterend',panel);
  // Bind directly: save handlers live inside the gateway IIFE and are not globals,
  // so inline onclick handlers for them failed silently in Canvas.
- const actions={'save-files':saveAllFilesToCloud,'download-files':handleDownloadResultsZip,'download-cards':handleDownloadAllCardsZip};
+ const actions={'save-selected':saveSelectedFilesToCloud,'save-files':saveAllFilesToCloud,'download-files':handleDownloadResultsZip,'download-cards':handleDownloadAllCardsZip};
  panel.querySelectorAll('[data-rsd-action]').forEach(btn=>btn.addEventListener('click',()=>{
   const action=actions[btn.dataset.rsdAction];
   if(typeof action!=='function'){setSaveDownloadStatus('Aksi tidak tersedia. Klik \u21bb untuk update RIVIS lalu coba lagi.','error');return;}
@@ -4563,6 +4652,7 @@ if(document.body)rivisSaveDownloadObserver.observe(document.body,{childList:true
 
 window.RIVIS_SAVE_CARD_TO_CLOUD=saveCardToCloud;
 window.RIVIS_SAVE_ALL_FILES_TO_CLOUD=saveAllFilesToCloud;
+window.RIVIS_SAVE_SELECTED_FILES_TO_CLOUD=saveSelectedFilesToCloud;
 window.RIVIS_SAVE_ALL_TO_CLOUD=saveAllToCloud;
 window.RIVIS_LOAD_CLOUD_IDEA=(ideaId,button)=>loadCloudGalleryIdea(ideaId,button,'library');
 window.RIVIS_DELETE_CLOUD_IDEA=deleteCloudGalleryIdea;
