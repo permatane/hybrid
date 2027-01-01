@@ -958,3 +958,60 @@ test('P8CG/8016/4VO2 isolated eksplisit menang atas pattern, tile ambigu REVIEW'
   assert.equal(amb.status,'REVIEW');
   assert.match(amb.checks[0].detail,/REVIEW ambigu|FAIL/);
 });
+
+test('CSV gabungan blokir total: kartu FAIL disebut, gagal simpan tanpa CSV parsial, semua lulus N baris', () => {
+  const meta = {
+    stockTitle: 'Botanical Wildflower Wreath Frame',
+    keywords: Array.from({ length: 30 }, (_, i) => 'keyword' + i),
+    adobeCategoryCode: 14,
+  };
+  const readyCard = code => ({
+    ideaId: 'idea-' + code, shortCode: code,
+    mainSubject: 'botanical wildflower wreath',
+    suggestedAssetType: 'Wreath Frame',
+    suggestedComposition: 'empty centre copy space',
+    visualPreflight: {
+      status: 'PASS',
+      manualChecks: ['Format proof: PASS — Copy-space/centre: Area kosong terbukti.'],
+      stockReadiness: { status: 'READY' },
+    },
+    metadata: meta,
+  });
+  const assess = (idea, m) => ({ meta: m, failCount: idea.shortCode === 'bad1' ? 2 : 0 });
+
+  // (a) One validator-FAIL card blocks everything and is named by code.
+  const blocked = P0.rivisCombinedCsvPlan([readyCard('ok01'), readyCard('bad1')], assess);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.stage, 'gate');
+  assert.equal(blocked.rowCount, 0);
+  assert.equal(blocked.blockers.map(b => b.code).join(','), 'BAD1');
+  assert.match(blocked.blockers[0].reasons.join(' '), /Validator metadata belum 0 FAIL/);
+
+  // Missing metadata also blocks, named, instead of being silently skipped.
+  const noMeta = readyCard('nom1'); delete noMeta.metadata;
+  const blockedNoMeta = P0.rivisCombinedCsvPlan([readyCard('ok01'), noMeta], assess);
+  assert.equal(blockedNoMeta.allowed, false);
+  assert.equal(blockedNoMeta.blockers.map(b => b.code).join(','), 'NOM1');
+
+  // (b) One failed save: no partial CSV/manifest plan, failed card named.
+  const partial = P0.rivisCombinedCsvPlan(
+    [readyCard('ok01'), readyCard('ok02')], assess,
+    { saved: 1, total: 2, failures: [{ name: 'OK02', error: 'Drive 500' }] },
+  );
+  assert.equal(partial.allowed, false);
+  assert.equal(partial.stage, 'save');
+  assert.equal(partial.rowCount, 0);
+  assert.equal(partial.blockers.map(b => b.code).join(','), 'OK02');
+
+  // (c) All cards pass and save: combined CSV covers all N rows.
+  const cards = [readyCard('ok01'), readyCard('ok02'), readyCard('ok03')];
+  const ok = P0.rivisCombinedCsvPlan(cards, assess, { saved: 3, total: 3, failures: [] });
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.rowCount, 3);
+
+  // Wiring: preflight runs before phase 1, post-save gate before CSV build,
+  // and the individual Save toast names the combined-CSV path.
+  assert.match(support, /const preflight=rivisCombinedCsvPlan\(libraryIdeas,assess\);[\s\S]{0,900}Fase 1\/2: menyimpan semua kartu/);
+  assert.match(support, /const postSave=rivisCombinedCsvPlan\(libraryIdeas,assess,cards\);[\s\S]{0,900}metadata\.csv gabungan dan manifest TIDAK dibuat/);
+  assert.match(support, /Metadata individual tersimpan ke Cloud:[\s\S]{0,160}CSV gabungan hanya dibuat dari Cloud All Files/);
+});
