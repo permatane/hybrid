@@ -429,6 +429,39 @@ function rivisCsvExportGate(idea={},meta=null,validatorFailCount=0){
 function rivisCsvReady(idea={},meta=null,validatorFailCount=0){
  return rivisCsvExportGate(idea,meta,validatorFailCount).ready;
 }
+function rivisCombinedCsvPlan(ideas,validatorFailCountFor,saveResult=null){
+ // Total-block gate for the combined CSV handoff: every Library card must
+ // pass the same validator + CSV export gate as a single-card export, and
+ // every card must save, before metadata.csv/manifest may be created.
+ // A partial CSV that merely looks complete is exactly the failure this
+ // prevents, so any blocker yields rowCount 0 and no export.
+ const list=(Array.isArray(ideas)?ideas:[]).filter(Boolean);
+ const codeOf=idea=>String(idea.shortCode||String(idea.ideaId||'').slice(-4)||idea.conceptName||'????').toUpperCase();
+ const blockers=[];
+ let rowCount=0;
+ for(const idea of list){
+  const units=idea.productionType==='series'&&Array.isArray(idea.seriesScenes)&&idea.seriesScenes.length
+   ?idea.seriesScenes.map((scene,index)=>({idea,meta:scene?.metadata||null,code:codeOf(idea)+'-'+(index+1)}))
+   :[{idea,meta:idea.metadata||null,code:codeOf(idea)}];
+  for(const unit of units){
+   rowCount++;
+   const assessed=unit.meta&&typeof validatorFailCountFor==='function'?validatorFailCountFor(unit.idea,unit.meta):null;
+   const meta=assessed&&typeof assessed==='object'&&assessed.meta?assessed.meta:unit.meta;
+   const failCount=assessed&&typeof assessed==='object'?Number(assessed.failCount??1):(unit.meta?0:1);
+   const gate=rivisCsvExportGate(unit.idea,meta,failCount);
+   if(!gate.ready)blockers.push({code:unit.code,reasons:gate.reasons});
+  }
+ }
+ if(!list.length)blockers.push({code:'LIBRARY',reasons:['Library lokal masih kosong.']});
+ if(blockers.length)return{allowed:false,stage:'gate',blockers,rowCount:0};
+ if(saveResult){
+  const failures=Array.isArray(saveResult.failures)?saveResult.failures:[];
+  if(failures.length||Number(saveResult.saved)!==Number(saveResult.total)){
+   return{allowed:false,stage:'save',blockers:failures.map(f=>({code:String(f.name||'????'),reasons:[String(f.error||'Gagal disimpan.')]} )),rowCount:0};
+  }
+ }
+ return{allowed:true,stage:'ready',blockers:[],rowCount};
+}
 function rivisHasVectorProof(idea={},meta={}){
  return Boolean(idea.vectorFileReady||idea.vectorAssetUrl||idea.generatedSvg||idea.svgContent||idea.svgData
   ||meta.vectorFileReady||meta.vectorAssetUrl||meta.generatedSvg||meta.svgContent||meta.svgData);
@@ -977,7 +1010,7 @@ if(typeof document!=='undefined'){
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',installKatProductionPreset);
  else setTimeout(installKatProductionPreset,0);
 }
-globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvExportGate,rivisCsvReady,rivisHasVectorProof,rivisDisplayHeading,rivisProductTypeLabel,rivisExactGraphicResourceFormat,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
+globalThis.RIVIS_P0={rivisP0Tokens,rivisSubjectTokens,rivisExplicitFormatText,rivisFormatKind,rivisFormatProofEntries,rivisHasFormatProofPass,rivisHasTileProofPass,rivisHasIsolatedProofPass,rivisHasCentreProofPass,rivisFormatProofGate,rivisCsvExportGate,rivisCsvReady,rivisCombinedCsvPlan,rivisHasVectorProof,rivisDisplayHeading,rivisProductTypeLabel,rivisExactGraphicResourceFormat,rivisSubjectCategoryCode,rivisKeywordQualityFailures,rivisMetadataSemanticFailures,rivisMetadataDiff,rivisDemandEvidence,rivisCapOpportunity,rivisAntiSimilarGate,rivisNormalizePromptText,rivisPromptDiff,rivisValidateCustomHex,rivisResolutionLabel,rivisFormatClaimText,rivisFormatProofLines,rivisFormatProofFromPixels,rivisStatusReason,rivisKatPresetWarnings};
 /* RIVIS_P0_HELPERS_END */
 function metadataContextText(idea={},meta={}){return [idea.productionType,idea.categoryId,idea.categoryName,idea.subcategory,idea.selectedSubcategory,idea.suggestedAssetType,idea.selectedAssetType,idea.assetType,idea.commercialUseCase,idea.targetBuyer,idea.requestedTargetBuyer,idea.designNeed,idea.requestedDesignNeed,idea.conceptName,idea.mainSubject,idea.visualDifferentiation,idea.creativeDirection,idea.season,idea.event,idea.seasonalEvent,meta.stockTitle].filter(Boolean).join(' ').toLowerCase();}
 function metadataKeywordPlan(idea={},meta={}){const text=metadataContextText(idea,meta);const seasonal=/\b(mothering sunday|mother'?s day|easter|christmas|halloween|valentine|ramadan|eid|seasonal|holiday|thanksgiving|st patrick|bonfire night|pancake day)\b/.test(text);const template=/\b(tracker|label|labels|tag|tags|badge|badges|worksheet|planner|checklist|choice board|voucher|certificate|reward chart|reading log|care card|gift tag|gift tags|clue cards?|flash ?cards?|template|journaling|organizer|organiser)\b/.test(text);const collection=String(idea.productionType||'').toLowerCase()==='collection'||/\b(collection|clipart set|icon set|element set|elements set|sticker pack|pattern|seamless|decorative elements|graphic resources)\b/.test(text);
@@ -4343,7 +4376,7 @@ async function saveCardToCloud(ideaId,button){
  if(!gatewayVerified){cloudSyncStatus('Klik Connect Google terlebih dahulu.');showToast('Hubungkan Google melalui Cloud Gallery sebelum menyimpan ke cloud.','error');return;}
  const idea=window.RIVIS_LIBRARY_BRIDGE?.getCloudSource?.(ideaId);if(!idea){cloudSyncStatus('Card lokal tidak ditemukan.');showToast('Card lokal tidak ditemukan.','error');return;}
  const old=button?.textContent||'Save to Cloud';if(button){button.disabled=true;button.textContent='Saving...';}
- try{await saveIdeaToCloud(idea);cloudSyncStatus('Berhasil disimpan ke Cloud Gallery: '+(idea.conceptName||idea.ideaId));showToast('Berhasil disimpan ke Cloud: '+(idea.conceptName||idea.ideaId),'success');}
+ try{await saveIdeaToCloud(idea);cloudSyncStatus('Berhasil disimpan ke Cloud Gallery: '+(idea.conceptName||idea.ideaId));showToast('Metadata individual tersimpan ke Cloud: '+(idea.conceptName||idea.ideaId)+'. CSV gabungan hanya dibuat dari Cloud All Files.','success');}
  catch(error){cloudSyncStatus('Gagal menyimpan '+(idea.conceptName||idea.ideaId)+': '+error.message);showToast('Gagal menyimpan ke Cloud: '+error.message,'error');}
  finally{if(button){button.disabled=false;button.textContent=old;}}
 }
@@ -4423,17 +4456,31 @@ async function saveAllFilesToCloud(button){
  const old=button?.innerHTML||'Cloud All Files<small>kartu + metadata.csv</small>';
  if(button){button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='Menyimpan kartu...';}
  try{
+  // Total block before any save: a card that is not validator 0 FAIL /
+  // CSV READY stops the whole handoff, named by code, so no partial
+  // save and no partial combined CSV can look complete.
+  const libraryIdeas=(window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[]).map(id=>window.RIVIS_LIBRARY_BRIDGE.getCloudSource(id)).filter(Boolean);
+  const assess=(idea,meta)=>{const normalized=normalizeAdobeStockMetadata(idea,meta);return{meta:normalized,failCount:metadataValidator(idea,normalized).failCount};};
+  const preflight=rivisCombinedCsvPlan(libraryIdeas,assess);
+  if(!preflight.allowed){
+   const detail=preflight.blockers.map(b=>b.code+': '+b.reasons.join(' ')).join(' · ');
+   const message='Cloud All Files diblokir, tidak ada kartu disimpan dan metadata.csv gabungan tidak dibuat. Perbaiki atau keluarkan kartu berikut dari Library, lalu coba lagi: '+detail;
+   cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');return;
+  }
   setSaveDownloadStatus('Fase 1/2: menyimpan semua kartu ke Cloud Gallery...');
   const cards=await saveAllToCloud(null);
   if(cards.error){setSaveDownloadStatus('Gagal menyimpan kartu: '+cards.error,'error');return;}
+  const postSave=rivisCombinedCsvPlan(libraryIdeas,assess,cards);
+  if(!postSave.allowed){
+   const detail=postSave.blockers.length?postSave.blockers.map(b=>b.code+': '+b.reasons.join(' ')).join(' · '):cards.saved+'/'+cards.total+' kartu tersimpan.';
+   const message='metadata.csv gabungan dan manifest TIDAK dibuat karena tidak semua kartu tersimpan ('+cards.saved+'/'+cards.total+'). Kartu gagal: '+detail+' Klik Cloud All Files lagi untuk retry; kartu yang sudah tersimpan tidak akan dobel.';
+   cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');return;
+  }
   if(button)button.textContent='Menyimpan metadata...';
   setSaveDownloadStatus('Fase 2/2: menyimpan metadata.csv + manifest ('+cards.saved+'/'+cards.total+' kartu tersimpan)...');
-  // Metadata/manifest describe this batch only: cards that failed (or
-  // were not part of) this save must not be claimed in Files/.
-  const savedIds=new Set((cards.savedIds||[]).map(String));
-  const ideas=(window.RIVIS_LIBRARY_BRIDGE?.getCloudSourceIds?.()||[]).map(id=>window.RIVIS_LIBRARY_BRIDGE.getCloudSource(id)).filter(Boolean).filter(i=>savedIds.has(String(i.ideaId)));
-  const withMetadata=ideas.filter(i=>i.metadata||(i.productionType==='series'&&i.seriesScenes?.some(scene=>scene.metadata)));
-  if(!withMetadata.length)throw new Error('Belum ada metadata untuk metadata.csv. Generate metadata kartu terlebih dahulu.');
+  // Total-block gate above guarantees every Library card saved and is
+  // CSV READY, so the combined CSV covers the whole batch, never a subset.
+  const withMetadata=libraryIdeas;
   const csv=buildAdobeStockCsv(withMetadata);
   const now=new Date(),dateFolder=localDateFolder(now),hhmmss=String(now.getHours()).padStart(2,'0')+String(now.getMinutes()).padStart(2,'0')+String(now.getSeconds()).padStart(2,'0');
   // Globally unique, self-describing names: date+seconds+card count keep
@@ -4454,11 +4501,11 @@ async function saveAllFilesToCloud(button){
    if(asset.dateFolderFallback===true||result.dateFolderFallback===true||asset.exportFolderFallback===true||result.exportFolderFallback===true)fallback=true;
   }
   const location='RIVIS CLOUD LIBRARY/'+(fallback?'':dateFolder+'/Files/')+csvName;
-  const cardNote=cards.failures.length?cards.saved+'/'+cards.total+' kartu tersimpan ('+cards.failures.length+' gagal; pertama: '+cards.failures[0].name+' — '+cards.failures[0].error+')':cards.saved+' kartu tersimpan';
+  const cardNote=cards.saved+' kartu tersimpan';
   const summary='Selesai: '+cardNote+' + metadata.csv & manifest di '+location+(fallback?' (folder tanggal tidak dapat dibuat, file masuk root)':'');
   cloudSyncStatus(summary);
-  setSaveDownloadStatus(summary,cards.failures.length?'info':'success');
-  showToast(summary,cards.failures.length?'info':'success');
+  setSaveDownloadStatus(summary,'success');
+  showToast(summary,'success');
  }catch(error){
   const message='Kartu sudah diproses, tetapi metadata.csv/manifest gagal: '+error.message+' Klik All Files lagi untuk retry; kartu yang sudah tersimpan tidak akan dobel.';
   cloudSyncStatus(message);setSaveDownloadStatus(message,'error');showToast(message,'error');

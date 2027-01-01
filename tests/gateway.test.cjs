@@ -2205,7 +2205,7 @@ test('one-click All Files cloud: cards + metadata.csv + manifest, no image ZIP d
  // Partial-failure reporting + retry safety.
  assert.match(fn,/metadata\.csv\/manifest gagal/);
  assert.match(fn,/tidak akan dobel/);
- assert.match(fn,/cards\.failures\.length/);
+ assert.match(fn,/rivisCombinedCsvPlan\(libraryIdeas,assess,cards\)/,'partial save blocks combined CSV');
  assert.match(fn,/Fase 1\/2/);
  assert.match(fn,/Fase 2\/2/);
  // Single Cloud save button beside the two Download buttons in one row.
@@ -2962,8 +2962,11 @@ test('dedupe resurrect-after-trash: trashed master still referenced is untrashed
   assert.match(support,/savedIds\.push\(String\(idea\.ideaId\)\)/,'saveAllToCloud tracks succeeded card ids');
   assert.match(support,/return\{saved,total,failures,savedIds\}/);
   const fn=support.slice(support.indexOf('async function saveAllFilesToCloud'),support.indexOf('/* RIVIS save/download UX:'));
-  assert.match(fn,/const savedIds=new Set\(\(cards\.savedIds\|\|\[\]\)\.map\(String\)\)/);
-  assert.match(fn,/savedIds\.has\(String\(i\.ideaId\)\)/,'manifest/metadata only from cards saved in this batch');
+  // Total block: combined CSV/manifest only when every Library card is
+  // CSV READY and saved; a partial batch never produces a partial CSV.
+  assert.match(fn,/const preflight=rivisCombinedCsvPlan\(libraryIdeas,assess\)/);
+  assert.match(fn,/const postSave=rivisCombinedCsvPlan\(libraryIdeas,assess,cards\)/);
+  assert.match(fn,/metadata\.csv gabungan dan manifest TIDAK dibuat/,'no partial combined CSV');
  }finally{global.fetch=orig;process.env={...oldEnv};}
 });
 
